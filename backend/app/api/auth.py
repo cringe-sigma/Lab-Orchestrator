@@ -1,11 +1,10 @@
-"""用户认证 + 角色权限控制"""
+"""用户认证 + 角色权限控制 + 审计日志查询"""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
-from typing import Callable
-from fastapi import APIRouter, Depends, HTTPException, status
+from datetime import datetime, timedelta, timezone
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 import bcrypt as _bcrypt
 from jose import jwt, JWTError
@@ -16,6 +15,8 @@ from app.db.database import get_db
 from app.models.user import User, UserRole
 from app.models.permission import PermissionRequest
 from app.models.user_permission import UserPermissionOverride
+from app.models.audit_log import BoardAuditLog
+from app.services.scheduler import utc_now_naive, format_utc_iso
 
 router = APIRouter(prefix="/api/auth", tags=["认证"])
 security = HTTPBearer()
@@ -23,6 +24,7 @@ security = HTTPBearer()
 # ================================================================
 #  密码 & Token 工具
 # ================================================================
+
 
 def hash_password(password: str) -> str:
     return _bcrypt.hashpw(password.encode(), _bcrypt.gensalt()).decode()
@@ -37,33 +39,30 @@ def create_token(user_id: int, username: str, role: str) -> str:
         "sub": str(user_id),
         "username": username,
         "role": role,
-        "exp": datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
     }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
 
 # ================================================================
 #  角色权限定义
 # ================================================================
-# 权限层级:
-#   admin  — 全部权限 (管理用户/板子/实验/审批)
-#   user   — 操作板子 + 创建实验 + 预约 (默认)
-#   viewer — 只读查看 (不能操作板子)
 
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "admin": {
         "boards:read", "boards:create", "boards:exec", "boards:delete",
         "experiments:read", "experiments:create", "experiments:run",
         "bookings:read", "bookings:create", "bookings:cancel",
-        "users:read", "users:manage",       # 管理其他用户
-        "permissions:read", "permissions:approve",  # 审批权限申请
-        "ai:chat",                          # 使用AI助手
+        "users:read", "users:manage",
+        "permissions:read", "permissions:approve",
+        "ai:chat",
     },
     "user": {
         "boards:read", "boards:exec",
         "experiments:read", "experiments:create", "experiments:run",
         "bookings:read", "bookings:create", "bookings:cancel",
         "ai:chat",
-        "permissions:read",                 # 查看自己的权限
+        "permissions:read",
     },
     "viewer": {
         "boards:read",
@@ -77,8 +76,8 @@ ROLE_LABELS = {"admin": "管理员", "user": "普通用户", "viewer": "观察�
 
 PERMISSION_LABELS: dict[str, str] = {
     "boards:read": "查看板子列表",
-    "boards:create": "添加/删除板子",
-    "boards:exec": "操作板子(执行命令)",
+    "boards:create": "添加板子",
+    "boards:exec": "操作板子(执行命令/加锁)",
     "boards:delete": "删除板子",
     "experiments:read": "查看实验",
     "experiments:create": "创建实验",
@@ -100,7 +99,6 @@ async def get_effective_permissions(user: User, db: AsyncSession) -> set[str]:
     """计算用户的有效权限 = 角色默认 + 个人 grants - 个人 revokes"""
     base = ROLE_PERMISSIONS.get(user.role, set()).copy()
 
-    # 查询个人覆写
     result = await db.execute(
         select(UserPermissionOverride).where(
             UserPermissionOverride.user_id == user.id
@@ -136,7 +134,7 @@ def require_permission(permission: str):
     async def checker(
         user: User = Depends(get_current_user),
         db: AsyncSession = Depends(get_db),
-    ):
+    ) -> User:
         effective = await get_effective_permissions(user, db)
         if permission not in effective:
             raise HTTPException(
@@ -150,16 +148,18 @@ def require_permission(permission: str):
 async def require_admin(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-):
+) -> User:
     """要求 admin 角色（或拥有 users:manage）"""
     effective = await get_effective_permissions(user, db)
     if "users:manage" not in effective:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="需要管理员权限")
     return user
 
+
 # ================================================================
 #  Pydantic 模型
 # ================================================================
+
 
 class UserCreate(BaseModel):
     username: str
@@ -177,6 +177,7 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
     user_id: int
     username: str
+    display_name: str
     role: str
 
 
@@ -186,6 +187,13 @@ class UserInfo(BaseModel):
     display_name: str
     role: str
     is_active: bool
+
+
+class PeerUserItem(BaseModel):
+    id: int
+    username: str
+    display_name: str
+    role: str
 
 
 class UserListItem(BaseModel):
@@ -198,8 +206,20 @@ class UserListItem(BaseModel):
     last_login: str | None
 
 
+class RoleUpdatePayload(BaseModel):
+    role: str
+
+
+class UserStatusPayload(BaseModel):
+    is_active: bool = True
+
+
+class PermissionKeyPayload(BaseModel):
+    permission: str
+
+
 class PermissionApply(BaseModel):
-    requested_role: str  # 申请的角色
+    requested_role: str
     reason: str = ""
 
 
@@ -210,36 +230,63 @@ class PermissionReview(BaseModel):
 
 
 class RoleInfo(BaseModel):
-    """角色信息（供前端展示）"""
     role: str
-    label: str           # 中文名
+    label: str
     permissions: list[str]
-    can_apply: bool      # 是否可以申请此角色
+    can_apply: bool
+
+
+class AuditLogItem(BaseModel):
+    id: int
+    user_id: int
+    username: str
+    action: str
+    board_id: int | None
+    board_name: str
+    details: str
+    created_at: str
 
 
 # ================================================================
 #  认证路由
 # ================================================================
 
+
 @router.post("/register", response_model=TokenResponse)
 async def register(data: UserCreate, db: AsyncSession = Depends(get_db)):
-    """注册新用户（默认 role=user）"""
-    existing = await db.execute(select(User).where(User.username == data.username))
+    """注册新用户（系统首个注册用户自动成为管理员 admin，后续默认为 user）"""
+    username = data.username.strip()
+    if not username or len(data.password) < 4:
+        raise HTTPException(status_code=400, detail="用户名不能为空且密码长度至少 4 位")
+
+    existing = await db.execute(select(User).where(User.username == username))
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="用户名已存在")
 
+    count_res = await db.execute(select(func.count()).select_from(User))
+    user_count = count_res.scalar_one()
+    assigned_role = UserRole.ADMIN.value if user_count == 0 else UserRole.USER.value
+
     user = User(
-        username=data.username,
+        username=username,
         hashed_password=hash_password(data.password),
-        display_name=data.display_name or data.username,
-        role=UserRole.USER.value,  # 新注册默认 user 角色
+        display_name=(data.display_name or username).strip(),
+        role=assigned_role,
+        created_at=utc_now_naive(),
+        last_login=utc_now_naive(),
     )
     db.add(user)
     await db.commit()
     await db.refresh(user)
 
     token = create_token(user.id, user.username, user.role)
-    return TokenResponse(access_token=token, user_id=user.id, username=user.username, role=user.role)
+    return TokenResponse(
+        access_token=token,
+        user_id=user.id,
+        username=user.username,
+        display_name=user.display_name or user.username,
+        role=user.role,
+    )
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -250,37 +297,72 @@ async def login(data: UserLogin, db: AsyncSession = Depends(get_db)):
 
     if not user or not verify_password(data.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="用户名或密码错误")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="账号已被禁用，请联系管理员")
 
-    user.last_login = datetime.utcnow()
+    user.last_login = utc_now_naive()
     await db.commit()
 
     token = create_token(user.id, user.username, user.role)
-    return TokenResponse(access_token=token, user_id=user.id, username=user.username, role=user.role)
+    return TokenResponse(
+        access_token=token,
+        user_id=user.id,
+        username=user.username,
+        display_name=user.display_name or user.username,
+        role=user.role,
+    )
 
 
 @router.get("/me", response_model=UserInfo)
 async def get_me(user: User = Depends(get_current_user)):
     """获取当前用户信息"""
-    return UserInfo(id=user.id, username=user.username, display_name=user.display_name, role=user.role, is_active=user.is_active)
+    return UserInfo(
+        id=user.id,
+        username=user.username,
+        display_name=user.display_name or user.username,
+        role=user.role,
+        is_active=user.is_active,
+    )
+
+
+@router.get("/peers", response_model=list[PeerUserItem])
+async def list_peers(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """获取团队活跃成员简要列表（用于预约共享选人等协作场景）"""
+    result = await db.execute(
+        select(User).where(User.is_active == True).order_by(User.id.asc())
+    )
+    return [
+        PeerUserItem(
+            id=u.id,
+            username=u.username,
+            display_name=u.display_name or u.username,
+            role=u.role,
+        )
+        for u in result.scalars().all()
+    ]
 
 
 # ================================================================
 #  权限信息查询 (所有角色可用)
 # ================================================================
 
+
 @router.get("/roles", response_model=list[RoleInfo])
 async def list_roles(user: User = Depends(get_current_user)):
-    """查看系统所有角色及其权限"""
-    role_labels = {"admin": "管理员", "user": "普通用户", "viewer": "观察者"}
-    roles = []
+    """查看系统所有角色及其默认权限"""
+    roles: list[RoleInfo] = []
     for role_name, perms in ROLE_PERMISSIONS.items():
-        can_apply = role_name != user.role  # 不能申请自己已有的角色
-        roles.append(RoleInfo(
-            role=role_name,
-            label=role_labels.get(role_name, role_name),
-            permissions=sorted(perms),
-            can_apply=can_apply,
-        ))
+        roles.append(
+            RoleInfo(
+                role=role_name,
+                label=ROLE_LABELS.get(role_name, role_name),
+                permissions=sorted(perms),
+                can_apply=role_name != user.role,
+            )
+        )
     return roles
 
 
@@ -288,23 +370,21 @@ async def list_roles(user: User = Depends(get_current_user)):
 async def my_permissions(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """查看当前用户的有效权限列表(角色+个体覆写)"""
     effective = await get_effective_permissions(user, db)
-
-    # 权限详情: 哪些来自角色，哪些是个体额外授予/被收回
     role_base = ROLE_PERMISSIONS.get(user.role, set())
 
     details = []
     for pk in sorted(ALL_PERMISSIONS):
         has = pk in effective
         from_role = pk in role_base
-        detail = {"key": pk, "label": PERMISSION_LABELS.get(pk, pk), "has": has}
+        detail: dict[str, object] = {"key": pk, "label": PERMISSION_LABELS.get(pk, pk), "has": has}
         if has and not from_role:
-            detail["source"] = "grant"  # 个体额外授予
+            detail["source"] = "grant"
         elif not has and from_role:
-            detail["source"] = "revoked"  # 角色本有但被收回
+            detail["source"] = "revoked"
         elif has and from_role:
-            detail["source"] = "role"  # 角色默认
+            detail["source"] = "role"
         else:
-            detail["source"] = None  # 没有此权限
+            detail["source"] = None
         details.append(detail)
 
     return {
@@ -316,28 +396,18 @@ async def my_permissions(user: User = Depends(get_current_user), db: AsyncSessio
     }
 
 
-@router.get("/roles", response_model=list[RoleInfo])
-async def list_roles(user: User = Depends(get_current_user)):
-    """查看系统所有角色及其默认权限"""
-    roles = []
-    for role_name, perms in ROLE_PERMISSIONS.items():
-        roles.append(RoleInfo(
-            role=role_name,
-            label=ROLE_LABELS.get(role_name, role_name),
-            permissions=sorted(perms),
-            can_apply=role_name != user.role,
-        ))
-    return roles
-
-
 # ================================================================
 #  权限申请 (可申请特定权限)
 # ================================================================
 
+
 @router.post("/apply-permission")
-async def apply_permission(data: PermissionApply, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def apply_permission(
+    data: PermissionApply,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """申请权限 — 可以是整个角色升级或单个权限"""
-    # 如果申请的是角色升级
     if data.requested_role in ROLE_PERMISSIONS:
         if data.requested_role == user.role:
             raise HTTPException(status_code=400, detail="不能申请与当前相同的角色")
@@ -351,7 +421,6 @@ async def apply_permission(data: PermissionApply, user: User = Depends(get_curre
         if existing.scalar_one_or_none():
             raise HTTPException(status_code=400, detail="已有相同的待审批申请")
         detail = f"角色升级: {user.role} → {data.requested_role}"
-    # 或申请单个权限
     elif data.requested_role in ALL_PERMISSIONS:
         effective = await get_effective_permissions(user, db)
         if data.requested_role in effective:
@@ -374,6 +443,7 @@ async def apply_permission(data: PermissionApply, user: User = Depends(get_curre
         requested_role=data.requested_role,
         reason=data.reason,
         status="pending",
+        created_at=utc_now_naive(),
     )
     db.add(req)
     await db.commit()
@@ -385,7 +455,9 @@ async def apply_permission(data: PermissionApply, user: User = Depends(get_curre
 async def my_permission_requests(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """查看我的权限申请记录"""
     result = await db.execute(
-        select(PermissionRequest).where(PermissionRequest.user_id == user.id).order_by(PermissionRequest.created_at.desc())
+        select(PermissionRequest)
+        .where(PermissionRequest.user_id == user.id)
+        .order_by(PermissionRequest.created_at.desc())
     )
     requests = result.scalars().all()
     return [
@@ -395,16 +467,17 @@ async def my_permission_requests(user: User = Depends(get_current_user), db: Asy
             "reason": r.reason,
             "status": r.status,
             "review_comment": r.review_comment,
-            "created_at": r.created_at.isoformat() if r.created_at else "",
-            "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
+            "created_at": format_utc_iso(r.created_at) or "",
+            "reviewed_at": format_utc_iso(r.reviewed_at),
         }
         for r in requests
     ]
 
 
 # ================================================================
-#  管理员 — 用户管理
+#  管理员 — 用户管理 & 审计日志
 # ================================================================
+
 
 @router.get("/users", response_model=list[UserListItem])
 async def list_users(db: AsyncSession = Depends(get_db), admin: User = Depends(require_admin)):
@@ -413,19 +486,27 @@ async def list_users(db: AsyncSession = Depends(get_db), admin: User = Depends(r
     users = result.scalars().all()
     return [
         UserListItem(
-            id=u.id, username=u.username, display_name=u.display_name,
-            role=u.role, is_active=u.is_active,
-            created_at=u.created_at.isoformat() if u.created_at else "",
-            last_login=u.last_login.isoformat() if u.last_login else None,
+            id=u.id,
+            username=u.username,
+            display_name=u.display_name or u.username,
+            role=u.role,
+            is_active=u.is_active,
+            created_at=format_utc_iso(u.created_at) or "",
+            last_login=format_utc_iso(u.last_login),
         )
         for u in users
     ]
 
 
 @router.put("/users/{user_id}/role")
-async def update_user_role(user_id: int, data: dict, db: AsyncSession = Depends(get_db), admin: User = Depends(require_admin)):
+async def update_user_role(
+    user_id: int,
+    data: RoleUpdatePayload,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
     """（管理员）修改用户角色"""
-    new_role = data.get("role", "")
+    new_role = data.role
     valid_roles = list(ROLE_PERMISSIONS.keys())
     if new_role not in valid_roles:
         raise HTTPException(status_code=400, detail=f"无效的角色: {new_role}，可选: {valid_roles}")
@@ -443,31 +524,64 @@ async def update_user_role(user_id: int, data: dict, db: AsyncSession = Depends(
 
 
 @router.put("/users/{user_id}/status")
-async def toggle_user_status(user_id: int, data: dict, db: AsyncSession = Depends(get_db), admin: User = Depends(require_admin)):
+async def toggle_user_status(
+    user_id: int,
+    data: UserStatusPayload,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
     """（管理员）启用/禁用用户"""
-    is_active = data.get("is_active", True)
     user = await db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
     if user.id == admin.id:
         raise HTTPException(status_code=400, detail="不能操作自己的账号")
 
-    user.is_active = is_active
+    user.is_active = data.is_active
     await db.commit()
-    return {"success": True, "user_id": user_id, "is_active": is_active}
+    return {"success": True, "user_id": user_id, "is_active": data.is_active}
+
+
+@router.get("/audit-logs", response_model=list[AuditLogItem])
+async def list_audit_logs(
+    board_id: int | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:read")),
+):
+    """查看板卡操作与实验审计日志（团队成员可按板卡追溯历史，管理员可看全局）"""
+    stmt = select(BoardAuditLog).order_by(BoardAuditLog.created_at.desc()).limit(limit)
+    if board_id is not None:
+        stmt = stmt.where(BoardAuditLog.board_id == board_id)
+    result = await db.execute(stmt)
+    logs = result.scalars().all()
+    return [
+        AuditLogItem(
+            id=item.id,
+            user_id=item.user_id,
+            username=item.username,
+            action=item.action,
+            board_id=item.board_id,
+            board_name=item.board_name or "",
+            details=item.details or "",
+            created_at=format_utc_iso(item.created_at) or "",
+        )
+        for item in logs
+    ]
 
 
 # ================================================================
 #  管理员 — 权限审批
 # ================================================================
 
+
 @router.get("/permission-requests")
 async def all_permission_requests(db: AsyncSession = Depends(get_db), admin: User = Depends(require_admin)):
     """（管理员）查看所有权限申请"""
     result = await db.execute(
         select(PermissionRequest).order_by(
-            PermissionRequest.status == "pending",
-            PermissionRequest.created_at.desc()
+            (PermissionRequest.status == "pending").desc(),
+            PermissionRequest.created_at.desc(),
         )
     )
     reqs = result.scalars().all()
@@ -479,15 +593,19 @@ async def all_permission_requests(db: AsyncSession = Depends(get_db), admin: Use
             "reason": r.reason,
             "status": r.status,
             "review_comment": r.review_comment,
-            "created_at": r.created_at.isoformat() if r.created_at else "",
-            "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
+            "created_at": format_utc_iso(r.created_at) or "",
+            "reviewed_at": format_utc_iso(r.reviewed_at),
         }
         for r in reqs
     ]
 
 
 @router.post("/review-permission")
-async def review_permission(data: PermissionReview, db: AsyncSession = Depends(get_db), admin: User = Depends(require_admin)):
+async def review_permission(
+    data: PermissionReview,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
     """（管理员）审批权限申请"""
     req = await db.get(PermissionRequest, data.request_id)
     if not req:
@@ -497,28 +615,30 @@ async def review_permission(data: PermissionReview, db: AsyncSession = Depends(g
 
     if data.action == "approve":
         req.status = "approved"
-        # 判断是角色升级还是单项权限
         if req.requested_role in ROLE_PERMISSIONS:
-            # 角色升级
-            user = await db.get(User, req.user_id)
-            if user:
-                user.role = req.requested_role
+            target = await db.get(User, req.user_id)
+            if target:
+                target.role = req.requested_role
         elif req.requested_role in ALL_PERMISSIONS:
-            # 单项权限: 添加 grant 覆写
             existing = await db.execute(
                 select(UserPermissionOverride).where(
                     UserPermissionOverride.user_id == req.user_id,
                     UserPermissionOverride.permission_key == req.requested_role,
                 )
             )
-            if not existing.scalar_one_or_none():
-                override = UserPermissionOverride(
-                    user_id=req.user_id,
-                    permission_key=req.requested_role,
-                    action="grant",
-                    granted_by=admin.id,
+            override = existing.scalar_one_or_none()
+            if override:
+                override.action = "grant"
+            else:
+                db.add(
+                    UserPermissionOverride(
+                        user_id=req.user_id,
+                        permission_key=req.requested_role,
+                        action="grant",
+                        granted_by=admin.id,
+                        created_at=utc_now_naive(),
+                    )
                 )
-                db.add(override)
     elif data.action == "reject":
         req.status = "rejected"
     else:
@@ -526,7 +646,7 @@ async def review_permission(data: PermissionReview, db: AsyncSession = Depends(g
 
     req.reviewed_by = admin.id
     req.review_comment = data.comment
-    req.reviewed_at = datetime.utcnow()
+    req.reviewed_at = utc_now_naive()
     await db.commit()
 
     return {"success": True, "request_id": req.id, "status": req.status}
@@ -536,8 +656,13 @@ async def review_permission(data: PermissionReview, db: AsyncSession = Depends(g
 #  管理员 — 灵活管理任意用户的权限
 # ================================================================
 
+
 @router.get("/users/{user_id}/permissions")
-async def get_user_permissions(user_id: int, db: AsyncSession = Depends(get_db), admin: User = Depends(require_admin)):
+async def get_user_permissions(
+    user_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
     """（管理员）查看指定用户的完整权限详情（角色+覆写+所有权限状态）"""
     target = await db.get(User, user_id)
     if not target:
@@ -546,29 +671,26 @@ async def get_user_permissions(user_id: int, db: AsyncSession = Depends(get_db),
     effective = await get_effective_permissions(target, db)
     role_base = ROLE_PERMISSIONS.get(target.role, set())
 
-    # 获取该用户的覆写记录
     overrides_result = await db.execute(
         select(UserPermissionOverride).where(UserPermissionOverride.user_id == user_id)
     )
-    overrides = {
-        o.permission_key: o.action
-        for o in overrides_result.scalars().all()
-    }
+    overrides = {o.permission_key: o.action for o in overrides_result.scalars().all()}
 
     details = []
     for pk in sorted(ALL_PERMISSIONS):
         has = pk in effective
         from_role = pk in role_base
         overridden = pk in overrides
-        detail = {
-            "key": pk,
-            "label": PERMISSION_LABELS.get(pk, pk),
-            "has": has,
-            "from_role": from_role,
-            "overridden": overridden,
-            "override_action": overrides.get(pk),
-        }
-        details.append(detail)
+        details.append(
+            {
+                "key": pk,
+                "label": PERMISSION_LABELS.get(pk, pk),
+                "has": has,
+                "from_role": from_role,
+                "overridden": overridden,
+                "override_action": overrides.get(pk),
+            }
+        )
 
     return {
         "user_id": user_id,
@@ -583,8 +705,10 @@ async def get_user_permissions(user_id: int, db: AsyncSession = Depends(get_db),
 
 @router.post("/users/{user_id}/permissions/grant")
 async def grant_permission(
-    user_id: int, data: dict,
-    db: AsyncSession = Depends(get_db), admin: User = Depends(require_admin),
+    user_id: int,
+    data: PermissionKeyPayload,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
 ):
     """（管理员）授予用户一项权限"""
     target = await db.get(User, user_id)
@@ -593,7 +717,7 @@ async def grant_permission(
     if target.id == admin.id:
         raise HTTPException(status_code=400, detail="不能操作自己")
 
-    perm = data.get("permission", "")
+    perm = data.permission
     if perm not in ALL_PERMISSIONS:
         raise HTTPException(status_code=400, detail=f"无效的权限: {perm}")
 
@@ -601,7 +725,6 @@ async def grant_permission(
     if perm in effective:
         raise HTTPException(status_code=400, detail="用户已拥有此权限")
 
-    # 检查是否已有覆写记录
     result = await db.execute(
         select(UserPermissionOverride).where(
             UserPermissionOverride.user_id == user_id,
@@ -612,19 +735,25 @@ async def grant_permission(
     if existing:
         existing.action = "grant"
     else:
-        override = UserPermissionOverride(
-            user_id=user_id, permission_key=perm, action="grant", granted_by=admin.id
+        db.add(
+            UserPermissionOverride(
+                user_id=user_id,
+                permission_key=perm,
+                action="grant",
+                granted_by=admin.id,
+                created_at=utc_now_naive(),
+            )
         )
-        db.add(override)
     await db.commit()
-
     return {"success": True, "message": f"已授予权限: {PERMISSION_LABELS.get(perm, perm)}"}
 
 
 @router.post("/users/{user_id}/permissions/revoke")
 async def revoke_permission(
-    user_id: int, data: dict,
-    db: AsyncSession = Depends(get_db), admin: User = Depends(require_admin),
+    user_id: int,
+    data: PermissionKeyPayload,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
 ):
     """（管理员）收回用户一项权限"""
     target = await db.get(User, user_id)
@@ -633,7 +762,7 @@ async def revoke_permission(
     if target.id == admin.id:
         raise HTTPException(status_code=400, detail="不能操作自己")
 
-    perm = data.get("permission", "")
+    perm = data.permission
     if perm not in ALL_PERMISSIONS:
         raise HTTPException(status_code=400, detail=f"无效的权限: {perm}")
 
@@ -641,7 +770,6 @@ async def revoke_permission(
     if perm not in effective:
         raise HTTPException(status_code=400, detail="用户本来就没有此权限")
 
-    # 检查是否已有覆写记录
     result = await db.execute(
         select(UserPermissionOverride).where(
             UserPermissionOverride.user_id == user_id,
@@ -652,26 +780,32 @@ async def revoke_permission(
     if existing:
         existing.action = "revoke"
     else:
-        override = UserPermissionOverride(
-            user_id=user_id, permission_key=perm, action="revoke", granted_by=admin.id
+        db.add(
+            UserPermissionOverride(
+                user_id=user_id,
+                permission_key=perm,
+                action="revoke",
+                granted_by=admin.id,
+                created_at=utc_now_naive(),
+            )
         )
-        db.add(override)
     await db.commit()
-
     return {"success": True, "message": f"已收回权限: {PERMISSION_LABELS.get(perm, perm)}"}
 
 
 @router.post("/users/{user_id}/permissions/reset")
 async def reset_permission(
-    user_id: int, data: dict,
-    db: AsyncSession = Depends(get_db), admin: User = Depends(require_admin),
+    user_id: int,
+    data: PermissionKeyPayload,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
 ):
     """（管理员）重置一项权限（删除覆写，恢复角色默认）"""
     target = await db.get(User, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="用户不存在")
 
-    perm = data.get("permission", "")
+    perm = data.permission
     result = await db.execute(
         select(UserPermissionOverride).where(
             UserPermissionOverride.user_id == user_id,

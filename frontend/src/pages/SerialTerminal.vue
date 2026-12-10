@@ -5,7 +5,7 @@ import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
 import { WebLinksAddon } from 'xterm-addon-web-links'
 import 'xterm/css/xterm.css'
-import { boardApi, type BoardData } from '../api/client'
+import { boardApi, buildWsUrl, type BoardData } from '../api/client'
 
 const route = useRoute()
 const router = useRouter()
@@ -97,14 +97,12 @@ function initTerminal() {
 function connect() {
   if (!boardId) return
 
-  const token = localStorage.getItem('token')
-  const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-  const host = location.hostname
+  const token = localStorage.getItem('token') || ''
 
   statusText.value = '连接中...'
   statusClass.value = 'connecting'
 
-  ws = new WebSocket(`${protocol}://${host}:8000/ws/terminal/${boardId}?token=${token}`)
+  ws = new WebSocket(buildWsUrl(`/ws/terminal/${boardId}?token=${encodeURIComponent(token)}`))
 
   ws.onopen = () => {
     connected.value = true

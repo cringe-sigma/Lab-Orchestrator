@@ -1,99 +1,258 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
-import { boardApi, type BoardData } from '../api/client'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import {
+  boardApi,
+  bookingApi,
+  type BoardData,
+  type LanDeviceCandidate,
+} from '../api/client'
+import { useUserStore } from '../store'
 
+const userStore = useUserStore()
 const boards = ref<BoardData[]>([])
 const loading = ref(true)
-const showAddForm = ref(false)
+const syncingSsh = ref(false)
+const probingId = ref<number | null>(null)
+const syncBanner = ref('')
 
-// 删除弹窗
+// 手动添加与折叠高级选项
+const showAddForm = ref(false)
+const showAdvancedConn = ref(false)
+const addError = ref('')
+
+// 直连网段扫描弹窗
+const showScanModal = ref(false)
+const scanningLan = ref(false)
+const lanCandidates = ref<LanDeviceCandidate[]>([])
+const adoptUserMap = ref<Record<string, string>>({})
+const adoptPassMap = ref<Record<string, string>>({})
+const adoptNameMap = ref<Record<string, string>>({})
+const adoptingIp = ref<string | null>(null)
+
+// 删除确认弹窗
 const deleteTarget = ref<BoardData | null>(null)
 const deletePassword = ref('')
 const deleteError = ref('')
 
-async function confirmDelete() {
-  deleteError.value = ''
-  if (!deleteTarget.value) return
-  try {
-    await boardApi.delete(deleteTarget.value.id, deletePassword.value)
-    boards.value = boards.value.filter(b => b.id !== deleteTarget.value!.id)
-    deleteTarget.value = null
-    deletePassword.value = ''
-  } catch (e: any) {
-    deleteError.value = e.response?.data?.detail || '删除失败'
+const serverUrl = window.location.origin
+const activeBookings = ref<Set<number>>(new Set())
+
+// 前端实时轮询定时器
+const liveRefresh = ref(true)
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+function createEmptyForm() {
+  return {
+    name: '',
+    board_type: 'linux',
+    conn_type: 'ssh',
+    host: '',
+    port: 22,
+    username: '',
+    ssh_password: '',
+    use_jump: false,
+    jump_host: '',
+    jump_port: 22,
+    jump_username: '',
+    jump_password: '',
+    serial_port: '',
+    serial_baud: 115200,
+    tags: '',
+    description: '',
   }
 }
 
-// 服务器地址（动态获取）
-import { bookingApi } from '../api/client'
+const form = ref(createEmptyForm())
 
-const serverHost = window.location.hostname
-const serverUrl = `http://${serverHost}:8000`
-const wsUrl = `ws://${serverHost}:8000/ws/board`
+// 快捷命令面板
+const execBoardId = ref<number | null>(null)
+const execCommand = ref('')
+const execHistory = ref<string[]>([])
 
-// 活跃预约检查
-const activeBookings = ref<Set<number>>(new Set())
+// 顶部态势统计指标
+const stats = computed(() => {
+  const total = boards.value.length
+  const sshAuto = boards.value.filter((b) => b.discovery_source === 'ssh_config').length
+  const online = boards.value.filter((b) => b.status === 'online' || b.status === 'busy').length
+  const perfReady = boards.value.filter(
+    (b) => (b.status === 'online' || b.status === 'busy') && b.hw_info?.governor === 'performance',
+  ).length
+  const locked = boards.value.filter((b) => !!b.locked_by).length
+  return { total, sshAuto, online, perfReady, locked }
+})
 
-onMounted(async () => {
+async function loadData(silent = false) {
+  if (!silent) loading.value = true
   try {
     const bRes = await boardApi.list()
     boards.value = bRes.data
   } catch (err) {
     console.error('获取板子列表失败', err)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
-  // 独立加载预约信息（失败不影响板子列表）
   try {
     const bkRes = await bookingApi.list()
-    bkRes.data.filter((bk: any) => bk.status === 'active').forEach((bk: any) => activeBookings.value.add(bk.board_id))
-  } catch (err) {
-    console.error('获取预约数据失败', err)
-  }
+    const set = new Set<number>()
+    bkRes.data
+      .filter((bk) => bk.status === 'active')
+      .forEach((bk) => set.add(bk.board_id))
+    activeBookings.value = set
+  } catch {}
+}
+
+onMounted(async () => {
+  await loadData(false)
+  pollTimer = setInterval(() => {
+    if (liveRefresh.value && !syncingSsh.value) {
+      loadData(true)
+    }
+  }, 10000)
 })
 
-// 添加板子表单
-const form = ref({
-  name: '',
-  board_type: 'linux',
-  conn_type: 'ssh',
-  host: '',
-  port: 22,
-  username: '',
-  ssh_password: '',
-  use_jump: false,
-  jump_host: '',
-  jump_port: 22,
-  jump_username: '',
-  jump_password: '',
-  serial_port: '',
-  serial_baud: 115200,
-  description: '',
+onUnmounted(() => {
+  if (pollTimer) clearInterval(pollTimer)
 })
 
-// 命令执行
-const execBoardId = ref<number | null>(null)
-const execCommand = ref('')
-const execHistory = ref<string[]>([])
+function isLockedByOther(board: BoardData): boolean {
+  return !!board.locked_by && board.locked_by !== userStore.userInfo?.id
+}
 
-async function addBoard() {
+function isLockedByMe(board: BoardData): boolean {
+  return !!board.locked_by && board.locked_by === userStore.userInfo?.id
+}
+
+function replaceBoard(updated: BoardData) {
+  const idx = boards.value.findIndex((b) => b.id === updated.id)
+  if (idx !== -1) boards.value[idx] = updated
+  else boards.value.push(updated)
+}
+
+async function handleSyncSsh() {
+  syncingSsh.value = true
+  syncBanner.value = ''
   try {
-    const res = await boardApi.create(form.value)
-    boards.value.push(res.data)
-    showAddForm.value = false
-    form.value = { name: '', board_type: 'linux', conn_type: 'ssh', host: '', port: 22, username: '', serial_port: '', serial_baud: 115200, description: '' }
-  } catch (err) {
-    console.error('添加板子失败', err)
+    const res = await boardApi.syncSsh(true)
+    boards.value = res.data.boards
+    const s = res.data.sync
+    syncBanner.value = `已完成 ~/.ssh/config 同步与遥测刷新：识别配置主机 ${s.total_config_hosts} 台（新增 ${s.added} 台，更新 ${s.updated} 台）`
+    setTimeout(() => {
+      syncBanner.value = ''
+    }, 6000)
+  } catch (err: any) {
+    alert(err.response?.data?.detail || '同步 SSH 配置失败')
+  } finally {
+    syncingSsh.value = false
   }
 }
 
-async function checkBoard(id: number) {
+async function openLanScanner() {
+  showScanModal.value = true
+  scanningLan.value = true
+  lanCandidates.value = []
+  try {
+    const res = await boardApi.scanLan()
+    lanCandidates.value = res.data.devices
+    for (const d of lanCandidates.value) {
+      adoptUserMap.value[d.ip] = d.suggested_user || 'pi'
+      adoptPassMap.value[d.ip] = ''
+      adoptNameMap.value[d.ip] =
+        d.vendor === 'Raspberry Pi'
+          ? `RPi-${d.ip.split('.').pop()}`
+          : `SSH-Board-${d.ip.split('.').pop()}`
+    }
+  } catch (err: any) {
+    alert(err.response?.data?.detail || '扫描直连网段失败')
+  } finally {
+    scanningLan.value = false
+  }
+}
+
+async function handleAdoptDevice(dev: LanDeviceCandidate) {
+  adoptingIp.value = dev.ip
+  try {
+    const res = await boardApi.adoptLan({
+      ip: dev.ip,
+      port: dev.port,
+      username: adoptUserMap.value[dev.ip] || dev.suggested_user,
+      ssh_password: adoptPassMap.value[dev.ip] || '',
+      name: adoptNameMap.value[dev.ip] || '',
+    })
+    replaceBoard(res.data)
+    dev.already_managed = true
+  } catch (err: any) {
+    alert(err.response?.data?.detail || '纳管设备失败（需要添加板子权限）')
+  } finally {
+    adoptingIp.value = null
+  }
+}
+
+async function checkSingleBoard(id: number) {
+  probingId.value = id
   try {
     const res = await boardApi.check(id)
-    const board = boards.value.find((b) => b.id === id)
-    if (board) board.status = res.data.status
-  } catch (err) {
-    console.error('检查失败', err)
+    replaceBoard(res.data)
+  } catch (err: any) {
+    alert(err.response?.data?.detail || '探测失败')
+  } finally {
+    probingId.value = null
+  }
+}
+
+async function handleToggleMaintain(board: BoardData) {
+  try {
+    const res = await boardApi.toggleAutoMaintain(board.id, !board.auto_maintain)
+    replaceBoard(res.data)
+  } catch (err: any) {
+    alert(err.response?.data?.detail || '修改自动巡检状态失败')
+  }
+}
+
+async function addBoard() {
+  addError.value = ''
+  if (!form.value.name.trim()) {
+    addError.value = '请填写板子名称'
+    return
+  }
+  try {
+    const payload = {
+      ...form.value,
+      board_type: form.value.conn_type === 'serial' ? 'mcu' : form.value.board_type,
+      jump_host: form.value.use_jump ? form.value.jump_host : '',
+      jump_username: form.value.use_jump ? form.value.jump_username : '',
+      jump_password: form.value.use_jump ? form.value.jump_password : '',
+    }
+    const res = await boardApi.create(payload)
+    replaceBoard(res.data)
+    showAddForm.value = false
+    showAdvancedConn.value = false
+    form.value = createEmptyForm()
+  } catch (err: any) {
+    addError.value = err.response?.data?.detail || '添加板子失败'
+  }
+}
+
+async function handleLock(board: BoardData) {
+  try {
+    const res = await boardApi.lock(board.id)
+    replaceBoard(res.data)
+  } catch (err: any) {
+    alert(err.response?.data?.detail || '加锁失败')
+  }
+}
+
+async function handleUnlock(board: BoardData, force = false) {
+  if (force) {
+    const ok = confirm(
+      `⚠️ 强制解锁警告：\n板子 "${board.name}" 当前正由 ${board.locked_by_name || '队友'} 独占锁定，可能正在进行多核争用计时实验！\n\n确定要强制夺回锁吗？`,
+    )
+    if (!ok) return
+  }
+  try {
+    const res = await boardApi.unlock(board.id, force)
+    replaceBoard(res.data)
+  } catch (err: any) {
+    alert(err.response?.data?.detail || '解锁失败')
   }
 }
 
@@ -104,181 +263,514 @@ async function execOnBoard(id: number) {
   execCommand.value = ''
   try {
     const res = await boardApi.exec(id, cmd)
-    execHistory.value.push(res.data.output)
+    execHistory.value.push(res.data.output || '(无输出)')
   } catch (err: any) {
-    execHistory.value.push(err.response?.data?.detail || '执行失败')
+    execHistory.value.push('❌ ' + (err.response?.data?.detail || '执行失败'))
+  }
+}
+
+async function confirmDelete() {
+  deleteError.value = ''
+  if (!deleteTarget.value) return
+  try {
+    await boardApi.delete(deleteTarget.value.id, deletePassword.value)
+    boards.value = boards.value.filter((b) => b.id !== deleteTarget.value!.id)
+    deleteTarget.value = null
+    deletePassword.value = ''
+  } catch (e: any) {
+    deleteError.value = e.response?.data?.detail || '删除失败'
   }
 }
 
 function getStatusClass(status: string) {
-  return { online: 'status-online', offline: 'status-offline', busy: 'status-busy', error: 'status-error' }[status] || ''
+  return (
+    {
+      online: 'status-online',
+      offline: 'status-offline',
+      busy: 'status-busy',
+      error: 'status-error',
+    }[status] || ''
+  )
+}
+
+function sourceBadgeText(src: string): string {
+  if (src === 'ssh_config') return '⚙️ ~/.ssh/config 自动纳管'
+  if (src === 'lan_scan') return '📡 直连网段发现'
+  return '✍️ 手动录入'
+}
+
+function tempStatusClass(temp?: number): string {
+  if (temp === undefined || temp === null) return ''
+  if (temp >= 65) return 'metric-danger'
+  if (temp >= 58) return 'metric-warn'
+  return 'metric-ok'
+}
+
+function formatHeartbeatAgo(isoStr: string | null): string {
+  if (!isoStr) return '尚未连通'
+  const diffSec = Math.max(0, Math.round((Date.now() - new Date(isoStr).getTime()) / 1000))
+  if (diffSec < 5) return '刚刚更新'
+  if (diffSec < 60) return `${diffSec}s 前`
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return `${diffMin}m 前`
+  return new Date(isoStr).toLocaleTimeString()
 }
 </script>
 
 <template>
   <div class="boards-page">
-    <div class="page-header">
-      <h2>📟 板子管理</h2>
-      <div class="header-buttons">
-        <router-link to="/board-setup" class="btn-tutorial">🔌 接线教程</router-link>
-        <button class="btn-primary" @click="showAddForm = !showAddForm">
-          {{ showAddForm ? '取消' : '+ 添加板子' }}
-        </button>
+    <!-- 顶部自动维护控制台 -->
+    <div class="top-hero card">
+      <div class="hero-main">
+        <div>
+          <h2>📟 SSH 开发板自动维护中心</h2>
+          <p class="hero-sub">
+            <span class="pulse-dot" :class="{ paused: !liveRefresh }"></span>
+            服务端每 20s 自动同步本机 <code>~/.ssh/config</code> 并采集板端硬件/温度/定频遥测；板卡独占锁定期自动静默防干扰
+          </p>
+        </div>
+        <div class="header-buttons">
+          <label class="auto-refresh-toggle" title="每 10 秒自动同步最新遥测快照">
+            <input type="checkbox" v-model="liveRefresh" />
+            实时刷新
+          </label>
+          <button class="btn-sync" :disabled="syncingSsh" @click="handleSyncSsh">
+            {{ syncingSsh ? '⏳ 正在同步探测...' : '🔄 同步 ~/.ssh/config' }}
+          </button>
+          <button class="btn-scan" @click="openLanScanner">📡 扫描直连网段</button>
+          <button class="btn-outline" @click="showAddForm = !showAddForm">
+            {{ showAddForm ? '收起表单' : '+ 手动接入' }}
+          </button>
+        </div>
       </div>
+
+      <!-- 集群态势概览胶囊 -->
+      <div class="cluster-metrics">
+        <div class="cm-item">
+          <span class="cm-val">{{ stats.total }}</span>
+          <span class="cm-lbl">已纳管设备 ({{ stats.sshAuto }} 台来自 SSH Config)</span>
+        </div>
+        <div class="cm-item ok">
+          <span class="cm-val">{{ stats.online }}</span>
+          <span class="cm-lbl">🟢 SSH 在线连通</span>
+        </div>
+        <div class="cm-item perf">
+          <span class="cm-val">{{ stats.perfReady }}</span>
+          <span class="cm-lbl">⚡ 定频 performance 就绪</span>
+        </div>
+        <div class="cm-item busy">
+          <span class="cm-val">{{ stats.locked }}</span>
+          <span class="cm-lbl">🔒 独占实验中 (遥测已静默)</span>
+        </div>
+      </div>
+
+      <div v-if="syncBanner" class="sync-banner">✅ {{ syncBanner }}</div>
     </div>
 
-    <!-- 添加板子表单 -->
+    <!-- 手动接入表单（默认纯 SSH，串口/跳板/远程折叠在高级选项中） -->
     <div v-if="showAddForm" class="add-form card">
-      <div class="form-row">
-        <div class="form-group">
-          <label>名称 *</label>
-          <input v-model="form.name" placeholder="如: ESP32-01" />
-        </div>
-        <div class="form-group">
-          <label>板子类型</label>
-          <select v-model="form.board_type">
-            <option value="linux">Linux 板</option>
-            <option value="mcu">MCU 裸机</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label>连接方式</label>
-          <select v-model="form.conn_type">
-            <option value="ssh">SSH (本地)</option>
-            <option value="serial">串口 (本地)</option>
-            <option value="remote">远程代理 (board-agent)</option>
-          </select>
-        </div>
+      <div class="add-form-head">
+        <h4>手动补充接入开发板</h4>
+        <span class="form-tip">提示：已在服务器 <code>~/.ssh/config</code> 配好免密的板卡无需手填，点上方“同步”即可自动纳管</span>
       </div>
-      <div v-if="form.conn_type === 'ssh'" class="form-row">
-        <div class="form-group">
-          <label>IP 地址</label>
-          <input v-model="form.host" placeholder="192.168.1.100" />
-        </div>
-        <div class="form-group">
-          <label>端口</label>
-          <input v-model="form.port" type="number" />
-        </div>
-        <div class="form-group">
-          <label>用户名</label>
-          <input v-model="form.username" placeholder="pi" />
-        </div>
-        <div class="form-group">
-          <label>密码</label>
-          <input v-model="form.ssh_password" type="password" placeholder="SSH密码（可选）" />
-        </div>
-      </div>
-      <!-- 跳板开关 -->
-      <div v-if="form.conn_type === 'ssh'" class="jump-toggle">
-        <label>
-          <input type="checkbox" v-model="form.use_jump" />
-          通过跳板 (jump host) 连接 — 适用 Pi 在远程计算机后面的场景
-        </label>
-      </div>
-      <div v-if="form.conn_type === 'ssh' && form.use_jump" class="form-row jump-fields">
-        <div class="form-group">
-          <label>跳板 IP</label>
-          <input v-model="form.jump_host" placeholder="192.168.1.100" />
-        </div>
-        <div class="form-group">
-          <label>跳板端口</label>
-          <input v-model="form.jump_port" type="number" />
-        </div>
-        <div class="form-group">
-          <label>跳板用户名</label>
-          <input v-model="form.jump_username" placeholder="user" />
-        </div>
-        <div class="form-group">
-          <label>跳板密码</label>
-          <input v-model="form.jump_password" type="password" placeholder="跳板SSH密码" />
-        </div>
-      </div>
-      <div v-if="form.conn_type === 'serial'" class="form-row">
-        <div class="form-group">
-          <label>串口</label>
-          <input v-model="form.serial_port" placeholder="COM3 或 /dev/ttyUSB0" />
-        </div>
-        <div class="form-group">
-          <label>波特率</label>
-          <input v-model="form.serial_baud" type="number" />
-        </div>
-      </div>
-      <div v-if="form.conn_type === 'remote'" class="remote-note">
-        <p>💡 远程板子添加后，系统会自动生成连接 Token。</p>
 
-        <p>💡 Token generated. On the remote Windows machine:</p>
-        <ol>
-          <li>Download: <code>Invoke-WebRequest {{ serverUrl }}/static/bridge.ps1 -OutFile bridge.ps1</code></li>
-          <li>Edit <code>bridge.ps1</code>: update <code>$b</code> <code>$u</code> <code>$t</code></li>
-          <li>Run: <code>.\bridge.ps1</code></li>
-        </ol>
+      <div class="form-row form-row-4">
+        <div class="form-group">
+          <label>设备名称 *</label>
+          <input v-model="form.name" placeholder="如: OrangePi5-A76" />
+        </div>
+        <div v-if="form.conn_type === 'ssh'" class="form-group">
+          <label>SSH IP 或主机别名 *</label>
+          <input v-model="form.host" placeholder="192.168.138.x 或 ssh 别名" />
+        </div>
+        <div v-if="form.conn_type === 'ssh'" class="form-group">
+          <label>SSH 用户名</label>
+          <input v-model="form.username" placeholder="留空则遵循 ~/.ssh/config" />
+        </div>
+        <div v-if="form.conn_type === 'ssh'" class="form-group">
+          <label>SSH 密码（免密可留空）</label>
+          <input v-model="form.ssh_password" type="password" placeholder="已配公钥免密则留空" />
+        </div>
       </div>
-      <button class="btn-primary" @click="addBoard">确认添加</button>
+
+      <!-- 折叠高级选项（跳板机 / 串口 / 远程桥接） -->
+      <div class="advanced-drawer">
+        <button type="button" class="drawer-toggle" @click="showAdvancedConn = !showAdvancedConn">
+          {{ showAdvancedConn ? '▾ 收起高级连接选项' : '▸ 高级选项：SSH 端口与跳板机 / 本地串口 (MCU) / 远程桥接' }}
+        </button>
+
+        <div v-if="showAdvancedConn" class="advanced-body">
+          <div class="form-row">
+            <div class="form-group">
+              <label>连接协议</label>
+              <select v-model="form.conn_type">
+                <option value="ssh">SSH (Linux 开发板 · 默认推荐)</option>
+                <option value="serial">本地 USB 串口 (MCU / RTOS)</option>
+                <option value="remote">远程 Windows 桥接 (bridge.ps1)</option>
+              </select>
+            </div>
+            <div v-if="form.conn_type === 'ssh'" class="form-group">
+              <label>SSH 端口</label>
+              <input v-model.number="form.port" type="number" />
+            </div>
+            <div class="form-group">
+              <label>备注说明</label>
+              <input v-model="form.description" placeholder="留空则连通后自动采集硬件型号填入" />
+            </div>
+          </div>
+
+          <div v-if="form.conn_type === 'ssh'" class="jump-toggle">
+            <label>
+              <input type="checkbox" v-model="form.use_jump" />
+              启用 Linux 跳板机 (Jump Host) 隧道转发
+            </label>
+          </div>
+          <div v-if="form.conn_type === 'ssh' && form.use_jump" class="form-row form-row-4 jump-fields">
+            <div class="form-group">
+              <label>跳板机 IP</label>
+              <input v-model="form.jump_host" placeholder="10.65.80.1" />
+            </div>
+            <div class="form-group">
+              <label>跳板端口</label>
+              <input v-model.number="form.jump_port" type="number" />
+            </div>
+            <div class="form-group">
+              <label>跳板用户名</label>
+              <input v-model="form.jump_username" placeholder="jumpuser" />
+            </div>
+            <div class="form-group">
+              <label>跳板密码</label>
+              <input v-model="form.jump_password" type="password" placeholder="免密可留空" />
+            </div>
+          </div>
+
+          <div v-if="form.conn_type === 'serial'" class="form-row">
+            <div class="form-group">
+              <label>串口设备号</label>
+              <input v-model="form.serial_port" placeholder="COM3 或 /dev/ttyUSB0" />
+            </div>
+            <div class="form-group">
+              <label>波特率</label>
+              <input v-model.number="form.serial_baud" type="number" />
+            </div>
+          </div>
+
+          <div v-if="form.conn_type === 'remote'" class="remote-note">
+            <p>添加后自动签发代理 Token，在远端机器执行：<code>Invoke-WebRequest {{ serverUrl }}/static/bridge.ps1 -OutFile bridge.ps1</code></p>
+          </div>
+        </div>
+      </div>
+
+      <p v-if="addError" class="delete-error">{{ addError }}</p>
+      <div class="form-submit-row">
+        <button class="btn-primary" @click="addBoard">确认接入并自动探测</button>
+      </div>
     </div>
 
-    <!-- 板子列表 -->
-    <div v-if="loading" class="loading">加载中...</div>
-
-    <div v-else-if="boards.length === 0" class="empty">
-      还没有添加板子，点击上方按钮添加
+    <!-- 板卡矩阵 -->
+    <div v-if="loading" class="loading">正在同步服务器板卡列表...</div>
+    <div v-else-if="boards.length === 0" class="empty card">
+      <p>当前暂未发现已纳管的开发板</p>
+      <div class="empty-actions">
+        <button class="btn-sync" @click="handleSyncSsh">🔄 立即同步 ~/.ssh/config</button>
+        <button class="btn-scan" @click="openLanScanner">📡 扫描直连网段 22 端口</button>
+      </div>
     </div>
 
     <div v-else class="board-grid">
-      <div v-for="board in boards" :key="board.id" class="board-card card">
+      <div
+        v-for="board in boards"
+        :key="board.id"
+        class="board-card card"
+        :class="{
+          'locked-other-card': isLockedByOther(board),
+          'locked-me-card': isLockedByMe(board),
+          'offline-card': board.status === 'offline',
+        }"
+      >
+        <!-- 卡片顶栏 -->
         <div class="board-header">
-          <span class="board-name">{{ board.name }}</span>
-          <span class="board-status" :class="getStatusClass(board.status)">
-            {{ { online: '在线', offline: '离线', busy: '占用中', error: '异常' }[board.status] || board.status }}
+          <div class="title-left">
+            <span class="board-name">{{ board.name }}</span>
+            <span class="board-id">#{{ board.id }}</span>
+            <span class="src-badge" :class="board.discovery_source">
+              {{ sourceBadgeText(board.discovery_source) }}
+            </span>
+          </div>
+          <div class="status-right">
+            <span class="hb-time" :title="board.last_heartbeat || ''">
+              {{ formatHeartbeatAgo(board.last_heartbeat) }}
+            </span>
+            <span class="board-status" :class="getStatusClass(board.status)">
+              {{
+                {
+                  online: '🟢 在线',
+                  offline: '🔴 离线',
+                  busy: '🔒 独占中',
+                  error: '⚠️ 异常',
+                }[board.status] || board.status
+              }}
+            </span>
+          </div>
+        </div>
+
+        <!-- SSH 端点与别名信息 -->
+        <div class="endpoint-bar">
+          <template v-if="board.conn_type === 'ssh'">
+            <code class="ssh-target">
+              ssh {{ board.username ? board.username + '@' : '' }}{{ board.host }}{{ board.port && board.port !== 22 ? ' -p ' + board.port : '' }}
+            </code>
+            <span v-if="board.ssh_alias && board.ssh_alias !== board.host" class="alias-tag">
+              Host: {{ board.ssh_alias }}
+            </span>
+            <span v-if="board.jump_host" class="jump-badge">跳板 {{ board.jump_host }}</span>
+          </template>
+          <template v-else-if="board.conn_type === 'serial'">
+            <code class="ssh-target">UART {{ board.serial_port }} @ {{ board.serial_baud }}bps</code>
+          </template>
+          <template v-else>
+            <code class="ssh-target">🌐 远程 HTTP 桥接</code>
+          </template>
+        </div>
+
+        <!-- 自动采集的静态硬件画像标签 -->
+        <div v-if="board.conn_type === 'ssh'" class="hw-specs-box">
+          <div class="hw-model">
+            {{ board.hw_info?.model || board.description || '等待首次连通自动识别硬件型号...' }}
+          </div>
+          <div class="hw-chips" v-if="board.hw_info && Object.keys(board.hw_info).length > 0">
+            <span v-if="board.hw_info.cpu_cores || board.hw_info.arch" class="chip">
+              {{ board.hw_info.cpu_cores ? board.hw_info.cpu_cores + ' 核' : '' }}
+              {{ board.hw_info.cpu_name || board.hw_info.arch || '' }}
+            </span>
+            <span v-if="board.hw_info.freq_mhz" class="chip">
+              {{ board.hw_info.freq_mhz }} MHz
+            </span>
+            <span v-if="board.hw_info.llc_kb" class="chip chip-llc">
+              LLC {{ board.hw_info.llc_kb }} KiB
+            </span>
+            <span v-if="board.hw_info.is_rt_kernel" class="chip chip-rt" :title="board.hw_info.kernel">
+              ⚡ PREEMPT_RT
+            </span>
+            <span v-else-if="board.hw_info.kernel" class="chip">
+              Linux {{ board.hw_info.kernel }}
+            </span>
+          </div>
+        </div>
+        <p v-else-if="board.description" class="board-desc">{{ board.description }}</p>
+
+        <!-- 多核争用实验核心三项实时遥测仪表 -->
+        <div v-if="board.conn_type === 'ssh'" class="telemetry-grid">
+          <div class="tele-cell" :class="tempStatusClass(board.hw_info?.temp_c)">
+            <span class="tele-label">🌡️ 芯片温度 (&lt;65°C)</span>
+            <span class="tele-val">
+              {{ board.hw_info?.temp_c !== undefined ? `${board.hw_info.temp_c} °C` : '—' }}
+            </span>
+          </div>
+          <div
+            class="tele-cell"
+            :class="
+              board.hw_info?.governor === 'performance'
+                ? 'metric-ok'
+                : board.hw_info?.governor
+                  ? 'metric-warn'
+                  : ''
+            "
+          >
+            <span class="tele-label">🎛️ 调频策略 (Governor)</span>
+            <span class="tele-val">
+              {{ board.hw_info?.governor || '—' }}
+            </span>
+          </div>
+          <div class="tele-cell">
+            <span class="tele-label">💾 /dev/shm · 可用内存</span>
+            <span class="tele-val">
+              <template v-if="board.hw_info?.shm_avail_mb !== undefined">
+                {{ board.hw_info.shm_avail_mb }}M / {{ board.hw_info.mem_avail_mb ?? '?' }}M
+              </template>
+              <template v-else>—</template>
+            </span>
+          </div>
+        </div>
+
+        <!-- 独占保护与后台自动巡检状态横幅 -->
+        <div class="guard-strip" :class="{ locked: !!board.locked_by }">
+          <div class="guard-left">
+            <span v-if="isLockedByMe(board)" class="lock-text me">
+              🔒 你正在独占锁定 · 后台 SSH 巡检已自动静默（防实验计时抖动）
+            </span>
+            <span v-else-if="isLockedByOther(board)" class="lock-text other">
+              🔒 {{ board.locked_by_name || '队友' }} 正在独占实验 · 后台遥测已静默保护
+            </span>
+            <span v-else-if="!board.auto_maintain" class="lock-text paused">
+              ⏸️ 已暂停后台自动巡检
+            </span>
+            <span v-else class="lock-text free">
+              🔓 空闲就绪 · 后台每 20s 自动巡检维护中
+              <template v-if="board.hw_info?.load_avg"> (Load: {{ board.hw_info.load_avg }})</template>
+            </span>
+          </div>
+          <span
+            v-if="userStore.isAdmin || activeBookings.has(board.id)"
+            class="booking-pill ok"
+          >
+            {{ userStore.isAdmin && !activeBookings.has(board.id) ? '管理员免预约' : '已生效预约' }}
           </span>
+          <router-link v-else to="/calendar" class="booking-pill warn">去预约时段 →</router-link>
         </div>
-        <div class="board-info">
-          <div v-if="board.conn_type === 'ssh'">{{ board.host }}:{{ board.port }}</div>
-          <div v-else-if="board.conn_type === 'serial'">{{ board.serial_port }}</div>
-          <div v-else>🌐 远程连接</div>
-          <div class="board-type">{{ { linux: 'Linux', mcu: 'MCU' }[board.board_type] || board.board_type }}</div>
-          <div class="conn-type-badge">{{ { ssh: 'SSH', serial: '串口', remote: '远程' }[board.conn_type] || board.conn_type }}</div>
-          <div v-if="board.locked_by" class="locked">🔒 已被占用</div>
-        </div>
-        <div v-if="board.board_token" class="token-display">
-          <span class="token-label">🔑 Token: {{ board.board_token }}</span>
-          <p class="token-hint">
-            <strong>Remote machine:</strong><br/>
-            1. Download: <code>Invoke-WebRequest {{ serverUrl }}/static/bridge.ps1 -OutFile bridge.ps1</code><br/>
-            2. Edit <code>bridge.ps1</code>: set $b $u $t<br/>
-            3. Run: <code>.\bridge.ps1</code>
-          </p>
-        </div>
-        <div class="board-info-row">
-          <span v-if="activeBookings.has(board.id)" class="booking-badge">📅 已预约</span>
-          <span v-else class="booking-badge no-booking">⚠️ 未预约</span>
-        </div>
+
+        <!-- 按钮操作栏 -->
         <div class="board-actions">
-          <button class="btn-sm" @click="checkBoard(board.id)">检查</button>
-          <button class="btn-sm" @click="execBoardId = board.id; execHistory = []">执行命令</button>
-          <router-link
-            v-if="board.conn_type === 'serial'"
-            :to="'/terminal/' + board.id"
-            class="btn-sm btn-terminal"
-          >🖥️ 串口终端</router-link>
-          <router-link
+          <!-- 排他锁 -->
+          <button
+            v-if="!board.locked_by"
+            class="btn-sm btn-lock"
+            @click="handleLock(board)"
+            title="锁定后禁止他人操作，并自动暂停后台 SSH 轮询以确保零噪声计时"
+          >
+            🔒 锁定独占
+          </button>
+          <button
+            v-else-if="isLockedByMe(board)"
+            class="btn-sm btn-unlock"
+            @click="handleUnlock(board, false)"
+          >
+            🔓 释放锁并恢复遥测
+          </button>
+          <button
+            v-else-if="userStore.isAdmin"
+            class="btn-sm btn-force-unlock"
+            @click="handleUnlock(board, true)"
+          >
+            ⚠️ 强制解锁
+          </button>
+
+          <!-- 终端与命令入口（队友锁定时隐藏防误触） -->
+          <template v-if="!isLockedByOther(board)">
+            <router-link
+              v-if="board.conn_type === 'ssh'"
+              :to="'/ssh-terminal/' + board.id"
+              class="btn-sm btn-terminal"
+            >
+              💻 SSH 终端
+            </router-link>
+            <router-link
+              v-else-if="board.conn_type === 'serial'"
+              :to="'/terminal/' + board.id"
+              class="btn-sm btn-terminal"
+            >
+              🖥️ 串口终端
+            </router-link>
+            <button
+              class="btn-sm"
+              @click="execBoardId = execBoardId === board.id ? null : board.id; execHistory = []"
+            >
+              ⌨️ 快捷命令
+            </button>
+          </template>
+
+          <button
+            class="btn-sm"
+            :disabled="probingId === board.id || !!board.locked_by"
+            @click="checkSingleBoard(board.id)"
+            :title="board.locked_by ? '锁定期内禁止探测以免干扰实验' : '立即探测刷新硬件与温度遥测'"
+          >
+            {{ probingId === board.id ? '探测中...' : '🔍 探测' }}
+          </button>
+
+          <button
             v-if="board.conn_type === 'ssh'"
-            :to="'/ssh-terminal/' + board.id"
-            class="btn-sm btn-terminal"
-          >💻 SSH 终端</router-link>
-          <router-link
-            v-if="board.conn_type === 'remote' && board.status === 'online'"
-            :to="'/bridge-terminal/' + board.id"
-            class="btn-sm btn-terminal"
-          >💻 终端</router-link>
-          <button class="btn-sm btn-delete" @click="deleteTarget = board; deleteInput = ''; deleteError = ''">🗑 删除</button>
+            class="btn-sm btn-maint"
+            :class="{ off: !board.auto_maintain }"
+            @click="handleToggleMaintain(board)"
+            title="开启或暂停后台定时 SSH 心跳遥测"
+          >
+            {{ board.auto_maintain ? '⏱ 自动巡检:开' : '⏸ 自动巡检:关' }}
+          </button>
+
+          <button
+            v-if="userStore.isAdmin"
+            class="btn-sm btn-delete"
+            @click="deleteTarget = board; deletePassword = ''; deleteError = ''"
+            title="移除该板卡"
+          >
+            🗑
+          </button>
         </div>
-        <div v-if="execBoardId === board.id" class="exec-panel">
-          <div class="term-output" v-if="execHistory.length"><pre>{{ execHistory.join('\n') }}</pre></div>
+
+        <!-- 内嵌快捷命令执行面板 -->
+        <div v-if="execBoardId === board.id && !isLockedByOther(board)" class="exec-panel">
+          <div class="term-output" v-if="execHistory.length">
+            <pre>{{ execHistory.join('\n') }}</pre>
+          </div>
           <div class="term-input">
             <span class="prompt">$</span>
-            <input ref="cmdInput" v-model="execCommand" placeholder="输入命令..." @keyup.enter="execOnBoard(board.id)" />
+            <input
+              v-model="execCommand"
+              placeholder="输入单条 shell 命令回车执行..."
+              @keyup.enter="execOnBoard(board.id)"
+            />
             <button class="btn-sm" @click="execOnBoard(board.id)">执行</button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== 直连网段 22 端口扫描发现弹窗 ===== -->
+    <div v-if="showScanModal" class="modal-overlay" @click.self="showScanModal = false">
+      <div class="scan-modal">
+        <div class="scan-head">
+          <div>
+            <h3>📡 直连网段 SSH 开发板扫描</h3>
+            <p>自动扫描服务器各网卡 ARP 邻居表中开放 TCP 22 端口的设备（按 MAC OUI 自动识别树莓派/Jetson）</p>
+          </div>
+          <button class="btn-sm" :disabled="scanningLan" @click="openLanScanner">
+            {{ scanningLan ? '扫描中...' : '🔄 重新扫描' }}
+          </button>
+        </div>
+
+        <div v-if="scanningLan" class="loading">正在并发探测直连网段邻居 22 端口与 SSH Banner...</div>
+        <div v-else-if="lanCandidates.length === 0" class="empty">
+          未在当前网卡邻居表中发现开放 22 端口的设备（请确认板卡已上电并插好网线）
+        </div>
+        <div v-else class="scan-list">
+          <div v-for="dev in lanCandidates" :key="dev.ip" class="scan-item">
+            <div class="scan-info">
+              <div class="scan-top">
+                <strong class="scan-ip">{{ dev.ip }}:{{ dev.port }}</strong>
+                <span class="vendor-tag" :class="{ rpi: dev.vendor.includes('Raspberry') }">
+                  {{ dev.vendor }}
+                </span>
+                <span class="iface-tag">网卡: {{ dev.interface }}</span>
+                <span class="mac-tag">MAC: {{ dev.mac }}</span>
+                <span v-if="dev.has_local_key" class="key-tag">🔑 本机已配密钥</span>
+              </div>
+              <div class="scan-banner">{{ dev.ssh_banner }}</div>
+            </div>
+
+            <div v-if="dev.already_managed" class="scan-managed">✅ 已在自动维护池中</div>
+            <div v-else class="scan-adopt-form">
+              <input v-model="adoptNameMap[dev.ip]" placeholder="板卡名称" class="inp-sm" />
+              <input v-model="adoptUserMap[dev.ip]" placeholder="SSH用户" class="inp-xs" />
+              <input
+                v-model="adoptPassMap[dev.ip]"
+                type="password"
+                placeholder="密码(免密留空)"
+                class="inp-sm"
+              />
+              <button
+                class="btn-adopt"
+                :disabled="adoptingIp === dev.ip"
+                @click="handleAdoptDevice(dev)"
+              >
+                {{ adoptingIp === dev.ip ? '接入中...' : '⚡ 一键纳管' }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="delete-buttons">
+          <button class="btn-cancel" @click="showScanModal = false">关闭</button>
         </div>
       </div>
     </div>
@@ -286,9 +778,9 @@ function getStatusClass(status: string) {
     <!-- ===== 删除确认弹窗 ===== -->
     <div v-if="deleteTarget" class="modal-overlay" @click.self="deleteTarget = null">
       <div class="delete-modal">
-        <h3>⚠️ 确认删除板子</h3>
-        <p>即将删除: <strong>{{ deleteTarget.name }}</strong></p>
-        <p class="hint">此操作不可撤销，请输入当前账号密码确认:</p>
+        <h3>⚠️ 确认移除板卡</h3>
+        <p>即将从维护池移除: <strong>{{ deleteTarget.name }}</strong> ({{ deleteTarget.host }})</p>
+        <p class="hint">请输入当前管理员账号密码确认:</p>
         <input
           v-model="deletePassword"
           type="password"
@@ -299,11 +791,9 @@ function getStatusClass(status: string) {
         <p v-if="deleteError" class="delete-error">{{ deleteError }}</p>
         <div class="delete-buttons">
           <button class="btn-cancel" @click="deleteTarget = null">取消</button>
-          <button
-            class="btn-danger"
-            :disabled="!deletePassword"
-            @click="confirmDelete"
-          >确认删除</button>
+          <button class="btn-danger" :disabled="!deletePassword" @click="confirmDelete">
+            确认移除
+          </button>
         </div>
       </div>
     </div>
@@ -311,340 +801,178 @@ function getStatusClass(status: string) {
 </template>
 
 <style scoped>
-.page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 20px;
+.card { background: #fff; border-radius: 12px; padding: 20px; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.06); margin-bottom: 16px; border: 1px solid #eef0f4; }
+
+/* 顶部自动维护控制台 */
+.top-hero { background: linear-gradient(135deg, #ffffff 0%, #f7f9fc 100%); }
+.hero-main { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.hero-main h2 { font-size: 20px; color: #1a1a2e; margin-bottom: 6px; }
+.hero-sub { font-size: 13px; color: #5c6470; display: flex; align-items: center; gap: 8px; }
+.hero-sub code { background: #eef2f7; padding: 1px 6px; border-radius: 4px; font-size: 12px; color: #1a1a2e; }
+
+.pulse-dot { width: 9px; height: 9px; border-radius: 50%; background: #27ae60; box-shadow: 0 0 0 0 rgba(39, 174, 96, 0.6); animation: pulse 2s infinite; flex-shrink: 0; }
+.pulse-dot.paused { background: #95a5a6; animation: none; }
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 rgba(39, 174, 96, 0.5); }
+  70% { box-shadow: 0 0 0 7px rgba(39, 174, 96, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(39, 174, 96, 0); }
 }
 
-.header-buttons {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-}
+.header-buttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.auto-refresh-toggle { font-size: 12px; color: #555; display: flex; align-items: center; gap: 5px; cursor: pointer; margin-right: 4px; user-select: none; }
+.btn-sync { background: #1a1a2e; color: #fff; border: none; padding: 8px 15px; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.btn-sync:hover:not(:disabled) { background: #2a2a4a; }
+.btn-sync:disabled { opacity: 0.65; cursor: wait; }
+.btn-scan { background: #eef6ff; color: #1565c0; border: 1px solid #90caf9; padding: 8px 14px; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.btn-scan:hover { background: #dcebfb; }
+.btn-outline { background: #fff; color: #444; border: 1px solid #d0d7de; padding: 8px 14px; border-radius: 7px; font-size: 13px; cursor: pointer; }
 
-.btn-tutorial {
-  background: #e3f2fd;
-  color: #1565c0;
-  border: 1px solid #90caf9;
-  padding: 8px 16px;
-  border-radius: 6px;
-  font-size: 14px;
-  cursor: pointer;
-  text-decoration: none;
-  display: inline-block;
-}
+.cluster-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f5; }
+.cm-item { background: #fff; border: 1px solid #eef0f4; border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; }
+.cm-val { font-size: 22px; font-weight: 700; color: #1a1a2e; line-height: 1.2; }
+.cm-item.ok .cm-val { color: #27ae60; }
+.cm-item.perf .cm-val { color: #1565c0; }
+.cm-item.busy .cm-val { color: #e67e22; }
+.cm-lbl { font-size: 12px; color: #6c757d; margin-top: 2px; }
 
-.btn-tutorial:hover {
-  background: #bbdefb;
-}
+.sync-banner { margin-top: 12px; background: #e8f5e9; color: #1b5e20; padding: 8px 14px; border-radius: 6px; font-size: 13px; border: 1px solid #c8e6c9; }
 
-.card {
-  background: #fff;
-  border-radius: 10px;
-  padding: 20px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
-  margin-bottom: 16px;
-}
+/* 手动添加与折叠高级项 */
+.add-form { display: flex; flex-direction: column; gap: 12px; }
+.add-form-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+.form-tip { font-size: 12px; color: #666; }
+.form-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.form-row-4 { grid-template-columns: repeat(4, 1fr); }
+.form-group { display: flex; flex-direction: column; gap: 4px; }
+.form-group label { font-size: 12px; color: #555; }
+.form-group input, .form-group select { padding: 8px 10px; border: 1px solid #d8dde6; border-radius: 6px; font-size: 13px; }
 
-.add-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
+.advanced-drawer { border-top: 1px dashed #e2e6ee; padding-top: 8px; }
+.drawer-toggle { background: none; border: none; color: #1565c0; font-size: 12px; cursor: pointer; padding: 4px 0; }
+.advanced-body { margin-top: 10px; padding: 12px; background: #f8f9fc; border-radius: 8px; display: flex; flex-direction: column; gap: 10px; }
+.jump-toggle label { font-size: 13px; color: #555; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.jump-fields { background: #eef4ff; padding: 10px; border-radius: 6px; }
+.remote-note { font-size: 12px; color: #1565c0; background: #e3f2fd; padding: 10px; border-radius: 6px; }
+.form-submit-row { display: flex; justify-content: flex-end; }
 
-.form-row {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-}
+/* 板卡矩阵 */
+.board-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+.board-card { display: flex; flex-direction: column; gap: 10px; transition: border-color 0.2s, box-shadow 0.2s; }
+.locked-me-card { border-color: #27ae60; box-shadow: 0 2px 10px rgba(39, 174, 96, 0.12); }
+.locked-other-card { border-color: #f39c12; background: #fffdf9; }
+.offline-card { opacity: 0.88; }
 
-.form-group {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
+.board-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.title-left { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.board-name { font-size: 16px; font-weight: 700; color: #1a1a2e; }
+.board-id { font-size: 12px; color: #999; }
+.src-badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #f0f2f5; color: #555; }
+.src-badge.ssh_config { background: #e8f0fe; color: #1967d2; font-weight: 500; }
+.src-badge.lan_scan { background: #e0f2f1; color: #00695c; font-weight: 500; }
 
-.form-group label {
-  font-size: 13px;
-  color: #666;
-}
-
-.form-group input,
-.form-group select {
-  padding: 8px 10px;
-  border: 1px solid #ddd;
-  border-radius: 6px;
-  font-size: 14px;
-}
-
-.board-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 16px;
-}
-
-.board-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 8px;
-}
-
-.board-name {
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.board-status {
-  font-size: 12px;
-  padding: 2px 8px;
-  border-radius: 10px;
-}
-
+.status-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.hb-time { font-size: 11px; color: #8c959f; }
+.board-status { font-size: 12px; padding: 3px 10px; border-radius: 12px; font-weight: 600; }
 .status-online { background: #d4edda; color: #155724; }
 .status-offline { background: #f8d7da; color: #721c24; }
 .status-busy { background: #fff3cd; color: #856404; }
 .status-error { background: #f8d7da; color: #721c24; }
 
-.board-info {
-  display: flex;
-  gap: 12px;
-  font-size: 13px;
-  color: #888;
-  margin-bottom: 12px;
-}
+.endpoint-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ssh-target { font-family: 'Consolas', monospace; font-size: 12px; background: #f3f5f8; color: #2c3e50; padding: 3px 8px; border-radius: 5px; }
+.alias-tag { font-size: 11px; background: #f3e5f5; color: #6a1b9a; padding: 2px 7px; border-radius: 4px; font-family: 'Consolas', monospace; }
+.jump-badge { font-size: 11px; background: #ede7f6; color: #5e35b1; padding: 2px 7px; border-radius: 4px; }
 
-.board-actions {
-  display: flex;
-  gap: 8px;
-}
+/* 硬件画像 */
+.hw-specs-box { background: #f8fafd; border: 1px solid #edf1f7; border-radius: 8px; padding: 9px 12px; }
+.hw-model { font-size: 13px; font-weight: 600; color: #2c3e50; margin-bottom: 6px; }
+.hw-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-size: 11px; background: #fff; border: 1px solid #dce2ec; color: #4a5568; padding: 2px 8px; border-radius: 4px; }
+.chip-llc { background: #eef6ff; border-color: #90caf9; color: #0d47a1; font-weight: 600; }
+.chip-rt { background: #e6fffa; border-color: #81e6d9; color: #234e52; font-weight: 600; }
 
-.btn-sm {
-  background: #f0f2f5;
-  border: 1px solid #ddd;
-  padding: 4px 12px;
-  border-radius: 4px;
-  font-size: 13px;
-  cursor: pointer;
-}
+/* 三格实时遥测仪表 */
+.telemetry-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.tele-cell { background: #f9fafb; border: 1px solid #eceff4; border-radius: 7px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.tele-label { font-size: 11px; color: #718096; }
+.tele-val { font-size: 14px; font-weight: 700; color: #2d3748; font-family: 'Consolas', monospace; }
+.tele-cell.metric-ok { background: #f2fbf5; border-color: #c6f6d5; }
+.tele-cell.metric-ok .tele-val { color: #1b5e20; }
+.tele-cell.metric-warn { background: #fffaf0; border-color: #fbd38d; }
+.tele-cell.metric-warn .tele-val { color: #c05621; }
+.tele-cell.metric-danger { background: #fff5f5; border-color: #feb2b2; }
+.tele-cell.metric-danger .tele-val { color: #c53030; }
 
-.btn-sm:hover {
-  background: #e4e6e9;
-}
+/* 独占锁与静默状态横幅 */
+.guard-strip { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; background: #f6f8fa; font-size: 12px; }
+.guard-strip.locked { background: #fff8eb; border: 1px solid #ffe0b2; }
+.lock-text.me { color: #1b5e20; font-weight: 600; }
+.lock-text.other { color: #e65100; font-weight: 600; }
+.lock-text.paused { color: #7f8c8d; }
+.lock-text.free { color: #57606a; }
+.booking-pill { font-size: 11px; padding: 2px 8px; border-radius: 10px; white-space: nowrap; text-decoration: none; }
+.booking-pill.ok { background: #d4edda; color: #155724; }
+.booking-pill.warn { background: #fff3cd; color: #856404; }
 
-.btn-terminal {
-  background: #1a1a2e;
-  color: #fff;
-  text-decoration: none;
-  display: inline-block;
-}
+/* 操作栏 */
+.board-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-top: 2px; }
+.btn-sm { background: #f3f4f6; border: 1px solid #dcdfe6; padding: 5px 10px; border-radius: 5px; font-size: 12px; cursor: pointer; color: #333; }
+.btn-sm:hover:not(:disabled) { background: #e6e8eb; }
+.btn-sm:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-lock { background: #eef6ff; color: #1565c0; border-color: #90caf9; font-weight: 600; }
+.btn-unlock { background: #e8f5e9; color: #1b5e20; border-color: #a5d6a7; font-weight: 600; }
+.btn-force-unlock { background: #fff3e0; color: #e65100; border-color: #ffb74d; font-weight: 600; }
+.btn-terminal { background: #1a1a2e; color: #fff; text-decoration: none; border-color: #1a1a2e; }
+.btn-terminal:hover { background: #2d2d52; }
+.btn-maint { font-size: 11px; color: #2e7d32; border-color: #c8e6c9; background: #f9fdf9; }
+.btn-maint.off { color: #888; border-color: #ddd; background: #f5f5f5; }
+.btn-delete { color: #e74c3c; border-color: #f5b7b1; background: #fff; margin-left: auto; }
 
-.btn-terminal:hover {
-  background: #2a2a4e;
-}
+.exec-panel { margin-top: 4px; padding-top: 8px; border-top: 1px solid #eee; }
+.term-output { width: 100%; background: #1a1a2e; color: #a8d8ff; padding: 8px 12px; border-radius: 6px 6px 0 0; font-size: 12px; font-family: 'Consolas', monospace; min-height: 60px; max-height: 220px; overflow-y: auto; }
+.term-output pre { margin: 0; white-space: pre-wrap; word-break: break-all; }
+.term-input { display: flex; align-items: center; gap: 6px; background: #1a1a2e; padding: 6px 12px; border-radius: 0 0 6px 6px; border-top: 1px solid #333; }
+.term-input .prompt { color: #0f0; font-weight: bold; font-family: 'Consolas', monospace; }
+.term-input input { flex: 1; background: transparent; border: none; color: #fff; font-family: 'Consolas', monospace; font-size: 13px; outline: none; padding: 4px 0; }
+.term-input .btn-sm { background: #333; color: #0f0; border: 1px solid #555; }
 
-.exec-panel {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid #eee;
-}
+.btn-primary { background: #1a1a2e; color: #fff; border: none; padding: 8px 18px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600; }
+.loading, .empty { text-align: center; padding: 44px 20px; color: #888; }
+.empty-actions { display: flex; justify-content: center; gap: 12px; margin-top: 14px; }
+.board-desc { font-size: 12px; color: #777; }
 
-.term-output {
-  width: 100%;
-  background: #1a1a2e;
-  color: #a8d8ff;
-  padding: 8px 12px;
-  border-radius: 6px 6px 0 0;
-  font-size: 12px;
-  font-family: 'Consolas', 'Courier New', monospace;
-  min-height: 60px;
-  max-height: 240px;
-  overflow-y: auto;
-}
+/* 扫描弹窗 */
+.modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; justify-content: center; align-items: center; z-index: 300; }
+.scan-modal { background: #fff; padding: 24px; border-radius: 12px; width: 760px; max-width: 94vw; max-height: 82vh; overflow-y: auto; box-shadow: 0 10px 36px rgba(0, 0, 0, 0.22); }
+.scan-head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16px; gap: 12px; }
+.scan-head h3 { margin-bottom: 4px; }
+.scan-head p { font-size: 12px; color: #666; }
+.scan-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+.scan-item { border: 1px solid #e5e9f0; border-radius: 8px; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: #fafbfd; }
+.scan-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.scan-ip { font-family: 'Consolas', monospace; font-size: 14px; color: #1a1a2e; }
+.vendor-tag { font-size: 11px; padding: 1px 7px; border-radius: 4px; background: #eef0f4; color: #444; }
+.vendor-tag.rpi { background: #fce4ec; color: #c2185b; font-weight: 600; }
+.iface-tag, .mac-tag { font-size: 11px; color: #666; background: #fff; border: 1px solid #e1e4e8; padding: 1px 6px; border-radius: 4px; }
+.key-tag { font-size: 11px; background: #e8f5e9; color: #1b5e20; padding: 1px 6px; border-radius: 4px; }
+.scan-banner { font-family: 'Consolas', monospace; font-size: 11px; color: #7f8c8d; }
+.scan-managed { font-size: 12px; font-weight: 600; color: #27ae60; }
+.scan-adopt-form { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.inp-sm { width: 120px; padding: 5px 8px; border: 1px solid #ccc; border-radius: 5px; font-size: 12px; }
+.inp-xs { width: 76px; padding: 5px 8px; border: 1px solid #ccc; border-radius: 5px; font-size: 12px; }
+.btn-adopt { background: #1565c0; color: #fff; border: none; padding: 6px 12px; border-radius: 5px; font-size: 12px; font-weight: 600; cursor: pointer; }
 
-.term-output pre {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
+.delete-modal { background: #fff; padding: 26px; border-radius: 12px; width: 420px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2); }
+.delete-modal h3 { margin-bottom: 10px; color: #c0392b; }
+.delete-modal p { margin-bottom: 8px; font-size: 13px; color: #555; }
+.delete-input { width: 100%; padding: 9px 12px; border: 1px solid #ddd; border-radius: 6px; font-size: 14px; margin: 8px 0; }
+.delete-error { color: #e74c3c; font-size: 13px; }
+.delete-buttons { display: flex; gap: 10px; justify-content: flex-end; margin-top: 12px; }
+.btn-cancel { background: #f0f0f0; border: 1px solid #ddd; padding: 7px 16px; border-radius: 6px; cursor: pointer; }
+.btn-danger { background: #e74c3c; color: #fff; border: none; padding: 7px 16px; border-radius: 6px; cursor: pointer; font-weight: 600; }
 
-.term-input {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: #1a1a2e;
-  padding: 6px 12px;
-  border-radius: 0 0 6px 6px;
-  border-top: 1px solid #333;
-}
-
-.term-input .prompt {
-  color: #0f0;
-  font-weight: bold;
-  font-family: 'Consolas', monospace;
-  font-size: 13px;
-}
-
-.term-input input {
-  flex: 1;
-  background: transparent;
-  border: none;
-  color: #fff;
-  font-family: 'Consolas', monospace;
-  font-size: 13px;
-  outline: none;
-  padding: 4px 0;
-}
-
-.term-input .btn-sm {
-  background: #333;
-  color: #0f0;
-  border: 1px solid #555;
-  padding: 4px 10px;
-  border-radius: 3px;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.btn-primary {
-  background: #1a1a2e;
-  color: #fff;
-  border: none;
-  padding: 8px 16px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 14px;
-}
-
-.loading {
-  text-align: center;
-  padding: 40px;
-  color: #888;
-}
-
-.empty {
-  text-align: center;
-  padding: 60px;
-  color: #888;
-}
-
-.locked {
-  color: #e67e22;
-  font-weight: 500;
-}
-
-.booking-badge { font-size:11px; padding:2px 8px; border-radius:10px; }
-.booking-badge:not(.no-booking) { background:#d4edda; color:#155724; }
-.booking-badge.no-booking { background:#fff3cd; color:#856404; }
-
-.board-info-row { margin: 4px 0; }
-
-.btn-delete { color: #e74c3c; border-color: #e74c3c; background: #fff; }
-.btn-delete:hover { background: #fde8e8; }
-
-.modal-overlay { position:fixed; inset:0; background:rgba(0,0,0,0.4); display:flex; justify-content:center; align-items:center; z-index:300; }
-.delete-modal { background:#fff; padding:28px; border-radius:12px; width:440px; box-shadow:0 8px 32px rgba(0,0,0,0.2); }
-.delete-modal h3 { margin-bottom:12px; color:#c0392b; }
-.delete-modal p { margin-bottom:8px; font-size:14px; color:#666; }
-.delete-name { background:#fef3e2; padding:8px 12px; border-radius:6px; font-size:15px; color:#e67e22; margin:8px 0; }
-.delete-input { width:100%; padding:10px 12px; border:1px solid #ddd; border-radius:6px; font-size:14px; margin:8px 0; }
-.delete-input:focus { border-color:#e74c3c; outline:none; }
-.delete-error { color:#e74c3c; font-size:13px; }
-.delete-buttons { display:flex; gap:10px; justify-content:flex-end; margin-top:12px; }
-.btn-cancel { background:#f0f0f0; border:1px solid #ddd; padding:8px 20px; border-radius:6px; cursor:pointer; }
-.btn-danger { background:#e74c3c; color:#fff; border:none; padding:8px 20px; border-radius:6px; cursor:pointer; font-weight:600; }
-.btn-danger:disabled { background:#f5b7b1; cursor:not-allowed; }
-
-.conn-type-badge {
-  font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: #e8f0fe;
-  color: #1967d2;
-}
-
-.remote-note {
-  background: #e3f2fd;
-  padding: 14px 16px;
-  border-radius: 8px;
-  font-size: 13px;
-  color: #1565c0;
-  line-height: 1.6;
-}
-
-.conn-method {
-  background: #e8f5e9;
-  border: 1px solid #a5d6a7;
-  padding: 12px 16px;
-  border-radius: 8px;
-  margin: 8px 0;
-}
-
-.conn-method pre {
-  background: #1a1a2e;
-  color: #a8d8ff;
-  padding: 10px 14px;
-  border-radius: 6px;
-  font-size: 11px;
-  overflow-x: auto;
-  margin: 8px 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-width: 100%;
-}
-
-.conn-method small {
-  color: #666;
-  font-size: 11px;
-}
-
-.remote-note code {
-  background: #bbdefb;
-  padding: 1px 4px;
-  border-radius: 3px;
-  font-size: 12px;
-}
-
-.jump-toggle { margin: 4px 0; }
-.jump-toggle label { font-size: 13px; color: #666; cursor: pointer; display: flex; align-items: center; gap: 6px; }
-.jump-toggle input[type=checkbox] { width: 16px; height: 16px; cursor: pointer; }
-.jump-fields { background: #f0f4ff; padding: 12px; border-radius: 8px; border: 1px dashed #90caf9; }
-
-.token-display {
-  background: #fef3e2;
-  padding: 10px 14px;
-  border-radius: 6px;
-  margin-top: 8px;
-  font-size: 13px;
-}
-
-.token-label {
-  font-weight: 600;
-  color: #e67e22;
-}
-
-.token-display code {
-  background: #fff;
-  padding: 2px 6px;
-  border-radius: 3px;
-  font-size: 11px;
-  word-break: break-all;
-  color: #333;
-  border: 1px solid #f0c06d;
-}
-
-.token-hint {
-  margin-top: 6px;
-  font-size: 12px;
-  color: #888;
-}
-
-.token-hint code {
-  background: #f5f5f5;
-  border: 1px solid #ddd;
-  padding: 1px 4px;
-  border-radius: 3px;
+@media (max-width: 900px) {
+  .board-grid, .form-row-4 { grid-template-columns: 1fr; }
+  .cluster-metrics { grid-template-columns: repeat(2, 1fr); }
 }
 </style>

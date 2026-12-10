@@ -1,17 +1,23 @@
 """
-WebSocket — 交互式 SSH 终端
-浏览器中打开 SSH 终端 → WebSocket → 后端 asyncssh → 板子
+WebSocket — 交互式 SSH 终端（支持 SSH 跳板机、硬排他锁自动保护、共享预约与终端窗口自适应）
+浏览器中打开 SSH 终端 → WebSocket → 后端 asyncssh (可选 Jump Host) → 板子
 """
-import asyncio, json
+from __future__ import annotations
+
+import asyncio
+import json
 import asyncssh
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, Query
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, Query, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from jose import jwt, JWTError
 
 from app.db.database import get_db
-from app.models.board import Board, ConnType
+from app.models.board import Board, BoardStatus, ConnType
 from app.models.user import User
-from app.models.booking import Booking
+from app.models.audit_log import record_audit_log
+from app.api.auth import get_effective_permissions
+from app.services.board_manager import open_ssh_with_optional_jump
+from app.services.scheduler import verify_board_exclusive_access, utc_now_naive
 from app.config import settings
 
 router = APIRouter(tags=["WS-SSH终端"])
@@ -24,101 +30,124 @@ async def ssh_terminal(
     token: str = Query(...),
     db: AsyncSession = Depends(get_db),
 ):
-    # 认证
+    # 1. JWT 认证
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
         user_id = int(payload["sub"])
     except (JWTError, ValueError):
-        await ws.close(code=4001, reason="无效令牌")
+        await ws.close(code=4001, reason="无效的认证令牌")
         return
 
     user = await db.get(User, user_id)
-    if not user:
-        await ws.close(code=4001, reason="用户不存在")
+    if not user or not user.is_active:
+        await ws.close(code=4001, reason="用户不存在或已禁用")
+        return
+
+    # 2. RBAC 权限检查
+    effective_perms = await get_effective_permissions(user, db)
+    if "boards:exec" not in effective_perms:
+        await ws.close(code=4003, reason="权限不足: 需要操作板子权限")
         return
 
     board = await db.get(Board, board_id)
-    if not board or board.conn_type != ConnType.SSH.value:
+    if not board or not board.is_active or board.conn_type != ConnType.SSH.value:
         await ws.close(code=4002, reason="板子不存在或不是SSH类型")
         return
 
-    # 预约门控 (admin 跳过)
-    if user.role != "admin":
-        from sqlalchemy import select as sa_select, and_
-        result = await db.execute(
-            sa_select(Booking).where(
-                and_(Booking.user_id == user.id, Booking.board_id == board_id,
-                     Booking.status == "active")
-            )
-        )
-        if not result.scalar_one_or_none():
-            await ws.close(code=4003, reason="需要先预约该板子")
-            return
+    # 3. 硬排他锁 + 活跃预约门控（含共享预约）
+    try:
+        await verify_board_exclusive_access(db, board, user, require_booking=True)
+    except HTTPException as exc:
+        await ws.close(code=4003, reason=str(exc.detail)[:120])
+        return
 
     await ws.accept()
 
+    # 若当前未手动上锁，则在交互终端存活期间自动加会话排他锁，断开时自动释放
+    auto_locked = False
+    if board.locked_by is None:
+        board.locked_by = user.id
+        board.locked_at = utc_now_naive()
+        board.status = BoardStatus.BUSY.value
+        auto_locked = True
+        await db.commit()
+
+    await record_audit_log(
+        db,
+        user.id,
+        user.username,
+        "terminal:ssh_open",
+        board_id=board.id,
+        board_name=board.name,
+        details=f"打开交互式 SSH 终端 ({board.username or 'root'}@{board.host}:{board.port or 22})",
+    )
+
     ssh_conn = None
+    tunnel_conn = None
     ssh_session = None
 
     try:
-        # 建立 SSH 连接
-        kwargs = {
-            "host": board.host,
-            "port": board.port or 22,
-            "username": board.username or "root",
-            "known_hosts": None,
-            "connect_timeout": 15,
-        }
-        if board.ssh_password:
-            kwargs["password"] = board.ssh_password
+        ssh_conn, tunnel_conn = await open_ssh_with_optional_jump(board)
+        ws_passthrough_queue: asyncio.Queue[tuple[str, bytes | str]] = asyncio.Queue()
 
-        ssh_conn = await asyncssh.connect(**kwargs)
-
-        # 创建交互式 PTY shell
         class ShellSession(asyncssh.SSHClientSession):
             def __init__(self):
-                self._chan = None
+                self.chan = None
+
             def connection_made(self, chan):
-                self._chan = chan
+                self.chan = chan
+
             def shell_requested(self):
                 return True
+
             def session_started(self):
                 pass
+
             def data_received(self, data, datatype):
                 ws_passthrough_queue.put_nowait(("data", data))
+
             def connection_lost(self, exc):
                 ws_passthrough_queue.put_nowait(("closed", str(exc) if exc else ""))
 
-        ws_passthrough_queue = asyncio.Queue()
-
-        ssh_session, _ = await ssh_conn.create_session(
-            lambda: ShellSession(),
+        session_holder = ShellSession()
+        _, ssh_session = await ssh_conn.create_session(
+            lambda: session_holder,
             term_type="xterm-256color",
-            term_size=(80, 24),
+            term_size=(100, 30),
+            encoding=None,
         )
 
-        await ws.send_text(json.dumps({
-            "type": "connected",
-            "host": board.host,
-            "board_name": board.name,
-            "message": f"SSH {board.username}@{board.host}:{board.port or 22}",
-        }))
+        jump_note = f" (via {board.jump_host})" if board.jump_host else ""
+        await ws.send_text(
+            json.dumps(
+                {
+                    "type": "connected",
+                    "host": board.host,
+                    "board_name": board.name,
+                    "message": f"SSH {board.username or 'root'}@{board.host}:{board.port or 22}{jump_note}",
+                },
+                ensure_ascii=False,
+            )
+        )
 
-        # 双向桥接
-        async def ssh_to_ws():
+        async def ssh_to_ws() -> None:
             while True:
-                typ, payload = await ws_passthrough_queue.get()
+                typ, data_payload = await ws_passthrough_queue.get()
                 if typ == "closed":
-                    try: await ws.close()
-                    except: pass
+                    try:
+                        await ws.close()
+                    except Exception:
+                        pass
                     break
-                elif typ == "data":
-                    await ws.send_text(json.dumps({
-                        "type": "data",
-                        "text": payload.decode("utf-8", errors="replace"),
-                    }))
+                if typ == "data":
+                    text = (
+                        data_payload.decode("utf-8", errors="replace")
+                        if isinstance(data_payload, (bytes, bytearray))
+                        else str(data_payload)
+                    )
+                    await ws.send_text(json.dumps({"type": "data", "text": text}, ensure_ascii=False))
 
-        async def ws_to_ssh():
+        async def ws_to_ssh() -> None:
             while True:
                 try:
                     raw = await ws.receive_text()
@@ -126,42 +155,56 @@ async def ssh_terminal(
                     break
                 try:
                     msg = json.loads(raw)
-                    if msg.get("type") == "input":
-                        ssh_session.stdin.write(msg["text"].encode())
+                    mtype = msg.get("type")
+                    if mtype == "input" and session_holder.chan:
+                        session_holder.chan.write(msg.get("text", "").encode("utf-8"))
+                    elif mtype == "resize" and session_holder.chan:
+                        cols = max(20, int(msg.get("cols", 100)))
+                        rows = max(5, int(msg.get("rows", 30)))
+                        session_holder.chan.change_terminal_size(cols, rows)
                 except json.JSONDecodeError:
-                    ssh_session.stdin.write(raw.encode())
+                    if session_holder.chan:
+                        session_holder.chan.write(raw.encode("utf-8"))
 
         read_task = asyncio.create_task(ssh_to_ws())
         write_task = asyncio.create_task(ws_to_ssh())
 
-        # 等两个任务之一结束
-        done, pending = await asyncio.wait(
+        _, pending = await asyncio.wait(
             [read_task, write_task],
             return_when=asyncio.FIRST_COMPLETED,
         )
         for task in pending:
             task.cancel()
 
-    except asyncssh.Error as e:
+    except asyncssh.Error as exc:
         try:
-            await ws.send_text(json.dumps({
-                "type": "error",
-                "text": f"SSH连接失败: {e}",
-            }))
+            await ws.send_text(json.dumps({"type": "error", "text": f"SSH 连接失败: {exc}"}, ensure_ascii=False))
         except Exception:
             pass
     except WebSocketDisconnect:
         pass
-    except Exception as e:
+    except Exception as exc:
         try:
-            await ws.send_text(json.dumps({
-                "type": "error",
-                "text": f"终端错误: {e}",
-            }))
+            await ws.send_text(json.dumps({"type": "error", "text": f"终端错误: {exc}"}, ensure_ascii=False))
         except Exception:
             pass
     finally:
-        if ssh_session:
-            ssh_session.close()
+        if session_holder := locals().get("session_holder"):
+            if getattr(session_holder, "chan", None):
+                session_holder.chan.close()
         if ssh_conn:
             ssh_conn.close()
+        if tunnel_conn:
+            tunnel_conn.close()
+
+        if auto_locked:
+            try:
+                refreshed = await db.get(Board, board_id)
+                if refreshed and refreshed.locked_by == user.id:
+                    refreshed.locked_by = None
+                    refreshed.locked_at = None
+                    if refreshed.status == BoardStatus.BUSY.value:
+                        refreshed.status = BoardStatus.ONLINE.value
+                    await db.commit()
+            except Exception:
+                pass

@@ -62,39 +62,45 @@ body {
 .navbar {
   background: #1a1a2e;
   color: #fff;
-  padding: 0 24px;
-  height: 56px;
+  padding: 0 20px;
+  min-height: 56px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   position: sticky;
   top: 0;
   z-index: 100;
+  overflow-x: auto;
 }
 
 .nav-left {
   display: flex;
   align-items: center;
-  gap: 32px;
+  gap: 20px;
+  flex-shrink: 0;
 }
 
 .logo {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .nav-links {
   display: flex;
-  gap: 16px;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .nav-links a {
   color: #ccc;
   text-decoration: none;
-  font-size: 14px;
-  padding: 4px 8px;
+  font-size: 13px;
+  padding: 5px 9px;
   border-radius: 4px;
   transition: all 0.2s;
+  white-space: nowrap;
 }
 
 .nav-links a:hover,
@@ -106,7 +112,9 @@ body {
 .nav-right {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .user-name {

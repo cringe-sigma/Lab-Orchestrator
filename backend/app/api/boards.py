@@ -1,19 +1,35 @@
-"""板子管理 API"""
+"""板子管理、SSH 自动发现维护、排他锁控制与远程 Agent 轮询 API"""
 from __future__ import annotations
 
 import secrets
-from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from typing import Any
+from fastapi import APIRouter, Depends, HTTPException, Header, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.database import get_db
-from app.models.board import Board, BoardStatus, BoardType, ConnType
+from app.models.board import Board, BoardStatus, BoardType, ConnType, DiscoverySource
 from app.models.user import User
-from app.api.auth import get_current_user, verify_password
+from app.models.audit_log import record_audit_log
+from app.api.auth import (
+    verify_password,
+    require_permission,
+    get_effective_permissions,
+)
 from app.services.board_manager import board_manager
-from app.api.ws_boards import get_remote_ws, send_to_remote
+from app.services.board_discovery import (
+    parse_hw_info_json,
+    sync_ssh_config_boards,
+    probe_single_ssh_board,
+    scan_lan_ssh_devices,
+)
+from app.services.scheduler import (
+    Scheduler,
+    utc_now_naive,
+    format_utc_iso,
+    verify_board_exclusive_access,
+)
 
 router = APIRouter(prefix="/api/boards", tags=["板子管理"])
 
@@ -26,7 +42,10 @@ class BoardCreate(BaseModel):
     port: int = 22
     username: str = ""
     ssh_password: str = ""
-    # 跳板
+    ssh_alias: str = ""
+    discovery_source: str = "manual"
+    auto_maintain: bool = True
+    # 跳板机
     jump_host: str = ""
     jump_port: int = 22
     jump_username: str = ""
@@ -37,6 +56,18 @@ class BoardCreate(BaseModel):
     description: str = ""
 
 
+class LanAdoptRequest(BaseModel):
+    ip: str
+    port: int = 22
+    username: str = "pi"
+    ssh_password: str = ""
+    name: str = ""
+
+
+class AutoMaintainToggle(BaseModel):
+    auto_maintain: bool
+
+
 class BoardResponse(BaseModel):
     id: int
     name: str
@@ -45,210 +76,439 @@ class BoardResponse(BaseModel):
     conn_type: str
     host: str
     port: int
+    username: str
+    ssh_alias: str
+    discovery_source: str
+    auto_maintain: bool
+    hw_info: dict[str, Any] = Field(default_factory=dict)
+    jump_host: str
     serial_port: str
-    board_token: str | None = None  # 仅 remote 类型显示
+    serial_baud: int
+    board_token: str | None = None
     tags: str
     description: str
     locked_by: int | None
+    locked_by_name: str | None = None
+    locked_at: str | None = None
     is_active: bool
     last_heartbeat: str | None
 
 
-class BoardConnect(BaseModel):
+class BoardExecRequest(BaseModel):
+    command: str
     password: str = ""
 
 
+class BoardUnlockRequest(BaseModel):
+    force: bool = False
+
+
+class DeleteConfirm(BaseModel):
+    password: str
+
+
+async def _build_board_responses(
+    boards: list[Board],
+    db: AsyncSession,
+    show_token: bool,
+) -> list[BoardResponse]:
+    locker_ids = {b.locked_by for b in boards if b.locked_by}
+    users_map: dict[int, str] = {}
+    if locker_ids:
+        u_res = await db.execute(select(User).where(User.id.in_(locker_ids)))
+        for u in u_res.scalars().all():
+            users_map[u.id] = u.display_name or u.username
+
+    items: list[BoardResponse] = []
+    for b in boards:
+        token_val = b.board_token if (show_token and b.conn_type == ConnType.REMOTE.value) else None
+        items.append(
+            BoardResponse(
+                id=b.id,
+                name=b.name,
+                board_type=b.board_type,
+                status=b.status,
+                conn_type=b.conn_type,
+                host=b.host or "",
+                port=b.port or 22,
+                username=b.username or "",
+                ssh_alias=b.ssh_alias or "",
+                discovery_source=b.discovery_source or DiscoverySource.MANUAL.value,
+                auto_maintain=True if b.auto_maintain is None else bool(b.auto_maintain),
+                hw_info=parse_hw_info_json(b.hw_info),
+                jump_host=b.jump_host or "",
+                serial_port=b.serial_port or "",
+                serial_baud=b.serial_baud or 115200,
+                board_token=token_val,
+                tags=b.tags or "",
+                description=b.description or "",
+                locked_by=b.locked_by,
+                locked_by_name=users_map.get(b.locked_by) if b.locked_by else None,
+                locked_at=format_utc_iso(b.locked_at),
+                is_active=b.is_active,
+                last_heartbeat=format_utc_iso(b.last_heartbeat),
+            )
+        )
+    return items
+
+
 @router.get("/", response_model=list[BoardResponse])
-async def list_boards(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    """获取所有板子"""
-    result = await db.execute(select(Board).where(Board.is_active == True))
-    boards = result.scalars().all()
-    return [_board_to_response(b) for b in boards]
+async def list_boards(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:read")),
+):
+    """获取所有可用板子（包含自动同步与实时硬件遥测快照）"""
+    await Scheduler(db).sync_booking_statuses()
+    perms = await get_effective_permissions(user, db)
+    show_token = "boards:create" in perms
+
+    result = await db.execute(select(Board).where(Board.is_active == True).order_by(Board.id.asc()))
+    boards = list(result.scalars().all())
+    return await _build_board_responses(boards, db, show_token=show_token)
 
 
-def _board_to_response(b: Board) -> BoardResponse:
-    return BoardResponse(
-        id=b.id, name=b.name, board_type=b.board_type, status=b.status,
-        conn_type=b.conn_type, host=b.host or "", port=b.port or 22,
-        serial_port=b.serial_port or "",
-        board_token=b.board_token if b.conn_type == ConnType.REMOTE.value else None,
-        tags=b.tags or "", description=b.description or "",
-        locked_by=b.locked_by, is_active=b.is_active,
-        last_heartbeat=b.last_heartbeat.isoformat() if b.last_heartbeat else None,
+# ================================================================
+#  SSH 自动发现、直连网段扫描与自动维护 API
+# ================================================================
+
+
+@router.post("/sync-ssh")
+async def trigger_sync_ssh_boards(
+    probe: bool = Query(default=True),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:read")),
+):
+    """立即同步服务器 ~/.ssh/config 中的所有板卡，并探测未锁定 SSH 板卡的硬件与温控/定频遥测"""
+    sync_stats = await sync_ssh_config_boards(db)
+
+    result = await db.execute(select(Board).where(Board.is_active == True).order_by(Board.id.asc()))
+    all_boards = list(result.scalars().all())
+
+    if probe:
+        for b in all_boards:
+            if b.conn_type == ConnType.SSH.value and (b.auto_maintain is None or b.auto_maintain):
+                await probe_single_ssh_board(db, b, force_even_if_locked=False)
+
+    perms = await get_effective_permissions(user, db)
+    resp_boards = await _build_board_responses(all_boards, db, show_token=("boards:create" in perms))
+    return {
+        "sync": sync_stats,
+        "boards": resp_boards,
+    }
+
+
+@router.post("/scan-lan")
+async def trigger_scan_lan(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:read")),
+):
+    """扫描服务器直连网卡 ARP 邻居表中开放 22 端口的嵌入式 SSH 设备"""
+    devices = await scan_lan_ssh_devices(db)
+    return {"devices": devices}
+
+
+@router.post("/adopt-lan", response_model=BoardResponse)
+async def adopt_lan_device(
+    data: LanAdoptRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:create")),
+):
+    """将网段扫描发现的 SSH 设备一键纳管进自动维护池，并立即探测硬件画像"""
+    ip = data.ip.strip()
+    if not ip:
+        raise HTTPException(status_code=400, detail="设备 IP 不能为空")
+
+    existing = await db.execute(
+        select(Board).where(
+            Board.is_active == True,
+            Board.conn_type == ConnType.SSH.value,
+            Board.host == ip,
+        )
     )
+    board = existing.scalar_one_or_none()
+    if not board:
+        board = Board(
+            name=data.name.strip() or f"SSH-Board-{ip.split('.')[-1]}",
+            board_type=BoardType.LINUX.value,
+            status=BoardStatus.OFFLINE.value,
+            conn_type=ConnType.SSH.value,
+            host=ip,
+            port=data.port or 22,
+            username=data.username.strip() or "pi",
+            ssh_password=data.ssh_password or None,
+            discovery_source=DiscoverySource.LAN_SCAN.value,
+            auto_maintain=True,
+            hw_info="{}",
+            created_at=utc_now_naive(),
+        )
+        db.add(board)
+        await db.commit()
+        await db.refresh(board)
+
+    await probe_single_ssh_board(db, board, force_even_if_locked=False)
+    await record_audit_log(
+        db,
+        user.id,
+        user.username,
+        "board:adopt_lan",
+        board_id=board.id,
+        board_name=board.name,
+        details=f"从直连网段扫描纳管 {board.username}@{board.host}:{board.port}",
+    )
+
+    perms = await get_effective_permissions(user, db)
+    return (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
+
+
+@router.patch("/{board_id}/auto-maintain", response_model=BoardResponse)
+async def toggle_auto_maintain(
+    board_id: int,
+    data: AutoMaintainToggle,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:exec")),
+):
+    """开启或暂停单块板卡的后台定时 SSH 遥测巡检"""
+    board = await db.get(Board, board_id)
+    if not board or not board.is_active:
+        raise HTTPException(status_code=404, detail="板子不存在")
+
+    board.auto_maintain = data.auto_maintain
+    await db.commit()
+    await db.refresh(board)
+
+    perms = await get_effective_permissions(user, db)
+    return (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
+
+
+# ================================================================
+#  常规 CRUD 与单板探测
+# ================================================================
 
 
 @router.post("/", response_model=BoardResponse)
-async def create_board(data: BoardCreate, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    """添加新板子（remote 类型自动生成 board_token）"""
-    board_token = None
-    if data.conn_type == ConnType.REMOTE.value:
-        board_token = secrets.token_urlsafe(24)
+async def create_board(
+    data: BoardCreate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:create")),
+):
+    """手动补充添加板子（SSH 板添加后自动执行一次硬件遥测采集）"""
+    if not data.name.strip():
+        raise HTTPException(status_code=400, detail="板子名称不能为空")
+
+    board_token = secrets.token_urlsafe(24) if data.conn_type == ConnType.REMOTE.value else None
 
     board = Board(
-        name=data.name, board_type=data.board_type,
-        conn_type=data.conn_type, host=data.host, port=data.port,
-        username=data.username, ssh_password=data.ssh_password or None,
-        jump_host=data.jump_host or None, jump_port=data.jump_port or 22,
-        jump_username=data.jump_username or None,
+        name=data.name.strip(),
+        board_type=data.board_type,
+        conn_type=data.conn_type,
+        host=data.host.strip() or None,
+        port=data.port or 22,
+        username=data.username.strip() or None,
+        ssh_password=data.ssh_password or None,
+        ssh_alias=data.ssh_alias.strip() or None,
+        discovery_source=data.discovery_source or DiscoverySource.MANUAL.value,
+        auto_maintain=data.auto_maintain,
+        hw_info="{}",
+        jump_host=data.jump_host.strip() or None,
+        jump_port=data.jump_port or 22,
+        jump_username=data.jump_username.strip() or None,
         jump_password=data.jump_password or None,
-        serial_port=data.serial_port,
-        serial_baud=data.serial_baud, tags=data.tags, description=data.description,
+        serial_port=data.serial_port.strip() or None,
+        serial_baud=data.serial_baud or 115200,
+        tags=data.tags,
+        description=data.description,
         board_token=board_token,
+        created_at=utc_now_naive(),
     )
     db.add(board)
     await db.commit()
     await db.refresh(board)
 
-    # 审计日志
-    await audit_log(db, user, "create", board_id=board.id, board_name=board.name)
+    if board.conn_type == ConnType.SSH.value:
+        await probe_single_ssh_board(db, board, force_even_if_locked=False)
 
-    return _board_to_response(board)
+    await record_audit_log(
+        db,
+        user.id,
+        user.username,
+        "board:create",
+        board_id=board.id,
+        board_name=board.name,
+        details=f"类型={board.board_type}, 连接={board.conn_type}, 地址={board.host or board.serial_port or 'remote'}",
+    )
+
+    resp_list = await _build_board_responses([board], db, show_token=True)
+    return resp_list[0]
 
 
 @router.get("/{board_id}", response_model=BoardResponse)
-async def get_board(board_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+async def get_board(
+    board_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:read")),
+):
     """获取单块板子信息"""
     board = await db.get(Board, board_id)
-    if not board:
+    if not board or not board.is_active:
         raise HTTPException(status_code=404, detail="板子不存在")
-    return _board_to_response(board)
+    perms = await get_effective_permissions(user, db)
+    resp_list = await _build_board_responses([board], db, show_token=("boards:create" in perms))
+    return resp_list[0]
 
 
-@router.post("/{board_id}/check")
-async def check_board(board_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    """检查板子连通性"""
-    board = await db.get(Board, board_id)
-    if not board:
-        raise HTTPException(status_code=404, detail="板子不存在")
-
-    # 远程板子: 检查 WebSocket 是否在线
-    if board.conn_type == ConnType.REMOTE.value:
-        ws_connected = get_remote_ws(board_id) is not None
-        board.status = BoardStatus.ONLINE.value if ws_connected else BoardStatus.OFFLINE.value
-    else:
-        status = await board_manager.check_health(board, board.ssh_password or "")
-        board.status = status.value
-
-    board.last_heartbeat = datetime.utcnow()
-    await db.commit()
-    return {"board_id": board_id, "status": board.status}
-
-
-# ================================================================
-#  预约门控
-# ================================================================
-
-async def require_active_booking(
+@router.post("/{board_id}/check", response_model=BoardResponse)
+async def check_board(
     board_id: int,
-    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:read")),
 ):
-    """检查当前用户是否有该板子的活跃预约 (含共享, admin 跳过)"""
-    from app.models.booking import Booking
-    from sqlalchemy import and_, or_
+    """立即探测单块板卡连通性并刷新其硬件/温度/定频遥测快照"""
+    board = await db.get(Board, board_id)
+    if not board or not board.is_active:
+        raise HTTPException(status_code=404, detail="板子不存在")
+
+    await probe_single_ssh_board(db, board, force_even_if_locked=False)
+    perms = await get_effective_permissions(user, db)
+    return (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
+
+
+# ================================================================
+#  板卡硬排他锁 (独占锁定 / 释放 / 管理员强制解锁)
+# ================================================================
+
+
+@router.post("/{board_id}/lock", response_model=BoardResponse)
+async def lock_board(
+    board_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:exec")),
+):
+    """独占锁定板卡（锁定期间后台 SSH 遥测轮询自动静默，防止干扰多核争用计时实验）"""
     import json as _json
 
-    if user.role == "admin":
-        return True
+    board = await db.get(Board, board_id)
+    if not board or not board.is_active:
+        raise HTTPException(status_code=404, detail="板子不存在")
 
-    # 检查自己的预约
-    result = await db.execute(
-        select(Booking).where(
-            and_(
-                Booking.user_id == user.id,
-                Booking.board_id == board_id,
-                Booking.status == "active",
+    await verify_board_exclusive_access(db, board, user, require_booking=True)
+
+    board.locked_by = user.id
+    board.locked_at = utc_now_naive()
+    if board.status == BoardStatus.ONLINE.value:
+        board.status = BoardStatus.BUSY.value
+
+    hw = parse_hw_info_json(board.hw_info)
+    hw["polling_paused_for_lock"] = True
+    board.hw_info = _json.dumps(hw, ensure_ascii=False)
+
+    await db.commit()
+    await db.refresh(board)
+
+    await record_audit_log(
+        db,
+        user.id,
+        user.username,
+        "board:lock",
+        board_id=board.id,
+        board_name=board.name,
+        details="手动获取板卡独占锁（后台遥测自动静默）",
+    )
+
+    perms = await get_effective_permissions(user, db)
+    return (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
+
+
+@router.post("/{board_id}/unlock", response_model=BoardResponse)
+async def unlock_board(
+    board_id: int,
+    data: BoardUnlockRequest = BoardUnlockRequest(),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:exec")),
+):
+    """释放板卡独占锁并恢复后台自动遥测"""
+    import json as _json
+
+    board = await db.get(Board, board_id)
+    if not board or not board.is_active:
+        raise HTTPException(status_code=404, detail="板子不存在")
+
+    if not board.locked_by:
+        perms = await get_effective_permissions(user, db)
+        return (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
+
+    prev_locker = board.locked_by
+    if prev_locker != user.id:
+        if user.role != "admin" or not data.force:
+            locker = await db.get(User, prev_locker)
+            locker_name = (locker.display_name or locker.username) if locker else f"用户#{prev_locker}"
+            raise HTTPException(
+                status_code=403,
+                detail=f"该板卡当前由 {locker_name} 锁定。仅本人可解锁，或由管理员确认强制解锁。",
             )
-        )
-    )
-    if result.scalar_one_or_none():
-        return True
 
-    # 检查共享预约
-    all_active = await db.execute(
-        select(Booking).where(
-            and_(
-                Booking.board_id == board_id,
-                Booking.status == "active",
-            )
-        )
-    )
-    for bk in all_active.scalars().all():
-        try:
-            shared = _json.loads(bk.shared_with or "[]")
-            if user.id in shared:
-                return True
-        except: pass
+    board.locked_by = None
+    board.locked_at = None
+    if board.status == BoardStatus.BUSY.value:
+        board.status = BoardStatus.ONLINE.value
 
-    raise HTTPException(
-        status_code=403,
-        detail="需要先预约该板子才能操作。请先创建预约并等待预约开始。",
+    hw = parse_hw_info_json(board.hw_info)
+    hw["polling_paused_for_lock"] = False
+    board.hw_info = _json.dumps(hw, ensure_ascii=False)
+
+    await db.commit()
+    await db.refresh(board)
+
+    action_name = "board:force_unlock" if prev_locker != user.id else "board:unlock"
+    await record_audit_log(
+        db,
+        user.id,
+        user.username,
+        action_name,
+        board_id=board.id,
+        board_name=board.name,
+        details=f"释放独占锁 (原占用者 user_id={prev_locker})",
     )
-    return True
+
+    perms = await get_effective_permissions(user, db)
+    return (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
+
+
+# ================================================================
+#  单次命令执行与删除
+# ================================================================
 
 
 @router.post("/{board_id}/exec")
 async def exec_on_board(
-    board_id: int, data: dict,
+    board_id: int,
+    data: BoardExecRequest,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
-    _booking_ok: bool = Depends(require_active_booking),
+    user: User = Depends(require_permission("boards:exec")),
 ):
-    """在板子上执行命令（需活跃预约，admin除外）"""
+    """在板子上执行命令（强制检查排他锁与活跃预约，并写入操作审计日志）"""
     board = await db.get(Board, board_id)
-    if not board:
+    if not board or not board.is_active:
         raise HTTPException(status_code=404, detail="板子不存在")
-    if board.locked_by and board.locked_by != user.id:
-        raise HTTPException(status_code=403, detail="板子已被其他用户占用")
 
-    command = data.get("command", "")
-    password = data.get("password", "") or board.ssh_password or ""
+    await verify_board_exclusive_access(db, board, user, require_booking=True)
 
-    # 远程板子: 通过 HTTP 轮询队列下发命令
-    if board.conn_type == ConnType.REMOTE.value:
-        import uuid
-        cmd_id = str(uuid.uuid4())[:8]
-        _pending_commands.setdefault(board_id, []).append({
-            "id": cmd_id, "command": command
-        })
-        import asyncio
-        for _ in range(60):
-            await asyncio.sleep(0.5)
-            if cmd_id in _command_results:
-                result = _command_results.pop(cmd_id)
-                return {"output": result.get("output", "")}
-        return {"output": "命令超时 (远程计算机上的 bridge.ps1 是否在运行？)"}
+    command = data.command.strip()
+    if not command:
+        raise HTTPException(status_code=400, detail="命令不能为空")
 
-    # 本地板子: 通过 SSH/串口 执行
+    password = data.password or board.ssh_password or ""
     output = await board_manager.exec_on_board(board, command, password)
-    return {"output": output}
 
-
-# ================================================================
-#  板子删除 (需二次确认)
-# ================================================================
-
-class DeleteConfirm(BaseModel):
-    password: str  # 输入当前账号密码来确认删除
-
-
-async def audit_log(
-    db: AsyncSession, user: User, action: str,
-    board_id: int = None, board_name: str = "", details: str = ""
-):
-    """写入审计日志"""
-    from app.models.audit_log import BoardAuditLog
-    log = BoardAuditLog(
-        user_id=user.id,
-        username=user.username,
-        action=action,
-        board_id=board_id,
-        board_name=board_name,
-        details=details,
+    await record_audit_log(
+        db,
+        user.id,
+        user.username,
+        "board:exec",
+        board_id=board.id,
+        board_name=board.name,
+        details=f"cmd: {command}",
     )
-    db.add(log)
-    await db.commit()
+    return {"output": output}
 
 
 @router.delete("/{board_id}")
@@ -256,78 +516,103 @@ async def delete_board(
     board_id: int,
     data: DeleteConfirm,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("boards:delete")),
 ):
     """删除板子 — 需输入当前账号密码二次确认"""
     board = await db.get(Board, board_id)
-    if not board:
+    if not board or not board.is_active:
         raise HTTPException(status_code=404, detail="板子不存在")
 
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="只有管理员可以删除板子")
-
-    # 密码验证
     if not verify_password(data.password, user.hashed_password):
         raise HTTPException(status_code=403, detail="密码错误")
 
     board_name = board.name
     board.is_active = False
+    board.locked_by = None
+    board.locked_at = None
+    await board_manager.disconnect(board_id)
     await db.commit()
 
-    # 审计日志
-    await audit_log(db, user, "delete", board_id=board_id, board_name=board_name)
+    await record_audit_log(
+        db,
+        user.id,
+        user.username,
+        "board:delete",
+        board_id=board_id,
+        board_name=board_name,
+        details="软删除板卡并断开连接",
+    )
 
     return {"success": True, "message": f"板子 '{board_name}' 已删除"}
 
 
 # ================================================================
-#  HTTP Agent 轮询模式 (替代 WebSocket)
+#  HTTP Agent 轮询模式 (兼容 bridge.ps1，强制 Token 校验)
 # ================================================================
-_pending_commands: dict[int, list[dict]] = {}  # board_id → [{id, command}]
-_command_results: dict[str, dict] = {}         # cmd_id → {output, error}
+
+
+def _verify_agent_token_if_present(board: Board, token: str | None) -> None:
+    if board.board_token and token != board.board_token:
+        raise HTTPException(status_code=403, detail="无效或缺失的板卡代理 Token")
 
 
 @router.post("/register-agent")
 async def register_http_agent(data: dict, db: AsyncSession = Depends(get_db)):
-    """HTTP Agent 注册 — 通过 board_token 认证"""
     token = data.get("token", "")
     result = await db.execute(
         select(Board).where(
             Board.board_token == token,
             Board.conn_type == ConnType.REMOTE.value,
+            Board.is_active == True,
         )
     )
     board = result.scalar_one_or_none()
     if not board:
         raise HTTPException(status_code=403, detail="无效的 Token")
 
-    board.status = BoardStatus.ONLINE.value
-    board.last_heartbeat = datetime.utcnow()
+    board.status = BoardStatus.BUSY.value if board.locked_by else BoardStatus.ONLINE.value
+    board.last_heartbeat = utc_now_naive()
     await db.commit()
-
     return {"board_id": board.id, "name": board.name}
 
 
 @router.get("/{board_id}/pending-commands")
-async def get_pending_commands(board_id: int, db: AsyncSession = Depends(get_db)):
-    """HTTP Agent 轮询获取待执行命令"""
+async def get_pending_commands(
+    board_id: int,
+    token: str | None = Query(default=None),
+    x_board_token: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+):
     board = await db.get(Board, board_id)
-    if not board:
+    if not board or not board.is_active:
         raise HTTPException(status_code=404, detail="板子不存在")
 
-    board.last_heartbeat = datetime.utcnow()
-    await db.commit()
+    _verify_agent_token_if_present(board, token or x_board_token)
 
-    cmds = _pending_commands.pop(board_id, [])
-    return {"commands": cmds}
+    board.last_heartbeat = utc_now_naive()
+    if board.status == BoardStatus.OFFLINE.value:
+        board.status = BoardStatus.BUSY.value if board.locked_by else BoardStatus.ONLINE.value
+    await db.commit()
+    return {"commands": board_manager.pop_pending_commands(board_id)}
 
 
 @router.post("/{board_id}/command-result")
-async def post_command_result(board_id: int, data: dict, db: AsyncSession = Depends(get_db)):
-    """HTTP Agent 回传命令执行结果"""
-    cmd_id = data.get("cmd_id", "")
-    _command_results[cmd_id] = {
-        "output": data.get("output", ""),
-        "error": data.get("error", ""),
-    }
+async def post_command_result(
+    board_id: int,
+    data: dict,
+    token: str | None = Query(default=None),
+    x_board_token: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    board = await db.get(Board, board_id)
+    if not board or not board.is_active:
+        raise HTTPException(status_code=404, detail="板子不存在")
+
+    _verify_agent_token_if_present(board, token or x_board_token or data.get("token"))
+
+    board_manager.submit_command_result(
+        cmd_id=str(data.get("cmd_id", "")),
+        output=str(data.get("output", "")),
+        error=str(data.get("error", "")),
+    )
     return {"success": True}

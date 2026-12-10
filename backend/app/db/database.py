@@ -1,12 +1,13 @@
-"""数据库初始化"""
+"""数据库初始化与轻量级无损列迁移"""
 from __future__ import annotations
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
 
 from app.config import settings
 
-engine = create_async_engine(settings.DATABASE_URL, echo=settings.DEBUG)
+engine = create_async_engine(settings.DATABASE_URL, echo=False)
 async_session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
@@ -14,17 +15,37 @@ class Base(DeclarativeBase):
     pass
 
 
-async def init_db():
-    """创建所有表"""
+async def _ensure_board_columns(conn) -> None:
+    """对既有 SQLite boards 表执行幂等补列，确保升级不丢失已有数据"""
+    if not settings.DATABASE_URL.startswith("sqlite"):
+        return
+    res = await conn.execute(text("PRAGMA table_info(boards)"))
+    existing_cols = {row[1] for row in res.fetchall()}
+
+    migrations = [
+        ("ssh_alias", "VARCHAR(100)"),
+        ("discovery_source", "VARCHAR(30) DEFAULT 'manual'"),
+        ("auto_maintain", "BOOLEAN DEFAULT 1"),
+        ("hw_info", "TEXT DEFAULT '{}'"),
+    ]
+    for col_name, col_def in migrations:
+        if col_name not in existing_cols:
+            await conn.execute(text(f"ALTER TABLE boards ADD COLUMN {col_name} {col_def}"))
+
+
+async def init_db() -> None:
+    """创建所有表并自动补齐新增列"""
     async with engine.begin() as conn:
-        from app.models.user import User
-        from app.models.board import Board
-        from app.models.experiment import Experiment
-        from app.models.booking import Booking
-        from app.models.permission import PermissionRequest
-        from app.models.user_permission import UserPermissionOverride
-        from app.models.audit_log import BoardAuditLog
+        from app.models.user import User  # noqa: F401
+        from app.models.board import Board  # noqa: F401
+        from app.models.experiment import Experiment  # noqa: F401
+        from app.models.booking import Booking  # noqa: F401
+        from app.models.permission import PermissionRequest  # noqa: F401
+        from app.models.user_permission import UserPermissionOverride  # noqa: F401
+        from app.models.audit_log import BoardAuditLog  # noqa: F401
+
         await conn.run_sync(Base.metadata.create_all)
+        await _ensure_board_columns(conn)
 
 
 async def get_db():

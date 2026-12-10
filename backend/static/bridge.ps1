@@ -11,13 +11,14 @@ $k="$env:USERPROFILE\.ssh\id_ed25519"
 if(-not(Test-Path $k)){ssh-keygen -t ed25519 -f $k -N '""' -q 2>&1|Out-Null;Get-Content "$k.pub"|ssh -o StrictHostKeyChecking=no "$u@$b" "mkdir -p ~/.ssh;cat>>~/.ssh/authorized_keys;chmod 600 ~/.ssh/authorized_keys"}
 
 # Register
-$r=Invoke-RestMethod -Uri "http://${s}:8000/api/boards/register-agent" -Method Post -Body ('{"token":"'+$t+'"}') -ContentType "application/json"
+$hdr=@{"X-Board-Token"=$t}
+$r=Invoke-RestMethod -Uri "http://${s}:8000/api/boards/register-agent" -Method Post -Headers $hdr -Body ('{"token":"'+$t+'"}') -ContentType "application/json"
 $bid=$r.board_id
 Write-Host "board_id=$bid" -ForegroundColor Green
 
 $cwd="~"
 while($true){
-    $cmds=Invoke-RestMethod -Uri "http://${s}:8000/api/boards/$bid/pending-commands" -TimeoutSec 30 -ErrorAction SilentlyContinue
+    $cmds=Invoke-RestMethod -Uri "http://${s}:8000/api/boards/$bid/pending-commands" -Headers $hdr -TimeoutSec 30 -ErrorAction SilentlyContinue
     if($cmds.commands){
         foreach($x in $cmds.commands){
             $cmd=$x.command
@@ -33,7 +34,7 @@ while($true){
             }
 
             $o += "`n${cwd}$ "
-            Invoke-RestMethod -Uri "http://${s}:8000/api/boards/$bid/command-result" -Method Post -Body (ConvertTo-Json @{cmd_id=$x.id;output=$o}) -ContentType "application/json" -ErrorAction SilentlyContinue | Out-Null
+            Invoke-RestMethod -Uri "http://${s}:8000/api/boards/$bid/command-result" -Method Post -Headers $hdr -Body (ConvertTo-Json @{cmd_id=$x.id;output=$o}) -ContentType "application/json" -ErrorAction SilentlyContinue | Out-Null
         }
     }
     Start-Sleep -Milliseconds 200

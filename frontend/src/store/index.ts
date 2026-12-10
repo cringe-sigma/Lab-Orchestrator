@@ -17,7 +17,7 @@ export const useUserStore = defineStore('user', () => {
     userInfo.value = {
       id: res.data.user_id,
       username: res.data.username,
-      display_name: res.data.username,
+      display_name: res.data.display_name || res.data.username,
       role: res.data.role,
     }
     localStorage.setItem('token', res.data.access_token)
@@ -30,7 +30,7 @@ export const useUserStore = defineStore('user', () => {
     userInfo.value = {
       id: res.data.user_id,
       username: res.data.username,
-      display_name: displayName || res.data.username,
+      display_name: res.data.display_name || displayName || res.data.username,
       role: res.data.role,
     }
     localStorage.setItem('token', res.data.access_token)
