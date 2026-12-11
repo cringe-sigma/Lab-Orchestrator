@@ -355,6 +355,19 @@ async def probe_single_ssh_board(db: AsyncSession, board: Board, force_even_if_l
         return board
 
     try:
+        # 快速 TCP 端口预检（1.5s），对未上电的离线板免去 15s SSH 握手超时与无效重连日志
+        r_host, _, r_port, _ = await asyncio.to_thread(
+            _resolve_openssh_params,
+            board.host or "",
+            board.username,
+            board.port,
+        )
+        if not board.jump_host and await _probe_tcp_ssh_banner(r_host, r_port, timeout=1.5) is None:
+            board.status = BoardStatus.OFFLINE.value
+            await board_manager.disconnect(board.id)
+            await db.commit()
+            return board
+
         out = await board_manager.exec_on_board(
             board,
             TELEMETRY_PROBE_SCRIPT,

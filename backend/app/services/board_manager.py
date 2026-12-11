@@ -178,8 +178,10 @@ class BoardConnection:
     @property
     def is_connected(self) -> bool:
         try:
-            if self._ssh and not self._ssh._closed:
-                return True
+            if self._ssh is not None:
+                if hasattr(self._ssh, "is_closed"):
+                    return not self._ssh.is_closed()
+                return not getattr(self._ssh, "_closed", True)
         except Exception:
             pass
         if self._serial and self._serial.is_open:
@@ -188,19 +190,29 @@ class BoardConnection:
 
 
 class BoardManager:
-    """板子连接与远程队列统一管理器 - 全局单例"""
+    """板子连接与远程队列统一管理器 - 全局单例（采用每板独立锁，离线板超时绝不阻塞在线板）"""
 
     def __init__(self):
         self._connections: dict[int, BoardConnection] = {}
-        self._lock = asyncio.Lock()
+        self._dict_lock = asyncio.Lock()
+        self._board_locks: dict[int, asyncio.Lock] = {}
         # 远程 HTTP Agent 命令队列与结果事件
         self._pending_commands: dict[int, list[dict]] = {}
         self._command_results: dict[str, dict] = {}
         self._command_events: dict[str, asyncio.Event] = {}
 
+    async def _get_board_lock(self, board_id: int) -> asyncio.Lock:
+        async with self._dict_lock:
+            lock = self._board_locks.get(board_id)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._board_locks[board_id] = lock
+            return lock
+
     async def get_or_create(self, board: Board, password: str = "") -> BoardConnection:
         eff_password = password or board.ssh_password or ""
-        async with self._lock:
+        b_lock = await self._get_board_lock(board.id)
+        async with b_lock:
             conn = self._connections.get(board.id)
             if conn and conn.is_connected:
                 return conn
@@ -211,13 +223,14 @@ class BoardManager:
             return conn
 
     async def disconnect(self, board_id: int) -> None:
-        async with self._lock:
+        b_lock = await self._get_board_lock(board_id)
+        async with b_lock:
             conn = self._connections.pop(board_id, None)
         if conn:
             await conn.disconnect()
 
     async def disconnect_all(self) -> None:
-        async with self._lock:
+        async with self._dict_lock:
             conns = list(self._connections.values())
             self._connections.clear()
         for conn in conns:
@@ -268,11 +281,11 @@ class BoardManager:
         if board.conn_type == ConnType.SERIAL.value:
             return await conn.write_serial(command)
 
-        # SSH 执行：若半开断线则自动清理重连一次
+        # SSH 执行：若刚建立连接即失败则直接返回错误，避免对离线板重复等待两次超时
+        if not conn.is_connected:
+            return f"错误: 无法建立到板子 {board.name} ({board.host}) 的 SSH 连接"
+
         try:
-            if not conn.is_connected:
-                await self.disconnect(board.id)
-                conn = await self.get_or_create(board, eff_password)
             return await conn.exec_ssh(command, timeout=timeout)
         except (asyncssh.Error, OSError):
             await self.disconnect(board.id)
