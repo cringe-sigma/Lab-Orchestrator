@@ -122,4 +122,15 @@ TOOLS = [
             "required": ["board_id", "file_path"],
         },
     },
+    {
+        "name": "inspect_board_usage",
+        "description": "诊断板子当前是否被其他外部应用/SSH会话或后台进程占用（返回活跃SSH连接、CPU负载与Top高负载进程）",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "board_id": {"type": "integer", "description": "板子ID"},
+            },
+            "required": ["board_id"],
+        },
+    },
 ]

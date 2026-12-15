@@ -43,6 +43,7 @@ async def init_db() -> None:
         from app.models.permission import PermissionRequest  # noqa: F401
         from app.models.user_permission import UserPermissionOverride  # noqa: F401
         from app.models.audit_log import BoardAuditLog  # noqa: F401
+        from app.models.llm_config import LLMProviderConfig  # noqa: F401
 
         await conn.run_sync(Base.metadata.create_all)
         await _ensure_board_columns(conn)

@@ -16,7 +16,7 @@ from app.models.board import Board, BoardStatus, ConnType
 from app.models.user import User
 from app.models.audit_log import record_audit_log
 from app.api.auth import get_effective_permissions
-from app.services.board_manager import open_ssh_with_optional_jump
+from app.services.board_manager import open_ssh_with_optional_jump, format_board_conn_error
 from app.services.scheduler import verify_board_exclusive_access, utc_now_naive
 from app.config import settings
 
@@ -176,16 +176,18 @@ async def ssh_terminal(
         for task in pending:
             task.cancel()
 
-    except asyncssh.Error as exc:
-        try:
-            await ws.send_text(json.dumps({"type": "error", "text": f"SSH 连接失败: {exc}"}, ensure_ascii=False))
-        except Exception:
-            pass
     except WebSocketDisconnect:
         pass
     except Exception as exc:
+        reason = format_board_conn_error(exc, host=board.host or "", port=board.port or 22)
         try:
-            await ws.send_text(json.dumps({"type": "error", "text": f"终端错误: {exc}"}, ensure_ascii=False))
+            await ws.send_text(
+                json.dumps(
+                    {"type": "error", "text": f"SSH 连接失败（已终止，未自动重试）: {reason}"},
+                    ensure_ascii=False,
+                )
+            )
+            await ws.close(code=4004, reason=reason[:110])
         except Exception:
             pass
     finally:

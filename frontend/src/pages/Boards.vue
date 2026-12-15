@@ -14,6 +14,7 @@ const loading = ref(true)
 const syncingSsh = ref(false)
 const probingId = ref<number | null>(null)
 const syncBanner = ref('')
+const apiErrorBanner = ref('')
 
 // 手动添加与折叠高级选项
 const showAddForm = ref(false)
@@ -33,6 +34,32 @@ const adoptingIp = ref<string | null>(null)
 const deleteTarget = ref<BoardData | null>(null)
 const deletePassword = ref('')
 const deleteError = ref('')
+
+// 编辑板卡弹窗
+const editTarget = ref<BoardData | null>(null)
+const editForm = ref({
+  name: '',
+  board_type: 'linux',
+  conn_type: 'ssh',
+  host: '',
+  port: 22,
+  username: '',
+  ssh_password: '',
+  clear_ssh_password: false,
+  auto_maintain: true,
+  use_jump: false,
+  jump_host: '',
+  jump_port: 22,
+  jump_username: '',
+  jump_password: '',
+  clear_jump_password: false,
+  serial_port: '',
+  serial_baud: 115200,
+  tags: '',
+  description: '',
+})
+const editSaving = ref(false)
+const editError = ref('')
 
 const serverUrl = window.location.origin
 const activeBookings = ref<Set<number>>(new Set())
@@ -86,8 +113,12 @@ async function loadData(silent = false) {
   try {
     const bRes = await boardApi.list()
     boards.value = bRes.data
-  } catch (err) {
-    console.error('获取板子列表失败', err)
+    apiErrorBanner.value = ''
+  } catch (err: any) {
+    const reason = err.response?.data?.detail || err.message || '后端服务不可达'
+    apiErrorBanner.value = `后端 API 请求失败：${reason}（已自动暂停前端轮询，不重复重试）`
+    liveRefresh.value = false
+    return
   } finally {
     if (!silent) loading.value = false
   }
@@ -99,6 +130,14 @@ async function loadData(silent = false) {
       .forEach((bk) => set.add(bk.board_id))
     activeBookings.value = set
   } catch {}
+}
+
+async function retryBackendConnection() {
+  apiErrorBanner.value = ''
+  await loadData(false)
+  if (!apiErrorBanner.value) {
+    liveRefresh.value = true
+  }
 }
 
 onMounted(async () => {
@@ -189,11 +228,21 @@ async function handleAdoptDevice(dev: LanDeviceCandidate) {
 
 async function checkSingleBoard(id: number) {
   probingId.value = id
+  apiErrorBanner.value = ''
   try {
     const res = await boardApi.check(id)
     replaceBoard(res.data)
+    if (res.data.status === 'offline' || res.data.hw_info?.last_error) {
+      const reason = res.data.hw_info?.last_error || '目标设备无响应'
+      apiErrorBanner.value = `板卡 "${res.data.name}" (#${res.data.id}) 探测失败：${reason}（已熔断暂停后台重试）`
+    } else {
+      syncBanner.value = `板卡 "${res.data.name}" (#${res.data.id}) 探测连通正常，硬件遥测已刷新`
+      setTimeout(() => {
+        syncBanner.value = ''
+      }, 4000)
+    }
   } catch (err: any) {
-    alert(err.response?.data?.detail || '探测失败')
+    apiErrorBanner.value = `探测请求失败：${err.response?.data?.detail || err.message}`
   } finally {
     probingId.value = null
   }
@@ -269,6 +318,78 @@ async function execOnBoard(id: number) {
   }
 }
 
+function openEditModal(board: BoardData) {
+  editTarget.value = board
+  editError.value = ''
+  editForm.value = {
+    name: board.name,
+    board_type: board.board_type || 'linux',
+    conn_type: board.conn_type || 'ssh',
+    host: board.host || '',
+    port: board.port || 22,
+    username: board.username || '',
+    ssh_password: '',
+    clear_ssh_password: false,
+    auto_maintain: board.auto_maintain,
+    use_jump: !!board.jump_host,
+    jump_host: board.jump_host || '',
+    jump_port: 22,
+    jump_username: '',
+    jump_password: '',
+    clear_jump_password: false,
+    serial_port: board.serial_port || '',
+    serial_baud: board.serial_baud || 115200,
+    tags: board.tags || '',
+    description: board.description || '',
+  }
+}
+
+async function submitEditBoard() {
+  if (!editTarget.value) return
+  editError.value = ''
+  if (!editForm.value.name.trim()) {
+    editError.value = '板卡名称不能为空'
+    return
+  }
+  editSaving.value = true
+  try {
+    const res = await boardApi.update(editTarget.value.id, {
+      name: editForm.value.name.trim(),
+      board_type: editForm.value.conn_type === 'serial' ? 'mcu' : editForm.value.board_type,
+      conn_type: editForm.value.conn_type,
+      host: editForm.value.host.trim(),
+      port: editForm.value.port || 22,
+      username: editForm.value.username.trim(),
+      ssh_password: editForm.value.ssh_password,
+      clear_ssh_password: editForm.value.clear_ssh_password,
+      auto_maintain: editForm.value.auto_maintain,
+      jump_host: editForm.value.use_jump ? editForm.value.jump_host.trim() : '',
+      jump_port: editForm.value.jump_port || 22,
+      jump_username: editForm.value.use_jump ? editForm.value.jump_username.trim() : '',
+      jump_password: editForm.value.use_jump ? editForm.value.jump_password : '',
+      clear_jump_password: editForm.value.clear_jump_password,
+      serial_port: editForm.value.serial_port.trim(),
+      serial_baud: editForm.value.serial_baud || 115200,
+      tags: editForm.value.tags,
+      description: editForm.value.description,
+    })
+    replaceBoard(res.data)
+    editTarget.value = null
+    if (res.data.status === 'offline' && res.data.hw_info?.last_error) {
+      apiErrorBanner.value = `配置已保存，但板卡 "${res.data.name}" 探测未连通：${res.data.hw_info.last_error}`
+    } else {
+      syncBanner.value = `板卡 "${res.data.name}" 配置已更新并完成连通探测`
+      setTimeout(() => {
+        syncBanner.value = ''
+      }, 4000)
+    }
+  } catch (err: any) {
+    editError.value = err.response?.data?.detail || '保存修改失败'
+  } finally {
+    editSaving.value = false
+  }
+}
+
 async function confirmDelete() {
   deleteError.value = ''
   if (!deleteTarget.value) return
@@ -341,6 +462,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
           <button class="btn-outline" @click="showAddForm = !showAddForm">
             {{ showAddForm ? '收起表单' : '+ 手动接入' }}
           </button>
+          <router-link to="/board-setup" class="btn-outline link-btn">🔌 接线向导</router-link>
         </div>
       </div>
 
@@ -365,6 +487,10 @@ function formatHeartbeatAgo(isoStr: string | null): string {
       </div>
 
       <div v-if="syncBanner" class="sync-banner">✅ {{ syncBanner }}</div>
+      <div v-if="apiErrorBanner" class="error-banner">
+        <span>❌ {{ apiErrorBanner }}</span>
+        <button class="btn-retry-once" @click="retryBackendConnection">单次重刷列表</button>
+      </div>
     </div>
 
     <!-- 手动接入表单（默认纯 SSH，串口/跳板/远程折叠在高级选项中） -->
@@ -593,14 +719,28 @@ function formatHeartbeatAgo(isoStr: string | null): string {
           </div>
         </div>
 
+        <!-- 连接失败具体根因横幅（失败一次直接展示并熔断，不后台循环重试） -->
+        <div
+          v-if="board.hw_info?.last_error && (board.status === 'offline' || board.status === 'error')"
+          class="conn-error-box"
+        >
+          <div class="ce-main">❌ 连接失败原因：{{ board.hw_info.last_error }}</div>
+          <div class="ce-sub">
+            🛑 已自动停止后台重复重试 · 请确认板卡上电/网线/代理规则后点击下方「🔍 探测」执行单次重测
+          </div>
+        </div>
+
         <!-- 独占保护与后台自动巡检状态横幅 -->
-        <div class="guard-strip" :class="{ locked: !!board.locked_by }">
+        <div class="guard-strip" :class="{ locked: !!board.locked_by, halted: !!board.hw_info?.retry_halted }">
           <div class="guard-left">
             <span v-if="isLockedByMe(board)" class="lock-text me">
               🔒 你正在独占锁定 · 后台 SSH 巡检已自动静默（防实验计时抖动）
             </span>
             <span v-else-if="isLockedByOther(board)" class="lock-text other">
               🔒 {{ board.locked_by_name || '队友' }} 正在独占实验 · 后台遥测已静默保护
+            </span>
+            <span v-else-if="board.hw_info?.retry_halted" class="lock-text halted">
+              🛑 连接失败已熔断 · 后台不再自动重试（点击「🔍 探测」手动恢复）
             </span>
             <span v-else-if="!board.auto_maintain" class="lock-text paused">
               ⏸️ 已暂停后台自动巡检
@@ -661,6 +801,13 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             >
               🖥️ 串口终端
             </router-link>
+            <router-link
+              v-else-if="board.conn_type === 'remote'"
+              :to="'/bridge-terminal/' + board.id"
+              class="btn-sm btn-terminal"
+            >
+              🌐 远程终端
+            </router-link>
             <button
               class="btn-sm"
               @click="execBoardId = execBoardId === board.id ? null : board.id; execHistory = []"
@@ -686,6 +833,15 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             title="开启或暂停后台定时 SSH 心跳遥测"
           >
             {{ board.auto_maintain ? '⏱ 自动巡检:开' : '⏸ 自动巡检:关' }}
+          </button>
+
+          <button
+            v-if="userStore.isAdmin || !isLockedByOther(board)"
+            class="btn-sm"
+            @click="openEditModal(board)"
+            title="修改 IP、SSH 账号密码或连接方式"
+          >
+            ✏️ 编辑
           </button>
 
           <button
@@ -775,6 +931,114 @@ function formatHeartbeatAgo(isoStr: string | null): string {
       </div>
     </div>
 
+    <!-- ===== 编辑板卡配置弹窗 ===== -->
+    <div v-if="editTarget" class="modal-overlay" @click.self="editTarget = null">
+      <div class="scan-modal">
+        <div class="scan-head">
+          <div>
+            <h3>✏️ 编辑板卡配置 — #{{ editTarget.id }} {{ editTarget.name }}</h3>
+            <p>修改保存后将自动断开旧缓存会话并执行单次连通探测（密码留空则保留原密码）</p>
+          </div>
+          <button class="btn-sm" @click="editTarget = null">✕</button>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label>板卡名称 *</label>
+            <input v-model="editForm.name" />
+          </div>
+          <div class="form-group">
+            <label>连接协议</label>
+            <select v-model="editForm.conn_type">
+              <option value="ssh">SSH (Linux 开发板)</option>
+              <option value="serial">本地 USB 串口 (MCU)</option>
+              <option value="remote">远程 HTTP 桥接</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>备注说明</label>
+            <input v-model="editForm.description" />
+          </div>
+        </div>
+
+        <template v-if="editForm.conn_type === 'ssh'">
+          <div class="form-row form-row-4" style="margin-top: 10px">
+            <div class="form-group">
+              <label>SSH 主机 IP 或别名 *</label>
+              <input v-model="editForm.host" placeholder="192.168.138.41" />
+            </div>
+            <div class="form-group">
+              <label>SSH 端口</label>
+              <input v-model.number="editForm.port" type="number" />
+            </div>
+            <div class="form-group">
+              <label>SSH 用户名</label>
+              <input v-model="editForm.username" placeholder="如 pxy / pi / root" />
+            </div>
+            <div class="form-group">
+              <label>新 SSH 密码（留空不改）</label>
+              <input v-model="editForm.ssh_password" type="password" placeholder="留空保持不变" />
+            </div>
+          </div>
+
+          <div class="jump-toggle" style="margin-top: 10px; display: flex; gap: 18px; flex-wrap: wrap">
+            <label>
+              <input type="checkbox" v-model="editForm.auto_maintain" />
+              开启后台 20s 定时遥测维护
+            </label>
+            <label>
+              <input type="checkbox" v-model="editForm.clear_ssh_password" />
+              清空已存密码（改用本机 SSH 公钥免密）
+            </label>
+            <label>
+              <input type="checkbox" v-model="editForm.use_jump" />
+              通过 Linux 跳板机 (Jump Host) 连接
+            </label>
+          </div>
+
+          <div v-if="editForm.use_jump" class="form-row form-row-4 jump-fields" style="margin-top: 10px">
+            <div class="form-group">
+              <label>跳板机 IP</label>
+              <input v-model="editForm.jump_host" />
+            </div>
+            <div class="form-group">
+              <label>跳板端口</label>
+              <input v-model.number="editForm.jump_port" type="number" />
+            </div>
+            <div class="form-group">
+              <label>跳板用户名</label>
+              <input v-model="editForm.jump_username" />
+            </div>
+            <div class="form-group">
+              <label>跳板新密码（留空不改）</label>
+              <input v-model="editForm.jump_password" type="password" />
+            </div>
+          </div>
+        </template>
+
+        <template v-else-if="editForm.conn_type === 'serial'">
+          <div class="form-row" style="margin-top: 10px">
+            <div class="form-group">
+              <label>串口设备号</label>
+              <input v-model="editForm.serial_port" placeholder="COM3 或 /dev/ttyUSB0" />
+            </div>
+            <div class="form-group">
+              <label>波特率</label>
+              <input v-model.number="editForm.serial_baud" type="number" />
+            </div>
+          </div>
+        </template>
+
+        <p v-if="editError" class="delete-error" style="margin-top: 10px">{{ editError }}</p>
+        <div class="delete-buttons">
+          <button class="btn-cancel" @click="editTarget = null">取消</button>
+          <button class="btn-primary" :disabled="editSaving" @click="submitEditBoard">
+            {{ editSaving ? '正在保存并探测...' : '💾 保存并重新探测' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- ===== 删除确认弹窗 ===== -->
     <div v-if="deleteTarget" class="modal-overlay" @click.self="deleteTarget = null">
       <div class="delete-modal">
@@ -826,6 +1090,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 .btn-scan { background: #eef6ff; color: #1565c0; border: 1px solid #90caf9; padding: 8px 14px; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer; }
 .btn-scan:hover { background: #dcebfb; }
 .btn-outline { background: #fff; color: #444; border: 1px solid #d0d7de; padding: 8px 14px; border-radius: 7px; font-size: 13px; cursor: pointer; }
+.link-btn { text-decoration: none; display: inline-flex; align-items: center; }
 
 .cluster-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f5; }
 .cm-item { background: #fff; border: 1px solid #eef0f4; border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; }
@@ -836,6 +1101,11 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 .cm-lbl { font-size: 12px; color: #6c757d; margin-top: 2px; }
 
 .sync-banner { margin-top: 12px; background: #e8f5e9; color: #1b5e20; padding: 8px 14px; border-radius: 6px; font-size: 13px; border: 1px solid #c8e6c9; }
+.error-banner { margin-top: 12px; background: #fdecea; color: #b71c1c; padding: 9px 14px; border-radius: 6px; font-size: 13px; border: 1px solid #f5c6cb; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.btn-retry-once { background: #fff; color: #b71c1c; border: 1px solid #ef9a9a; padding: 4px 10px; border-radius: 5px; font-size: 12px; cursor: pointer; font-weight: 600; flex-shrink: 0; }
+.conn-error-box { background: #fff5f5; border: 1px solid #feb2b2; border-radius: 7px; padding: 8px 11px; color: #c53030; font-size: 12px; line-height: 1.5; }
+.ce-main { font-weight: 600; word-break: break-word; }
+.ce-sub { font-size: 11px; color: #9b2c2c; margin-top: 2px; }
 
 /* 手动添加与折叠高级项 */
 .add-form { display: flex; flex-direction: column; gap: 12px; }
@@ -906,8 +1176,10 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 /* 独占锁与静默状态横幅 */
 .guard-strip { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; background: #f6f8fa; font-size: 12px; }
 .guard-strip.locked { background: #fff8eb; border: 1px solid #ffe0b2; }
+.guard-strip.halted { background: #fdf2f2; border: 1px solid #fbd5d5; }
 .lock-text.me { color: #1b5e20; font-weight: 600; }
 .lock-text.other { color: #e65100; font-weight: 600; }
+.lock-text.halted { color: #b91c1c; font-weight: 600; }
 .lock-text.paused { color: #7f8c8d; }
 .lock-text.free { color: #57606a; }
 .booking-pill { font-size: 11px; padding: 2px 8px; border-radius: 10px; white-space: nowrap; text-decoration: none; }

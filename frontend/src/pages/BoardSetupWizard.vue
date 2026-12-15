@@ -3,6 +3,7 @@ import { ref } from 'vue'
 
 const mode = ref<'ssh' | 'serial' | 'remote'>('ssh')
 const currentStep = ref(1)
+const serverOrigin = window.location.origin
 
 const steps: Record<string, string[]> = {
   ssh: ['硬件接线', '启用SSH', '确认IP', '前端添加', '验证连通'],
@@ -339,11 +340,11 @@ ls /dev/cu.*             # macOS</pre>
       <div v-if="currentStep === 2" class="card">
         <h3>🌐 第2步: 远程 Windows PowerShell 一行运行</h3>
         <div class="code-block">
-          <div class="code-title">复制粘贴到PowerShell (替换TOKEN):</div>
-          <pre>$s="服务器IP";$b="板子IP";$u="用户名";$p="密码";$t="TOKEN";$r=Invoke-RestMethod -Uri "http://$s`:8000/api/boards/register-agent" -Method Post -Body "{`"token`":`"$t`"}" -ContentType "application/json";while($true){$c=Invoke-RestMethod -Uri "http://$s`:8000/api/boards/$($r.board_id)/pending-commands";foreach($x in $c.commands){$o=ssh -o StrictHostKeyChecking=no "$u@$b" $x.command 2>&1|Out-String;Invoke-RestMethod -Uri "http://$s`:8000/api/boards/$($r.board_id)/command-result" -Method Post -Body "{`"cmd_id`":`"$($x.id)`",`"output`":`"$($o-replace '\"','\\\"')`"}" -ContentType "application/json"};sleep 2}</pre>
+          <div class="code-title">复制粘贴到PowerShell (替换板子IP、账号与TOKEN):</div>
+          <pre>$s="{{ serverOrigin }}";$b="板子IP";$u="用户名";$t="TOKEN";$h=@{"X-Board-Token"=$t};$r=Invoke-RestMethod -Uri "$s/api/boards/register-agent" -Method Post -Body "{`"token`":`"$t`"}" -ContentType "application/json";while($true){$c=Invoke-RestMethod -Uri "$s/api/boards/$($r.board_id)/pending-commands" -Headers $h;foreach($x in $c.commands){$o=ssh -o StrictHostKeyChecking=no "$u@$b" $x.command 2>&1|Out-String;Invoke-RestMethod -Uri "$s/api/boards/$($r.board_id)/command-result" -Method Post -Headers $h -Body (@{cmd_id=$x.id;output=$o}|ConvertTo-Json) -ContentType "application/json"};sleep 2}</pre>
         </div>
         <div class="tip-box">
-          <strong>💡 只需改4个变量:</strong> $b=板子IP, $u=SSH用户名, $p=SSH密码, $t=网页上显示的Token
+          <strong>💡 只需改3个变量:</strong> $b=板子IP, $u=SSH用户名, $t=网页上显示的Token（服务地址已自动匹配当前 {{ serverOrigin }}）
         </div>
         <div class="nav-buttons">
           <button class="btn-outline" @click="currentStep = 1">← 上一步</button>

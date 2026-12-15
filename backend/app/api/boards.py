@@ -56,6 +56,27 @@ class BoardCreate(BaseModel):
     description: str = ""
 
 
+class BoardUpdate(BaseModel):
+    name: str
+    board_type: str = "linux"
+    conn_type: str = "ssh"
+    host: str = ""
+    port: int = 22
+    username: str = ""
+    ssh_password: str = ""        # 留空表示保持原密码不变
+    clear_ssh_password: bool = False
+    auto_maintain: bool = True
+    jump_host: str = ""
+    jump_port: int = 22
+    jump_username: str = ""
+    jump_password: str = ""       # 留空表示保持原跳板密码不变
+    clear_jump_password: bool = False
+    serial_port: str = ""
+    serial_baud: int = 115200
+    tags: str = ""
+    description: str = ""
+
+
 class LanAdoptRequest(BaseModel):
     ip: str
     port: int = 22
@@ -179,7 +200,7 @@ async def trigger_sync_ssh_boards(
     user: User = Depends(require_permission("boards:read")),
 ):
     """立即同步服务器 ~/.ssh/config 中的所有板卡，并探测未锁定 SSH 板卡的硬件与温控/定频遥测"""
-    sync_stats = await sync_ssh_config_boards(db)
+    sync_stats = await sync_ssh_config_boards(db, restore_deleted=True)
 
     result = await db.execute(select(Board).where(Board.is_active == True).order_by(Board.id.asc()))
     all_boards = list(result.scalars().all())
@@ -187,7 +208,7 @@ async def trigger_sync_ssh_boards(
     if probe:
         for b in all_boards:
             if b.conn_type == ConnType.SSH.value and (b.auto_maintain is None or b.auto_maintain):
-                await probe_single_ssh_board(db, b, force_even_if_locked=False)
+                await probe_single_ssh_board(db, b, force_even_if_locked=False, manual_trigger=True)
 
     perms = await get_effective_permissions(user, db)
     resp_boards = await _build_board_responses(all_boards, db, show_token=("boards:create" in perms))
@@ -245,7 +266,7 @@ async def adopt_lan_device(
         await db.commit()
         await db.refresh(board)
 
-    await probe_single_ssh_board(db, board, force_even_if_locked=False)
+    await probe_single_ssh_board(db, board, force_even_if_locked=False, manual_trigger=True)
     await record_audit_log(
         db,
         user.id,
@@ -267,13 +288,22 @@ async def toggle_auto_maintain(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("boards:exec")),
 ):
-    """开启或暂停单块板卡的后台定时 SSH 遥测巡检"""
+    """开启或暂停单块板卡的后台定时 SSH 遥测巡检（重新开启时解除熔断并立即单次探测）"""
+    import json as _json
+
     board = await db.get(Board, board_id)
     if not board or not board.is_active:
         raise HTTPException(status_code=404, detail="板子不存在")
 
     board.auto_maintain = data.auto_maintain
-    await db.commit()
+    if data.auto_maintain:
+        hw = parse_hw_info_json(board.hw_info)
+        hw["retry_halted"] = False
+        board.hw_info = _json.dumps(hw, ensure_ascii=False)
+        await db.commit()
+        await probe_single_ssh_board(db, board, force_even_if_locked=False, manual_trigger=True)
+    else:
+        await db.commit()
     await db.refresh(board)
 
     perms = await get_effective_permissions(user, db)
@@ -325,7 +355,7 @@ async def create_board(
     await db.refresh(board)
 
     if board.conn_type == ConnType.SSH.value:
-        await probe_single_ssh_board(db, board, force_even_if_locked=False)
+        await probe_single_ssh_board(db, board, force_even_if_locked=False, manual_trigger=True)
 
     await record_audit_log(
         db,
@@ -356,18 +386,101 @@ async def get_board(
     return resp_list[0]
 
 
+@router.put("/{board_id}", response_model=BoardResponse)
+async def update_board(
+    board_id: int,
+    data: BoardUpdate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:create")),
+):
+    """编辑板卡连接参数（修改后自动断开旧缓存连接并执行单次连通探测）"""
+    import json as _json
+    import secrets as _secrets
+
+    board = await db.get(Board, board_id)
+    if not board or not board.is_active:
+        raise HTTPException(status_code=404, detail="板子不存在")
+    if not data.name.strip():
+        raise HTTPException(status_code=400, detail="板子名称不能为空")
+    if board.locked_by and board.locked_by != user.id and user.role != "admin":
+        raise HTTPException(status_code=423, detail="板卡正由其他成员独占锁定中，暂时无法修改连接配置")
+
+    new_host = data.host.strip() or None
+    new_port = data.port or 22
+    new_user = data.username.strip() or None
+
+    # 若用户手动修改了原 ~/.ssh/config 自动纳管板卡的 IP/端口/用户名，转为 manual 防止下次同步被旧 config 覆盖
+    if board.discovery_source == DiscoverySource.SSH_CONFIG.value:
+        if new_host != board.host or new_port != (board.port or 22) or (new_user and new_user != board.username):
+            board.discovery_source = DiscoverySource.MANUAL.value
+            if new_host != board.host:
+                board.ssh_alias = None
+
+    board.name = data.name.strip()
+    board.board_type = "mcu" if data.conn_type == ConnType.SERIAL.value else data.board_type
+    board.conn_type = data.conn_type
+    board.host = new_host
+    board.port = new_port
+    board.username = new_user
+    if data.clear_ssh_password:
+        board.ssh_password = None
+    elif data.ssh_password:
+        board.ssh_password = data.ssh_password
+
+    board.auto_maintain = data.auto_maintain
+    board.jump_host = data.jump_host.strip() or None
+    board.jump_port = data.jump_port or 22
+    board.jump_username = data.jump_username.strip() or None
+    if data.clear_jump_password:
+        board.jump_password = None
+    elif data.jump_password:
+        board.jump_password = data.jump_password
+
+    board.serial_port = data.serial_port.strip() or None
+    board.serial_baud = data.serial_baud or 115200
+    board.tags = data.tags
+    board.description = data.description
+
+    if board.conn_type == ConnType.REMOTE.value and not board.board_token:
+        board.board_token = _secrets.token_urlsafe(24)
+
+    hw = parse_hw_info_json(board.hw_info)
+    hw["retry_halted"] = False
+    hw.pop("last_error", None)
+    board.hw_info = _json.dumps(hw, ensure_ascii=False)
+
+    await board_manager.disconnect(board.id)
+    await db.commit()
+    await db.refresh(board)
+
+    await probe_single_ssh_board(db, board, force_even_if_locked=False, manual_trigger=True)
+
+    await record_audit_log(
+        db,
+        user.id,
+        user.username,
+        "board:update",
+        board_id=board.id,
+        board_name=board.name,
+        details=f"更新连接配置: conn={board.conn_type} target={board.host or board.serial_port or 'remote'}:{board.port}",
+    )
+
+    perms = await get_effective_permissions(user, db)
+    return (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
+
+
 @router.post("/{board_id}/check", response_model=BoardResponse)
 async def check_board(
     board_id: int,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("boards:read")),
 ):
-    """立即探测单块板卡连通性并刷新其硬件/温度/定频遥测快照"""
+    """手动触发单次板卡连通性与硬件遥测探测（若失败直接把错误原因写入 hw_info.last_error 并返回）"""
     board = await db.get(Board, board_id)
     if not board or not board.is_active:
         raise HTTPException(status_code=404, detail="板子不存在")
 
-    await probe_single_ssh_board(db, board, force_even_if_locked=False)
+    await probe_single_ssh_board(db, board, force_even_if_locked=False, manual_trigger=True)
     perms = await get_effective_permissions(user, db)
     return (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
 
@@ -498,16 +611,19 @@ async def exec_on_board(
 
     password = data.password or board.ssh_password or ""
     output = await board_manager.exec_on_board(board, command, password)
+    is_conn_err = output.startswith("错误:")
 
     await record_audit_log(
         db,
         user.id,
         user.username,
-        "board:exec",
+        "board:exec_failed" if is_conn_err else "board:exec",
         board_id=board.id,
         board_name=board.name,
-        details=f"cmd: {command}",
+        details=f"cmd: {command}" + (f" | {output}" if is_conn_err else ""),
     )
+    if is_conn_err:
+        raise HTTPException(status_code=502, detail=output)
     return {"output": output}
 
 

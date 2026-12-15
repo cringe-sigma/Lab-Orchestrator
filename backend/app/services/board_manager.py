@@ -1,4 +1,4 @@
-"""板子连接池管理（统一支持 SSH 直连 / SSH 跳板机 / 串口 / 远程轮询队列）"""
+"""板子连接池管理（统一支持 SSH 直连 / SSH 跳板机 / 串口 / 远程轮询队列，内置快速失败与明确错误诊断）"""
 from __future__ import annotations
 
 import asyncio
@@ -13,6 +13,31 @@ from typing import Optional
 from app.config import settings
 from app.models.board import Board, BoardStatus, ConnType
 from app.services.scheduler import utc_now_naive
+
+
+def format_board_conn_error(exc: BaseException, host: str = "", port: int = 22) -> str:
+    """将底层 SSH / Socket / 串口异常转换为直观中文错误原因，直接暴露根因而不隐瞒"""
+    endpoint = f"{host}:{port}" if host else "目标设备"
+    if isinstance(exc, asyncssh.PermissionDenied):
+        return f"SSH 认证失败（密钥未获授权或用户名/密码错误，目标 {endpoint}）: {exc}"
+    if isinstance(exc, asyncssh.HostKeyNotVerifiable):
+        return f"SSH 主机密钥校验失败 ({endpoint}): {exc}"
+    if isinstance(exc, asyncssh.ConnectionLost):
+        return (
+            f"SSH 握手期间连接被断开 ({endpoint}: Connection lost，"
+            "通常因设备离线、网段不通或被本机代理/TUN 虚拟网卡拦截)"
+        )
+    if isinstance(exc, asyncssh.DisconnectError):
+        return f"SSH 服务端拒绝或主动断开 ({endpoint}): {exc}"
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return f"连接超时（{endpoint} 在限定时间内无响应，请检查设备电源与网线连接）"
+    if isinstance(exc, ConnectionRefusedError):
+        return f"连接被拒绝（{endpoint} 未开放端口或板端 sshd 服务未启动）"
+    if isinstance(exc, serial.SerialException):
+        return f"串口打开或读写失败: {exc}"
+    if isinstance(exc, OSError):
+        return f"网络或系统 I/O 不可达 ({endpoint}): {exc}"
+    return f"{type(exc).__name__}: {exc}"
 
 
 def _resolve_openssh_params(host: str, username: str | None, port: int | None) -> tuple[str, str, int, list[str]]:
@@ -56,11 +81,11 @@ def _resolve_openssh_params(host: str, username: str | None, port: int | None) -
 async def open_ssh_with_optional_jump(
     board: Board,
     password: str = "",
+    connect_timeout: float | None = None,
 ) -> tuple[asyncssh.SSHClientConnection, Optional[asyncssh.SSHClientConnection]]:
-    """建立到目标开发板的 asyncssh 连接（自动兼容 ~/.ssh/config 别名/密钥及 jump_host 跳板隧道）
-    返回 (target_conn, jump_tunnel_conn) 以便关闭时一并清理。
-    """
+    """建立到目标开发板的 asyncssh 连接（单次尝试、快速失败，不盲目循环重试）"""
     eff_password = password or board.ssh_password or ""
+    eff_timeout = connect_timeout if connect_timeout is not None else min(float(settings.BOARD_SSH_TIMEOUT), 6.0)
     r_host, r_user, r_port, r_keys = await asyncio.to_thread(
         _resolve_openssh_params,
         board.host or "",
@@ -73,7 +98,8 @@ async def open_ssh_with_optional_jump(
         "port": r_port,
         "username": r_user,
         "known_hosts": None,
-        "connect_timeout": min(settings.BOARD_SSH_TIMEOUT, 15),
+        "connect_timeout": eff_timeout,
+        "login_timeout": eff_timeout,
     }
     if eff_password:
         kwargs["password"] = eff_password
@@ -93,13 +119,17 @@ async def open_ssh_with_optional_jump(
             "port": j_port,
             "username": j_user,
             "known_hosts": None,
-            "connect_timeout": min(settings.BOARD_SSH_TIMEOUT, 15),
+            "connect_timeout": eff_timeout,
+            "login_timeout": eff_timeout,
         }
         if board.jump_password:
             jump_kwargs["password"] = board.jump_password
         if j_keys:
             jump_kwargs["client_keys"] = j_keys
-        tunnel_conn = await asyncssh.connect(**jump_kwargs)
+        try:
+            tunnel_conn = await asyncssh.connect(**jump_kwargs)
+        except Exception as exc:
+            raise RuntimeError(f"跳板机 ({j_host}:{j_port}) 连接失败: {format_board_conn_error(exc, j_host, j_port)}") from exc
         kwargs["tunnel"] = tunnel_conn
 
     try:
@@ -112,7 +142,7 @@ async def open_ssh_with_optional_jump(
 
 
 class BoardConnection:
-    """单块板子的持久连接封装"""
+    """单块板子的持久连接封装（保存最近一次失败原因供前端与 API 直接展示）"""
 
     def __init__(self, board: Board):
         self.board_id = board.id
@@ -122,26 +152,46 @@ class BoardConnection:
         self._tunnel: Optional[asyncssh.SSHClientConnection] = None
         self._serial: Optional[serial.Serial] = None
         self._lock = asyncio.Lock()
+        self.last_error: str = ""
 
-    async def connect(self, password: str = "") -> bool:
-        """建立连接（支持 SSH 直连、SSH 跳板与本地串口）"""
+    async def connect(self, password: str = "", connect_timeout: float | None = None) -> bool:
+        """单次建立连接，失败时记录精确原因并立即返回 False（不做内部循环重试）"""
+        host = self._board_snapshot.host or ""
+        port = self._board_snapshot.port or 22
         try:
-            if self.conn_type == ConnType.SSH.value and self._board_snapshot.host:
+            if self.conn_type == ConnType.SSH.value:
+                if not host:
+                    self.last_error = "未配置板卡 SSH 主机 IP 或别名"
+                    return False
                 self._ssh, self._tunnel = await open_ssh_with_optional_jump(
                     self._board_snapshot,
                     password=password,
+                    connect_timeout=connect_timeout,
                 )
+                self.last_error = ""
                 return True
-            if self.conn_type == ConnType.SERIAL.value and self._board_snapshot.serial_port:
+
+            if self.conn_type == ConnType.SERIAL.value:
+                if not self._board_snapshot.serial_port:
+                    self.last_error = "未配置串口设备号 (如 COM3 / /dev/ttyUSB0)"
+                    return False
                 self._serial = serial.Serial(
                     port=self._board_snapshot.serial_port,
                     baudrate=self._board_snapshot.serial_baud or 115200,
                     timeout=settings.BOARD_SERIAL_TIMEOUT,
                 )
+                self.last_error = ""
                 return True
+
+            self.last_error = f"不支持的直连协议类型: {self.conn_type}"
+            return False
         except Exception as exc:
-            print(f"[BoardConnection] 连接失败 board={self.board_id}: {exc}")
-        return False
+            self.last_error = (
+                str(exc)
+                if isinstance(exc, RuntimeError) and "跳板机" in str(exc)
+                else format_board_conn_error(exc, host=host, port=port)
+            )
+            return False
 
     async def disconnect(self) -> None:
         async with self._lock:
@@ -156,7 +206,7 @@ class BoardConnection:
                 self._serial = None
 
     async def exec_ssh(self, command: str, timeout: int = 120) -> str:
-        """通过 SSH 执行单条或多条命令（默认超时提升至 120s 适配编译与基础测试）"""
+        """通过已连接的 SSH 会话执行命令"""
         async with self._lock:
             if not self._ssh:
                 return "错误: SSH 未连接"
@@ -168,7 +218,7 @@ class BoardConnection:
         """写串口并读取返回"""
         async with self._lock:
             if not self._serial or not self._serial.is_open:
-                return "错误: 串口未连接"
+                return f"错误: 串口未连接 ({self.last_error or '端口未打开'})"
             payload = data if data.endswith("\n") else data + "\r\n"
             self._serial.write(payload.encode("utf-8"))
             await asyncio.sleep(0.2)
@@ -190,16 +240,20 @@ class BoardConnection:
 
 
 class BoardManager:
-    """板子连接与远程队列统一管理器 - 全局单例（采用每板独立锁，离线板超时绝不阻塞在线板）"""
+    """板子连接与远程队列统一管理器 — 全局单例（每板独立锁 + 快速失败返回错误根因）"""
 
     def __init__(self):
         self._connections: dict[int, BoardConnection] = {}
+        self._last_errors: dict[int, str] = {}
         self._dict_lock = asyncio.Lock()
         self._board_locks: dict[int, asyncio.Lock] = {}
         # 远程 HTTP Agent 命令队列与结果事件
         self._pending_commands: dict[int, list[dict]] = {}
         self._command_results: dict[str, dict] = {}
         self._command_events: dict[str, asyncio.Event] = {}
+
+    def get_last_error(self, board_id: int) -> str:
+        return self._last_errors.get(board_id, "")
 
     async def _get_board_lock(self, board_id: int) -> asyncio.Lock:
         async with self._dict_lock:
@@ -209,18 +263,31 @@ class BoardManager:
                 self._board_locks[board_id] = lock
             return lock
 
-    async def get_or_create(self, board: Board, password: str = "") -> BoardConnection:
+    async def _get_or_open(
+        self,
+        board: Board,
+        password: str = "",
+        connect_timeout: float | None = None,
+    ) -> tuple[BoardConnection, bool]:
+        """获取活跃连接或尝试单次新建，返回 (conn, was_cached_reuse)"""
         eff_password = password or board.ssh_password or ""
         b_lock = await self._get_board_lock(board.id)
         async with b_lock:
             conn = self._connections.get(board.id)
             if conn and conn.is_connected:
-                return conn
+                return conn, True
             conn = BoardConnection(board)
-            ok = await conn.connect(eff_password)
+            ok = await conn.connect(eff_password, connect_timeout=connect_timeout)
             if ok:
                 self._connections[board.id] = conn
-            return conn
+                self._last_errors.pop(board.id, None)
+            else:
+                self._last_errors[board.id] = conn.last_error or "未知连接失败"
+            return conn, False
+
+    async def get_or_create(self, board: Board, password: str = "") -> BoardConnection:
+        conn, _ = await self._get_or_open(board, password=password)
+        return conn
 
     async def disconnect(self, board_id: int) -> None:
         b_lock = await self._get_board_lock(board_id)
@@ -247,7 +314,7 @@ class BoardManager:
         if ev:
             ev.set()
 
-    async def exec_remote_http(self, board_id: int, command: str, timeout: int = 60) -> str:
+    async def exec_remote_http(self, board_id: int, command: str, timeout: int = 30) -> str:
         cmd_id = str(uuid.uuid4())[:8]
         ev = asyncio.Event()
         self._command_events[cmd_id] = ev
@@ -255,9 +322,11 @@ class BoardManager:
         try:
             await asyncio.wait_for(ev.wait(), timeout=timeout)
             res = self._command_results.pop(cmd_id, {})
-            return res.get("output") or res.get("error") or ""
+            if res.get("error"):
+                return f"错误: 远程桥接执行失败 — {res['error']}"
+            return res.get("output") or ""
         except asyncio.TimeoutError:
-            return "命令执行超时（请检查远程桥接脚本 bridge.ps1 是否正在运行）"
+            return "错误: 远程命令执行超时（请检查远程桥接脚本 bridge.ps1 是否在线运行）"
         finally:
             self._command_events.pop(cmd_id, None)
             self._command_results.pop(cmd_id, None)
@@ -270,58 +339,83 @@ class BoardManager:
         command: str,
         password: str = "",
         timeout: int = 120,
+        connect_timeout: float | None = None,
     ) -> str:
-        """在任意连接类型的板卡上执行命令（SSH 断线时自动重连一次）"""
+        """在板卡上执行命令：首次连接失败直接报错返回原因，绝不重复重试"""
         if board.conn_type == ConnType.REMOTE.value:
-            return await self.exec_remote_http(board.id, command, timeout=timeout)
+            return await self.exec_remote_http(board.id, command, timeout=min(timeout, 30))
 
         eff_password = password or board.ssh_password or ""
-        conn = await self.get_or_create(board, eff_password)
+        conn, was_reused = await self._get_or_open(board, eff_password, connect_timeout=connect_timeout)
 
         if board.conn_type == ConnType.SERIAL.value:
+            if not conn.is_connected:
+                reason = conn.last_error or self._last_errors.get(board.id, "串口不可用")
+                return f"错误: 板卡 {board.name} ({board.serial_port}) 连接失败 — {reason}"
             return await conn.write_serial(command)
 
-        # SSH 执行：若刚建立连接即失败则直接返回错误，避免对离线板重复等待两次超时
+        endpoint = f"{board.host}:{board.port or 22}"
         if not conn.is_connected:
-            return f"错误: 无法建立到板子 {board.name} ({board.host}) 的 SSH 连接"
+            reason = conn.last_error or self._last_errors.get(board.id, "SSH 连接建立失败")
+            return f"错误: 板卡 {board.name} ({endpoint}) 连接失败 — {reason}"
 
         try:
             return await conn.exec_ssh(command, timeout=timeout)
-        except (asyncssh.Error, OSError):
+        except Exception as exc:
             await self.disconnect(board.id)
-            conn = await self.get_or_create(board, eff_password)
-            if not conn.is_connected:
-                return f"错误: 无法建立到板子 {board.name} ({board.host}) 的 SSH 连接"
-            return await conn.exec_ssh(command, timeout=timeout)
+            reason = format_board_conn_error(exc, host=board.host or "", port=board.port or 22)
+            # 仅当旧缓存长连接因空闲过期断开时尝试重连一次；若本身已是新建连接失败则直接返回错误，杜绝循环重试
+            if not was_reused:
+                self._last_errors[board.id] = reason
+                return f"错误: 板卡 {board.name} ({endpoint}) 命令执行失败 — {reason}"
 
-    async def check_health(self, board: Board, password: str = "") -> BoardStatus:
-        """真实探测板子连通性"""
+            conn2, _ = await self._get_or_open(board, eff_password, connect_timeout=connect_timeout)
+            if not conn2.is_connected:
+                r2 = conn2.last_error or reason
+                self._last_errors[board.id] = r2
+                return f"错误: 板卡 {board.name} ({endpoint}) 重连失败 — {r2}"
+            try:
+                return await conn2.exec_ssh(command, timeout=timeout)
+            except Exception as exc2:
+                await self.disconnect(board.id)
+                r2 = format_board_conn_error(exc2, host=board.host or "", port=board.port or 22)
+                self._last_errors[board.id] = r2
+                return f"错误: 板卡 {board.name} ({endpoint}) 命令执行失败 — {r2}"
+
+    async def check_health_detail(self, board: Board, password: str = "") -> tuple[BoardStatus, str]:
+        """探测板子连通性并返回 (状态, 失败原因字符串)"""
         try:
             if board.conn_type == ConnType.REMOTE.value:
                 from app.api.ws_boards import get_remote_ws
 
                 if get_remote_ws(board.id) is not None:
-                    return BoardStatus.ONLINE
+                    return (BoardStatus.BUSY if board.locked_by else BoardStatus.ONLINE), ""
                 if board.last_heartbeat and (utc_now_naive() - board.last_heartbeat) <= timedelta(seconds=60):
-                    return BoardStatus.ONLINE
-                return BoardStatus.OFFLINE
+                    return (BoardStatus.BUSY if board.locked_by else BoardStatus.ONLINE), ""
+                return BoardStatus.OFFLINE, "未收到远端 bridge.ps1 心跳（超过 60 秒未响应）"
 
             if board.conn_type == ConnType.SERIAL.value:
                 from app.api.ws_terminal import is_serial_terminal_active
 
                 if is_serial_terminal_active(board.id):
-                    return BoardStatus.BUSY if board.locked_by else BoardStatus.ONLINE
-                conn = await self.get_or_create(board, password)
-                return (BoardStatus.BUSY if board.locked_by else BoardStatus.ONLINE) if conn.is_connected else BoardStatus.OFFLINE
+                    return (BoardStatus.BUSY if board.locked_by else BoardStatus.ONLINE), ""
+                conn, _ = await self._get_or_open(board, password)
+                if conn.is_connected:
+                    return (BoardStatus.BUSY if board.locked_by else BoardStatus.ONLINE), ""
+                return BoardStatus.OFFLINE, (conn.last_error or "串口无法打开")
 
-            # SSH: 发送轻量心跳命令确保链路存活
             eff_password = password or board.ssh_password or ""
-            out = await self.exec_on_board(board, "echo __lab_ping__", eff_password, timeout=10)
+            out = await self.exec_on_board(board, "echo __lab_ping__", eff_password, timeout=6, connect_timeout=5.0)
             if "__lab_ping__" in out:
-                return BoardStatus.BUSY if board.locked_by else BoardStatus.ONLINE
-            return BoardStatus.OFFLINE
-        except Exception:
-            return BoardStatus.OFFLINE
+                return (BoardStatus.BUSY if board.locked_by else BoardStatus.ONLINE), ""
+            reason = out[len("错误:"):].strip() if out.startswith("错误:") else (out.strip()[:200] or "SSH 心跳无响应")
+            return BoardStatus.OFFLINE, reason
+        except Exception as exc:
+            return BoardStatus.OFFLINE, format_board_conn_error(exc, host=board.host or "", port=board.port or 22)
+
+    async def check_health(self, board: Board, password: str = "") -> BoardStatus:
+        st, _ = await self.check_health_detail(board, password=password)
+        return st
 
 
 # 全局单例

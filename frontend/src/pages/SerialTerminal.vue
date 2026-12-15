@@ -22,6 +22,10 @@ let term: Terminal | null = null
 let fitAddon: FitAddon | null = null
 let ws: WebSocket | null = null
 
+function handleResize() {
+  fitAddon?.fit()
+}
+
 onMounted(async () => {
   try {
     const res = await boardApi.get(boardId)
@@ -34,7 +38,9 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', handleResize)
   disconnect()
+  term?.dispose()
 })
 
 function initTerminal() {
@@ -91,7 +97,7 @@ function initTerminal() {
   })
 
   // 窗口大小变化时自适应
-  window.addEventListener('resize', () => fitAddon?.fit())
+  window.addEventListener('resize', handleResize)
 }
 
 function connect() {
@@ -135,11 +141,12 @@ function connect() {
     }
   }
 
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
     connected.value = false
-    statusText.value = '已断开'
+    const reason = ev.reason ? `: ${ev.reason}` : ''
+    statusText.value = `已断开${reason}`
     statusClass.value = 'disconnected'
-    term?.writeln('\r\n\x1b[1;31m[连接已断开]\x1b[0m\r\n')
+    term?.writeln(`\r\n\x1b[1;31m[连接已断开${reason}]\x1b[0m\r\n`)
   }
 
   ws.onerror = () => {

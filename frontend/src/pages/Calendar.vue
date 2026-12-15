@@ -15,6 +15,8 @@ const boards = ref<BoardData[]>([])
 const slots = ref<ScheduleSlot[]>([])
 const peers = ref<PeerUser[]>([])
 const weekOffset = ref(0)
+const fullDay = ref(false) // false: 08:00–22:00 (常用 14h); true: 00:00–24:00 (全天 24h)
+const errorBanner = ref('')
 
 // 新建快捷预约弹窗
 const showForm = ref(false)
@@ -30,6 +32,16 @@ const activeSlot = ref<ScheduleSlot | null>(null)
 const selectedShareUserId = ref<number>(0)
 
 const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+const startHourBase = computed(() => (fullDay.value ? 0 : 8))
+const totalHalfHourSlots = computed(() => (fullDay.value ? 48 : 28)) // 24h=48格, 08:00-22:00=28格
+
+function slotIndexToHourMin(zeroBasedIdx: number): { hour: number; min: number; label: string } {
+  const hour = startHourBase.value + Math.floor(zeroBasedIdx / 2)
+  const min = (zeroBasedIdx % 2) * 30
+  const label = `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`
+  return { hour, min, label }
+}
 
 function formatLocalDate(d: Date): string {
   const y = d.getFullYear()
@@ -48,9 +60,10 @@ const weekStart = computed(() => {
 })
 
 function findBookingAt(boardId: number, dayIdx: number, slotIdx: number): ScheduleSlot | undefined {
+  const { hour, min } = slotIndexToHourMin(slotIdx)
   const start = new Date(weekStart.value)
   start.setDate(start.getDate() + dayIdx)
-  start.setHours(8 + Math.floor(slotIdx / 2), (slotIdx % 2) * 30, 0, 0)
+  start.setHours(hour, min, 0, 0)
   const end = new Date(start.getTime() + 30 * 60000)
 
   return slots.value.find(
@@ -69,9 +82,10 @@ function handleCellClick(boardId: number, dayIdx: number, slotIdx: number) {
     return
   }
 
+  const { hour, min } = slotIndexToHourMin(slotIdx)
   const start = new Date(weekStart.value)
   start.setDate(start.getDate() + dayIdx)
-  start.setHours(8 + Math.floor(slotIdx / 2), (slotIdx % 2) * 30, 0, 0)
+  start.setHours(hour, min, 0, 0)
 
   bookBoard.value = boardId
   bookDay.value = formatLocalDate(start)
@@ -125,23 +139,32 @@ async function cancelSlotBooking() {
 }
 
 async function loadSlots() {
+  errorBanner.value = ''
   try {
     const dateStr = formatLocalDate(weekStart.value)
     const res = await bookingApi.schedule(dateStr, 7)
     slots.value = res.data.slots
-  } catch (err) {
-    console.error('加载排期失败', err)
+    // 若本周存在清晨 (<08:00) 或夜间 (>22:00) 预约，自动展开全天 24 小时视图避免漏显
+    const hasNightSlot = slots.value.some((s) => {
+      const st = new Date(s.start)
+      const ed = new Date(s.end)
+      return st.getHours() < 8 || ed.getHours() > 22 || (ed.getHours() === 22 && ed.getMinutes() > 0) || st.getDate() !== ed.getDate()
+    })
+    if (hasNightSlot) {
+      fullDay.value = true
+    }
+  } catch (err: any) {
+    errorBanner.value = `加载排期数据失败：${err.response?.data?.detail || err.message}`
   }
 }
 
 function slotTooltip(boardId: number, dayIdx: number, slotIdx: number): string {
-  const h = String(8 + Math.floor(slotIdx / 2)).padStart(2, '0')
-  const m = String((slotIdx % 2) * 30).padStart(2, '0')
+  const { label } = slotIndexToHourMin(slotIdx)
   const bk = findBookingAt(boardId, dayIdx, slotIdx)
   if (bk) {
-    return `${h}:${m} | ${bk.user_name}: ${bk.title} (${bk.status === 'active' ? '进行中' : '待开始'})`
+    return `${label} | ${bk.user_name}: ${bk.title} (${bk.status === 'active' ? '进行中' : '待开始'})`
   }
-  return `${h}:${m} 空闲，点击新建预约`
+  return `${label} 空闲，点击新建预约`
 }
 
 const canManageActiveSlot = computed(() => {
@@ -154,7 +177,9 @@ onMounted(async () => {
     const [bRes, pRes] = await Promise.all([boardApi.list(), authApi.peers()])
     boards.value = bRes.data
     peers.value = pRes.data
-  } catch {}
+  } catch (err: any) {
+    errorBanner.value = `获取板卡列表失败：${err.response?.data?.detail || err.message}`
+  }
   await loadSlots()
 })
 </script>
@@ -162,8 +187,11 @@ onMounted(async () => {
 <template>
   <div class="cal-page">
     <div class="cal-header">
-      <h2>📅 预约日历（08:00–20:00 · 30 分钟粒度）</h2>
+      <h2>📅 预约日历（{{ fullDay ? '00:00–24:00 全天' : '08:00–22:00 常用时段' }} · 30 分钟粒度）</h2>
       <div class="week-nav">
+        <button class="mode-btn" @click="fullDay = !fullDay">
+          {{ fullDay ? '🌅 切回常用时段 (08:00–22:00)' : '🌙 展开全天 24 小时 (含夜间)' }}
+        </button>
         <button @click="weekOffset--; loadSlots()">◀ 上周</button>
         <span>
           {{ weekStart.toLocaleDateString('zh-CN') }} —
@@ -174,15 +202,18 @@ onMounted(async () => {
       </div>
     </div>
 
+    <div v-if="errorBanner" class="err-banner">❌ {{ errorBanner }}</div>
+
     <div class="legend">
       <span><i class="dot mine"></i> 我的预约</span>
       <span><i class="dot peer"></i> 队友预约</span>
-      <span>💡 点击空白格新建预约，点击已预约格可查看详情、共享给队友或取消</span>
+      <span>💡 点击空白格新建预约，点击已预约格可查看详情、共享给队友或取消（含夜间预约时自动展开 24h）</span>
     </div>
 
     <div class="cal-grid">
       <div class="cal-corners">
-        <div class="corner">板子 / 日期</div>
+        <div class="corner">板子</div>
+        <div class="time-corner">时段</div>
         <div v-for="d in 7" :key="d" class="day-header">
           {{ days[d - 1] }}<br />
           <small>
@@ -200,12 +231,24 @@ onMounted(async () => {
         <div class="board-label">
           <strong>{{ board.name }}</strong>
           <small :class="board.status === 'online' ? 'online' : board.status === 'busy' ? 'busy' : 'offline'">
-            {{ { online: '在线', busy: '实验中', offline: '离线' }[board.status] || board.status }}
+            {{ { online: '🟢 在线', busy: '🔒 独占中', offline: '🔴 离线' }[board.status] || board.status }}
           </small>
         </div>
+
+        <!-- 左侧小时刻度尺 -->
+        <div class="time-col">
+          <div
+            v-for="slotIdx in totalHalfHourSlots"
+            :key="slotIdx"
+            class="time-tick"
+          >
+            <span v-if="(slotIdx - 1) % 2 === 0">{{ slotIndexToHourMin(slotIdx - 1).label }}</span>
+          </div>
+        </div>
+
         <div v-for="dayIdx in 7" :key="dayIdx" class="day-col">
           <div
-            v-for="slotIdx in 24"
+            v-for="slotIdx in totalHalfHourSlots"
             :key="slotIdx"
             class="slot"
             :class="{
@@ -253,7 +296,7 @@ onMounted(async () => {
         <h3>📅 {{ activeSlot.title }}</h3>
         <p class="modal-sub">预约人: <strong>{{ activeSlot.user_name }}</strong></p>
         <p class="modal-sub">
-          时段: {{ new Date(activeSlot.start).toLocaleString() }} — {{ new Date(activeSlot.end).toLocaleTimeString() }}
+          时段: {{ new Date(activeSlot.start).toLocaleString() }} — {{ new Date(activeSlot.end).toLocaleString() }}
         </p>
 
         <template v-if="canManageActiveSlot">
@@ -286,35 +329,44 @@ onMounted(async () => {
 <style scoped>
 .cal-page { max-width: 100%; overflow-x: auto; }
 .cal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 12px; }
-.week-nav { display: flex; align-items: center; gap: 8px; font-size: 14px; }
-.week-nav button { padding: 6px 12px; border: 1px solid #ddd; background: #fff; border-radius: 4px; cursor: pointer; }
+.week-nav { display: flex; align-items: center; gap: 8px; font-size: 13px; flex-wrap: wrap; }
+.week-nav button { padding: 6px 12px; border: 1px solid #ddd; background: #fff; border-radius: 5px; cursor: pointer; }
+.mode-btn { background: #eef6ff !important; color: #1565c0; border-color: #90caf9 !important; font-weight: 600; }
 
-.legend { display: flex; gap: 18px; align-items: center; font-size: 12px; color: #666; margin-bottom: 12px; }
+.err-banner { background: #fdecea; color: #b71c1c; border: 1px solid #f5c6cb; padding: 8px 14px; border-radius: 6px; font-size: 13px; margin-bottom: 10px; }
+
+.legend { display: flex; gap: 18px; align-items: center; font-size: 12px; color: #666; margin-bottom: 12px; flex-wrap: wrap; }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
 .dot.mine { background: #c8e6c9; border: 1px solid #2e7d32; }
 .dot.peer { background: #ffe0b2; border: 1px solid #ef6c00; }
 
 .cal-grid { display: flex; flex-direction: column; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.08); }
 .cal-corners { display: flex; }
-.corner { width: 140px; min-width: 140px; padding: 8px; font-weight: 600; font-size: 13px; background: #f8f9fa; border-bottom: 1px solid #eee; }
+.corner { width: 135px; min-width: 135px; padding: 8px; font-weight: 600; font-size: 13px; background: #f8f9fa; border-bottom: 1px solid #eee; }
+.time-corner { width: 52px; min-width: 52px; padding: 8px 4px; text-align: center; font-weight: 600; font-size: 12px; color: #666; background: #f8f9fa; border-bottom: 1px solid #eee; border-left: 1px solid #eee; }
 .day-header { flex: 1; min-width: 80px; padding: 8px 4px; text-align: center; font-size: 12px; background: #f8f9fa; border-bottom: 1px solid #eee; border-left: 1px solid #eee; }
 
-.cal-row { display: flex; border-bottom: 1px solid #f0f0f0; }
-.board-label { width: 140px; min-width: 140px; padding: 10px 8px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
-.board-label .online { color: #27ae60; }
-.board-label .busy { color: #e67e22; }
+.cal-row { display: flex; border-bottom: 1px solid #e5e7eb; }
+.board-label { width: 135px; min-width: 135px; padding: 10px 8px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; background: #fcfcfd; }
+.board-label .online { color: #27ae60; font-weight: 600; }
+.board-label .busy { color: #e67e22; font-weight: 600; }
 .board-label .offline { color: #e74c3c; }
+
+.time-col { width: 52px; min-width: 52px; display: flex; flex-direction: column; border-left: 1px solid #eee; background: #fafbfc; }
+.time-tick { height: 18px; font-size: 10px; color: #718096; font-family: 'Consolas', monospace; display: flex; align-items: center; justify-content: center; border-bottom: 1px solid #fafafa; }
+.time-tick:nth-child(even) { border-bottom: 1px solid #eceff4; }
+
 .day-col { flex: 1; min-width: 80px; display: flex; flex-direction: column; border-left: 1px solid #f0f0f0; }
 
 .slot { height: 18px; border-bottom: 1px solid #fafafa; cursor: pointer; transition: background 0.1s; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .slot:hover { background: #e3f2fd; }
 .slot.booked { background: #ffe0b2; color: #e65100; }
 .slot.booked.mine { background: #c8e6c9; color: #1b5e20; }
-.slot:nth-child(even) { border-bottom: 1px solid #eee; }
+.slot:nth-child(even) { border-bottom: 1px solid #eceff4; }
 .booked-label { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 3px; }
 
 .modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); display: flex; justify-content: center; align-items: center; z-index: 300; }
-.modal { background: #fff; padding: 24px; border-radius: 12px; width: 400px; }
+.modal { background: #fff; padding: 24px; border-radius: 12px; width: 400px; max-width: 92vw; }
 .modal h3 { margin-bottom: 8px; }
 .modal-sub { font-size: 13px; color: #666; margin-bottom: 6px; }
 .field-label { display: block; font-size: 12px; color: #666; margin-top: 8px; }

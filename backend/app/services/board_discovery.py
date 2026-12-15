@@ -171,14 +171,17 @@ def _collect_ssh_config_candidates() -> list[dict[str, Any]]:
     return list(by_endpoint.values())
 
 
-async def sync_ssh_config_boards(db: AsyncSession) -> dict[str, int]:
-    """将服务器 ~/.ssh/config 中的开发板自动同步到数据库（幂等新增或补全别名/用户名）"""
+async def sync_ssh_config_boards(db: AsyncSession, restore_deleted: bool = False) -> dict[str, int]:
+    """将服务器 ~/.ssh/config 中的开发板自动同步到数据库。
+    - 后台巡检 (restore_deleted=False)：若用户已手动删除某台旧配置板卡 (is_active=False)，跳过不强行复活；
+    - 用户手动点击「同步 ~/.ssh/config」(restore_deleted=True)：可恢复已软删除的同源板卡，避免产生重复记录。
+    """
     candidates = await asyncio.to_thread(_collect_ssh_config_candidates)
     if not candidates:
         return {"added": 0, "updated": 0, "total_config_hosts": 0}
 
-    result = await db.execute(select(Board).where(Board.is_active == True))
-    active_boards = list(result.scalars().all())
+    result = await db.execute(select(Board))
+    all_boards = list(result.scalars().all())
 
     added = 0
     updated = 0
@@ -189,11 +192,11 @@ async def sync_ssh_config_boards(db: AsyncSession) -> dict[str, int]:
         port = cand["port"]
         username = cand["username"]
 
-        # 按 (host, port) 或 ssh_alias 查找已有板卡，防止重复创建
+        # 优先匹配活跃板卡，其次匹配已软删除板卡
         matched = next(
             (
                 b
-                for b in active_boards
+                for b in sorted(all_boards, key=lambda x: (not x.is_active, x.id))
                 if b.conn_type == ConnType.SSH.value
                 and (
                     (b.host == host and (b.port or 22) == port)
@@ -205,6 +208,20 @@ async def sync_ssh_config_boards(db: AsyncSession) -> dict[str, int]:
         )
 
         if matched:
+            if not matched.is_active:
+                if not restore_deleted:
+                    continue
+                matched.is_active = True
+                hw = parse_hw_info_json(matched.hw_info)
+                hw["retry_halted"] = False
+                matched.hw_info = json.dumps(hw, ensure_ascii=False)
+                added += 1
+                continue
+
+            # 若用户已在网页手动接管编辑过该板卡 (discovery_source == manual)，尊重用户手工填写的连接参数
+            if matched.discovery_source == DiscoverySource.MANUAL.value:
+                continue
+
             changed = False
             if not matched.ssh_alias or (matched.ssh_alias == matched.host and alias != host):
                 matched.ssh_alias = alias
@@ -214,9 +231,6 @@ async def sync_ssh_config_boards(db: AsyncSession) -> dict[str, int]:
                 changed = True
             if not matched.username and username:
                 matched.username = username
-                changed = True
-            if matched.discovery_source == DiscoverySource.MANUAL.value:
-                matched.discovery_source = DiscoverySource.SSH_CONFIG.value
                 changed = True
             if changed:
                 updated += 1
@@ -238,7 +252,7 @@ async def sync_ssh_config_boards(db: AsyncSession) -> dict[str, int]:
                 created_at=utc_now_naive(),
             )
             db.add(new_board)
-            active_boards.append(new_board)
+            all_boards.append(new_board)
             added += 1
 
     if added > 0 or updated > 0:
@@ -327,23 +341,50 @@ def _parse_telemetry_output(output: str, prev_info: dict[str, Any]) -> dict[str,
         info["load_avg"] = kv["__LOAD__"]
 
     info["polling_paused_for_lock"] = False
+    info["retry_halted"] = False
+    info.pop("last_error", None)
+    info.pop("error_at", None)
     info["sampled_at"] = format_utc_iso(utc_now_naive())
     return info
 
 
-async def probe_single_ssh_board(db: AsyncSession, board: Board, force_even_if_locked: bool = False) -> Board:
-    """探测单块 SSH 板卡连通性与硬件遥测画像。
-    当板卡正处于独占实验锁定状态且非用户强制手动点击探测时，自动静默跳过防计时污染。
+def _mark_probe_failure(prev_info: dict[str, Any], reason: str) -> dict[str, Any]:
+    """记录单次连接失败原因并开启熔断标志 retry_halted，杜绝后台疯狂重试"""
+    info = dict(prev_info)
+    info["last_error"] = reason
+    info["error_at"] = format_utc_iso(utc_now_naive())
+    info["retry_halted"] = True
+    info["polling_paused_for_lock"] = False
+    return info
+
+
+async def probe_single_ssh_board(
+    db: AsyncSession,
+    board: Board,
+    force_even_if_locked: bool = False,
+    manual_trigger: bool = False,
+) -> Board:
+    """探测单块板卡连通性与硬件遥测画像。
+    - 锁定期内静默跳过防计时抖动；
+    - 一旦探测失败，记录具体错误原因并立即熔断暂停后台自动重试（仅用户手动点击探测/同步时才重测一次）。
     """
+    prev_info = parse_hw_info_json(board.hw_info)
+
     if board.conn_type != ConnType.SSH.value:
-        st = await board_manager.check_health(board, board.ssh_password or "")
+        if not manual_trigger and prev_info.get("retry_halted"):
+            return board
+        st, err_reason = await board_manager.check_health_detail(board, board.ssh_password or "")
         board.status = st.value
         if st in (BoardStatus.ONLINE, BoardStatus.BUSY):
             board.last_heartbeat = utc_now_naive()
+            prev_info.pop("last_error", None)
+            prev_info.pop("error_at", None)
+            prev_info["retry_halted"] = False
+        else:
+            prev_info = _mark_probe_failure(prev_info, err_reason or "设备连接失败")
+        board.hw_info = json.dumps(prev_info, ensure_ascii=False)
         await db.commit()
         return board
-
-    prev_info = parse_hw_info_json(board.hw_info)
 
     # 防干扰智能静默：板卡被锁定时不发任何后台 SSH 命令
     if board.locked_by is not None and not force_even_if_locked:
@@ -354,25 +395,35 @@ async def probe_single_ssh_board(db: AsyncSession, board: Board, force_even_if_l
         await db.commit()
         return board
 
+    # 熔断保护：上次连接失败的板卡不再由后台守护协程每 20s 重复重试，等待用户排查后手动点击「探测」恢复
+    if not manual_trigger and prev_info.get("retry_halted"):
+        return board
+
+    failure_reason = ""
     try:
-        # 快速 TCP 端口预检（1.5s），对未上电的离线板免去 15s SSH 握手超时与无效重连日志
         r_host, _, r_port, _ = await asyncio.to_thread(
             _resolve_openssh_params,
             board.host or "",
             board.username,
             board.port,
         )
-        if not board.jump_host and await _probe_tcp_ssh_banner(r_host, r_port, timeout=1.5) is None:
-            board.status = BoardStatus.OFFLINE.value
-            await board_manager.disconnect(board.id)
-            await db.commit()
-            return board
+        if not board.jump_host:
+            tcp_ok, tcp_detail = await _verify_tcp_ssh_handshake(r_host, r_port, timeout=1.5)
+            if not tcp_ok:
+                failure_reason = tcp_detail
+                board.status = BoardStatus.OFFLINE.value
+                board.hw_info = json.dumps(_mark_probe_failure(prev_info, failure_reason), ensure_ascii=False)
+                await board_manager.disconnect(board.id)
+                print(f"[BoardMaintenance] 板卡 #{board.id} ({board.name}) 连接失败，已熔断停止后台重试: {failure_reason}")
+                await db.commit()
+                return board
 
         out = await board_manager.exec_on_board(
             board,
             TELEMETRY_PROBE_SCRIPT,
             board.ssh_password or "",
-            timeout=8,
+            timeout=7,
+            connect_timeout=5.0,
         )
         if "__ARCH__=" in out or "__HOST__=" in out:
             new_info = _parse_telemetry_output(out, prev_info)
@@ -391,18 +442,28 @@ async def probe_single_ssh_board(db: AsyncSession, board: Board, force_even_if_l
                 if summary_parts:
                     board.description = " · ".join(summary_parts)
         else:
+            failure_reason = (
+                out[len("错误:"):].strip()
+                if out.startswith("错误:")
+                else (board_manager.get_last_error(board.id) or out.strip()[:200] or "SSH 遥测脚本未返回有效硬件数据")
+            )
             board.status = BoardStatus.OFFLINE.value
+            board.hw_info = json.dumps(_mark_probe_failure(prev_info, failure_reason), ensure_ascii=False)
             await board_manager.disconnect(board.id)
-    except Exception:
+            print(f"[BoardMaintenance] 板卡 #{board.id} ({board.name}) SSH 探测失败，已熔断停止后台重试: {failure_reason}")
+    except Exception as exc:
+        failure_reason = f"{type(exc).__name__}: {exc}"
         board.status = BoardStatus.OFFLINE.value
+        board.hw_info = json.dumps(_mark_probe_failure(prev_info, failure_reason), ensure_ascii=False)
         await board_manager.disconnect(board.id)
+        print(f"[BoardMaintenance] 板卡 #{board.id} ({board.name}) 探测异常，已熔断停止后台重试: {failure_reason}")
 
     await db.commit()
     return board
 
 
 async def maintain_all_ssh_boards(db: AsyncSession) -> None:
-    """后台一轮完整维护：同步 ~/.ssh/config + 并发刷新所有开启 auto_maintain 的未锁定 SSH 板卡"""
+    """后台一轮自动维护：同步 ~/.ssh/config + 仅刷新健康在线且未熔断的未锁定板卡（失败板卡不自动重试）"""
     await sync_ssh_config_boards(db)
 
     res = await db.execute(
@@ -414,9 +475,8 @@ async def maintain_all_ssh_boards(db: AsyncSession) -> None:
     )
     boards = list(res.scalars().all())
 
-    # 顺序或小并发探测，避免在同一 Session 上并发 commit 冲突
     for b in boards:
-        await probe_single_ssh_board(db, b, force_even_if_locked=False)
+        await probe_single_ssh_board(db, b, force_even_if_locked=False, manual_trigger=False)
 
 
 # ================================================================
@@ -483,24 +543,50 @@ def _read_os_arp_neighbors() -> list[dict[str, str]]:
     return list(dedup.values())
 
 
-async def _probe_tcp_ssh_banner(ip: str, port: int = 22, timeout: float = 0.9) -> str | None:
-    """快速探测目标 IP 的 22 端口是否开放并尝试读取 SSH Banner"""
+async def _verify_tcp_ssh_handshake(ip: str, port: int = 22, timeout: float = 1.5) -> tuple[bool, str]:
+    """验证目标 IP:Port 是否真正运行 SSH 服务并发送 RFC 4253 `SSH-` 握手标识。
+    可精准识别设备未上电、端口未开放，以及 Windows 本机代理 TUN 虚拟网卡伪造 TCP 握手后立即断开的情况。
+    """
+    if not ip:
+        return False, "未配置目标主机地址"
     try:
         reader, writer = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout=timeout)
+    except (asyncio.TimeoutError, TimeoutError):
+        return False, f"TCP 连接超时 ({ip}:{port} 无响应，请检查板卡电源与网线连接)"
+    except ConnectionRefusedError:
+        return False, f"连接被拒绝 ({ip}:{port} 未开放或板端 sshd 未启动)"
+    except OSError as exc:
+        return False, f"网络路由不可达 ({ip}:{port}): {exc}"
+    except Exception as exc:
+        return False, f"TCP 探测异常 ({ip}:{port}): {exc}"
+
+    try:
+        raw = await asyncio.wait_for(reader.readline(), timeout=1.2)
+        if not raw:
+            return (
+                False,
+                f"TCP 握手后连接立即断开，未收到 SSH 协议标识（{ip}:{port} 离线或被本机代理 TUN 模式拦截）",
+            )
+        banner = raw.decode("utf-8", errors="replace").strip()
+        if "SSH-" not in banner:
+            return False, f"端口 {ip}:{port} 返回非 SSH 协议数据: {banner[:60]}"
+        return True, banner
+    except (asyncio.TimeoutError, TimeoutError):
+        return False, f"TCP 已连通但等待 {ip}:{port} 返回 SSH-2.0 握手头超时"
+    except Exception as exc:
+        return False, f"读取 {ip}:{port} SSH 握手标识失败: {exc}"
+    finally:
+        writer.close()
         try:
-            raw = await asyncio.wait_for(reader.readline(), timeout=0.6)
-            banner = raw.decode("utf-8", errors="replace").strip()
-            return banner or "SSH Port 22 Open"
-        except asyncio.TimeoutError:
-            return "SSH Port 22 Open"
-        finally:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except Exception:
-                pass
-    except Exception:
-        return None
+            await writer.wait_closed()
+        except Exception:
+            pass
+
+
+async def _probe_tcp_ssh_banner(ip: str, port: int = 22, timeout: float = 1.0) -> str | None:
+    """快速探测目标 IP 的 22 端口是否为真实可用的 SSH 服务"""
+    ok, detail = await _verify_tcp_ssh_handshake(ip, port=port, timeout=timeout)
+    return detail if ok else None
 
 
 async def scan_lan_ssh_devices(db: AsyncSession) -> list[dict[str, Any]]:
