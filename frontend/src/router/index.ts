@@ -40,6 +40,12 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      path: '/contention',
+      name: 'ContentionStudio',
+      component: () => import('../pages/ContentionStudio.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       path: '/ai-agent',
       name: 'AIAgent',
       component: () => import('../pages/AIAgent.vue'),
@@ -85,7 +91,7 @@ const router = createRouter({
       path: '/manual',
       name: 'UserManual',
       component: () => import('../pages/UserManual.vue'),
-      meta: { requiresAuth: true },
+      meta: { requiresAuth: false },
     },
   ],
 })

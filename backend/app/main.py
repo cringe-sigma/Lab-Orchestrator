@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.db.database import init_db, async_session_factory
-from app.api import auth, boards, experiments, bookings, llm, ws_boards, ws_terminal, ws_ssh_terminal, ws_bridge_terminal
+from app.api import auth, boards, experiments, bookings, llm, contention, ws_boards, ws_terminal, ws_ssh_terminal, ws_bridge_terminal
 
 
 async def _booking_sync_loop() -> None:
@@ -94,6 +94,7 @@ app.include_router(boards.router)
 app.include_router(experiments.router)
 app.include_router(bookings.router)
 app.include_router(llm.router)
+app.include_router(contention.router)
 app.include_router(ws_terminal.router)
 app.include_router(ws_ssh_terminal.router)
 app.include_router(ws_boards.router)

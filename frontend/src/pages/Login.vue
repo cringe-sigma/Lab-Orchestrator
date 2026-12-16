@@ -66,6 +66,12 @@ async function handleSubmit() {
           {{ isRegister ? '去登录' : '去注册' }}
         </a>
       </p>
+
+      <div class="pitch-entry">
+        <router-link to="/manual" class="pitch-link">
+          📖 首次了解本平台？查看核心特性、多核争用演示与使用手册 →
+        </router-link>
+      </div>
     </div>
   </div>
 </template>
@@ -165,5 +171,30 @@ h2 {
 .toggle-text a {
   color: #1a1a2e;
   text-decoration: underline;
+}
+
+.pitch-entry {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px dashed #e2e8f0;
+  text-align: center;
+}
+
+.pitch-link {
+  display: inline-block;
+  font-size: 13px;
+  font-weight: 600;
+  color: #0d47a1;
+  background: #eef6ff;
+  border: 1px solid #bbdefb;
+  padding: 8px 14px;
+  border-radius: 8px;
+  text-decoration: none;
+  line-height: 1.5;
+  transition: background 0.15s;
+}
+
+.pitch-link:hover {
+  background: #dcebfb;
 }
 </style>

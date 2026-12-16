@@ -371,6 +371,240 @@ export const bookingApi = {
     api.get<{ slots: ScheduleSlot[] }>('/bookings/schedule', { params: { date, days } }),
 }
 
+// ===== Multicore Contention Studio =====
+export interface CoreInterfererSpec {
+  core_id: number
+  enabled: boolean
+  primitive: string
+  working_set_kb: number
+  stride_bytes: number
+  access_mode: string
+  custom_c_code: string
+}
+
+export interface VictimWorkloadSpec {
+  kind: string
+  working_set_kb: number
+  iterations: number
+  custom_c_code: string
+  shell_command: string
+}
+
+export interface ContentionExperimentPayload {
+  name: string
+  board_id: number
+  rounds: number
+  victim: VictimWorkloadSpec
+  interferers: CoreInterfererSpec[]
+  override_full_c_source?: string
+}
+
+export interface ContentionRoundPoint {
+  round: number
+  solo_ms: number
+  idle_bg_ms: number
+  overhead_ms: number
+  corun_ms: number
+  net_delay_ms: number
+  slowdown: number
+  temp_c: number
+}
+
+export interface ContentionSummaryStats {
+  total_rounds?: number
+  trimmed_rounds?: number
+  dropped_round_numbers?: number[]
+  solo_mean_ms?: number
+  overhead_mean_ms?: number
+  corun_mean_ms?: number
+  net_delay_mean_ms?: number
+  net_delay_std_ms?: number
+  slowdown_ratio?: number
+  net_delay_pct?: number
+  t_stat?: number
+  p_value?: number
+  significant_3pct?: boolean
+  max_temp_c?: number | null
+  thermal_safe?: boolean
+}
+
+export interface ContentionRunData {
+  id: number
+  user_id: number
+  board_id: number
+  name: string
+  status: string
+  config: Record<string, any>
+  metrics: {
+    rounds?: ContentionRoundPoint[]
+    summary?: ContentionSummaryStats
+    phase?: string
+  }
+  generated_code: string
+  log: string
+  error_reason: string
+  created_at: string
+  completed_at: string | null
+  is_demo?: boolean
+}
+
+export interface ContentionPreset {
+  key: string
+  name: string
+  desc: string
+  interferers: CoreInterfererSpec[]
+}
+
+export interface CProgramLibraryItem {
+  key: string
+  id: number | null
+  name: string
+  category: string
+  source_type: string
+  working_set_kb: number
+  default_iters: number
+  recommended_train: boolean
+  sensitivity_tags: string
+  description: string
+  board_path: string
+  compile_flags?: string
+  run_args: string
+  c_code: string
+  is_builtin: boolean
+}
+
+export interface AutoTuneCandidateItem {
+  eval_index: number
+  stage: string
+  sig: string
+  label: string
+  active_cores: number
+  dominant_primitive: string
+  interferers: CoreInterfererSpec[]
+  geo_slowdown: number
+  best_so_far: number
+  mean_net_pct: number
+  max_temp_c?: number | null
+  per_program: Array<{
+    prog_key: string
+    prog_name: string
+    solo_ms: number
+    corun_ms: number
+    net_delay_ms: number
+    slowdown: number
+    net_pct: number
+  }>
+}
+
+export interface AutoTuneJobData {
+  id: number
+  user_id: number
+  board_id: number
+  name: string
+  mode: string
+  status: string
+  budget: number
+  suite_size_k: number
+  rounds_per_eval: number
+  programs: Array<{
+    key: string
+    name: string
+    category: string
+    working_set_kb: number
+    solo_ms?: number
+    overhead_ms?: number
+  }>
+  result: {
+    phase?: string
+    evaluated?: number
+    budget?: number
+    llc_kb?: number
+    bg_cores?: number
+    programs?: Array<{ key: string; name: string; solo_ms?: number }>
+    history?: AutoTuneCandidateItem[]
+    top_suite?: AutoTuneCandidateItem[]
+    coverage?: {
+      basic_eq_covered?: number
+      basic_eq_total?: number
+      syntactic_pairs?: number
+      observable_pairs?: number
+      syntactic_total_pct?: number
+      observable_total_pct?: number
+      masking_rate_pct?: number
+      primitive_entropy?: number
+      peak_geo_slowdown?: number
+    }
+  }
+  log: string
+  error_reason: string
+  created_at: string
+  completed_at: string | null
+  is_demo?: boolean
+}
+
+export const contentionApi = {
+  catalog: (llcKb = 1024, totalCores = 4) =>
+    api.get<{
+      primitives: Array<{ key: string; label: string; color: string; target_hw: string; desc: string }>
+      victim_templates: Array<{
+        key: string
+        label: string
+        default_kb: number
+        default_iters: number
+        channels: string[]
+      }>
+      presets: ContentionPreset[]
+    }>('/contention/catalog', { params: { llc_kb: llcKb, total_cores: totalCores } }),
+  previewCode: (spec: ContentionExperimentPayload) =>
+    api.post<{ c_source: string }>('/contention/preview-code', spec),
+  listRuns: (boardId?: number) =>
+    api.get<ContentionRunData[]>('/contention/runs', {
+      params: boardId ? { board_id: boardId } : {},
+    }),
+  getRun: (id: number) => api.get<ContentionRunData>(`/contention/runs/${id}`),
+  startRun: (spec: ContentionExperimentPayload) =>
+    api.post<ContentionRunData>('/contention/runs', spec),
+  stopRun: (id: number) => api.post<ContentionRunData>(`/contention/runs/${id}/stop`),
+  deleteRun: (id: number) => api.delete(`/contention/runs/${id}`),
+  // C Program Library & Auto-Tuning
+  listCLibrary: () => api.get<{ programs: CProgramLibraryItem[] }>('/contention/c-library'),
+  addCProgram: (data: {
+    name: string
+    category?: string
+    source_type: string
+    c_code?: string
+    board_path?: string
+    compile_flags?: string
+    run_args?: string
+    working_set_kb?: number
+    default_iters?: number
+    sensitivity_tags?: string
+    description?: string
+  }) => api.post<{ success: boolean; key: string; programs: CProgramLibraryItem[] }>('/contention/c-library', data),
+  scanBoardDir: (boardId: number, directory: string) =>
+    api.post<{ files: Array<{ name: string; path: string; source_type: string; label: string }> }>(
+      '/contention/c-library/scan-board',
+      { board_id: boardId, directory },
+    ),
+  deleteCProgram: (id: number) => api.delete(`/contention/c-library/${id}`),
+  listAutoTuneJobs: (boardId?: number) =>
+    api.get<AutoTuneJobData[]>('/contention/autotune', {
+      params: boardId ? { board_id: boardId } : {},
+    }),
+  getAutoTuneJob: (id: number) => api.get<AutoTuneJobData>(`/contention/autotune/${id}`),
+  startAutoTune: (data: {
+    name: string
+    board_id: number
+    program_keys: string[]
+    mode: string
+    budget: number
+    suite_size_k: number
+    rounds_per_eval: number
+  }) => api.post<AutoTuneJobData>('/contention/autotune', data),
+  stopAutoTune: (id: number) => api.post<AutoTuneJobData>(`/contention/autotune/${id}/stop`),
+  deleteAutoTune: (id: number) => api.delete(`/contention/autotune/${id}`),
+}
+
 // ===== Health =====
 export const healthApi = {
   check: () => api.get('/health'),

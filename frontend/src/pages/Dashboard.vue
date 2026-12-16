@@ -117,7 +117,8 @@ onMounted(fetchOverview)
               >
                 🖥️ 打开串口终端
               </router-link>
-              <router-link to="/experiments" class="btn-go">🧪 运行实验</router-link>
+              <router-link to="/contention" class="btn-go accent">⚡ 多核干扰测量</router-link>
+              <router-link to="/experiments" class="btn-go">🧪 通用实验</router-link>
               <router-link to="/ai-agent" class="btn-go">🤖 AI 助手诊断</router-link>
             </div>
           </div>
@@ -127,10 +128,10 @@ onMounted(fetchOverview)
       <div class="quick-links">
         <h3>功能导航</h3>
         <div class="links-grid">
+          <router-link to="/contention" class="quick-card">⚡ 多核干扰编排与可视化</router-link>
           <router-link to="/boards" class="quick-card">📟 板子自动维护中心</router-link>
           <router-link to="/calendar" class="quick-card">📅 预约排期日历</router-link>
-          <router-link to="/experiments" class="quick-card">🧪 后台实验管理</router-link>
-          <router-link to="/ai-agent" class="quick-card">🤖 多模型 AI 助手</router-link>
+          <router-link to="/manual" class="quick-card">📖 产品特性与使用手册</router-link>
         </div>
       </div>
     </template>
@@ -164,6 +165,7 @@ h2 { margin-bottom: 4px; }
 .lc-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .btn-go { text-decoration: none; font-size: 12px; padding: 6px 12px; border-radius: 6px; border: 1px solid #d0d7de; color: #2d3748; background: #fff; font-weight: 500; }
 .btn-go.primary { background: #1a1a2e; color: #fff; border-color: #1a1a2e; font-weight: 600; }
+.btn-go.accent { background: #ecfdf5; color: #065f46; border-color: #6ee7b7; font-weight: 700; }
 
 .links-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
 .quick-card { background: #fff; padding: 20px; border-radius: 10px; text-align: center; text-decoration: none; color: #333; font-size: 14px; font-weight: 600; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06); transition: transform 0.2s, box-shadow 0.2s; }
