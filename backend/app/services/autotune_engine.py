@@ -25,10 +25,21 @@ from app.models.audit_log import record_audit_log
 from app.services.board_manager import board_manager
 from app.services.board_discovery import parse_hw_info_json
 from app.services.c_library_service import list_all_c_programs
+from app.services.paper_analytics import analyze_tim_channel_coupling
 from app.services.scheduler import utc_now_naive, verify_board_exclusive_access
 
 PRIMITIVES = ["cache", "memory", "row_buffer", "tlb"]
-PRIM_TO_ID = {"cache": 0, "memory": 1, "row_buffer": 2, "tlb": 3}
+EXTENDED_PRIMITIVES = ["cache", "memory", "row_buffer", "tlb", "ss_ptr_chase", "bus_coherency", "tim_duty_mixer", "asm_micro"]
+PRIM_TO_ID = {
+    "cache": 0,
+    "memory": 1,
+    "row_buffer": 2,
+    "tlb": 3,
+    "ss_ptr_chase": 4,
+    "bus_coherency": 5,
+    "tim_duty_mixer": 6,
+    "asm_micro": 7,
+}
 MODES = ["write", "read", "random", "read_write"]
 MODE_TO_ID = {"write": 0, "read": 1, "random": 2, "read_write": 3}
 
@@ -37,7 +48,8 @@ class AutoTuneLaunchRequest(BaseModel):
     name: str = "C程序库多核干扰自动调参"
     board_id: int
     program_keys: list[str] = Field(default_factory=list)
-    mode: str = "mucotest_suite"  # mucotest_suite | peak_slowdown
+    # mucotest_suite | polyrhythm_ga | slow_steady_sa | tim_channel_mixer | peak_slowdown
+    mode: str = "mucotest_suite"
     budget: int = Field(default=12, ge=6, le=80)
     suite_size_k: int = Field(default=6, ge=2, le=20)
     rounds_per_eval: int = Field(default=2, ge=1, le=6)
@@ -152,6 +164,18 @@ def _random_core_for_prim(rng: random.Random, cid: int, prim: str, llc_kb: int, 
         ws = rng.choice([f_llc, d_llc])
         stride = rng.choice([8192, 16384])
         mode = rng.choice(["random", "write"])
+    elif prim == "ss_ptr_chase":
+        ws = rng.choice([h_llc, f_llc, d_llc, d_llc * 2])
+        stride = 64
+        mode = rng.choice(["read_write", "read", "write"])
+    elif prim == "bus_coherency":
+        ws = rng.choice([q_llc, h_llc, f_llc])
+        stride = rng.choice([64, 256])
+        mode = "read_write"
+    elif prim == "tim_duty_mixer":
+        ws = rng.choice([f_llc, d_llc])
+        stride = rng.choice([64, 4096, 8192])
+        mode = "read_write"
     else:  # tlb
         ws = rng.choice([64, 2048, 4096])  # 16 pages vs 512~1024 pages
         stride = 4096
@@ -349,6 +373,7 @@ static uint64_t run_lib_prog_{idx}(uint8_t *vbuf, size_t vlen) {{
 #define MAX_WORKER_BUF_BYTES (16ULL * 1024ULL * 1024ULL)
 
 static volatile uint64_t g_prevent_opt = 0;
+static volatile uint64_t g_shared_coherency[512] __attribute__((aligned(64)));
 static volatile int g_phase = 0; /* 0: sleep, 1: idle_bg, 2: corun, -1: exit */
 static volatile int g_ready = 0;
 static volatile int g_active_corun = 0;
@@ -356,7 +381,7 @@ static volatile int g_active_corun = 0;
 typedef struct {{
     int core_id;
     volatile int enabled;
-    volatile int prim_id;     /* 0:cache, 1:memory, 2:row_buffer, 3:tlb */
+    volatile int prim_id;     /* 0:cache, 1:memory, 2:row_buffer, 3:tlb, 4:ss_ptr_chase, 5:bus_coherency, 6:tim_duty_mixer */
     volatile size_t ws_bytes;
     volatile size_t stride;
     volatile int mode_id;     /* 0:write, 1:read, 2:random, 3:read_write */
@@ -399,17 +424,159 @@ static void exec_dynamic_primitive(dyn_worker_t *w) {{
     int prim = w->prim_id;
     int mode = w->mode_id;
 
+    /* 4: Slow & Steady (RTAS'20) Anti-Prefetcher Pointer-Chasing Enemy (Sattolo full-cycle ring) */
+    if (prim == 4) {{
+        size_t n_lines = len / 64;
+        if (n_lines < 16) n_lines = 16;
+        uint32_t *ring = (uint32_t *)buf;
+        uint32_t *perm = (uint32_t *)malloc(n_lines * sizeof(uint32_t));
+        if (perm) {{
+            for (size_t i = 0; i < n_lines; ++i) perm[i] = (uint32_t)i;
+            uint32_t seed = 0x6C078965u ^ ((uint32_t)w->core_id * 2654435761u);
+            for (size_t i = n_lines - 1; i > 0; --i) {{
+                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+                size_t j = (size_t)(seed % i);
+                uint32_t tmp = perm[i]; perm[i] = perm[j]; perm[j] = tmp;
+            }}
+            for (size_t i = 0; i + 1 < n_lines; ++i) ring[(size_t)perm[i] * 16ULL] = perm[i + 1];
+            ring[(size_t)perm[n_lines - 1] * 16ULL] = perm[0];
+            free(perm);
+        }} else {{
+            for (size_t i = 0; i < n_lines; ++i) ring[i * 16ULL] = (uint32_t)((i + 1ULL) % n_lines);
+        }}
+        uint32_t cur = 0;
+        uint64_t acc = 0;
+        while (__atomic_load_n(&g_phase, __ATOMIC_RELAXED) == 2) {{
+            for (size_t s = 0; s < 4096; ++s) {{
+                cur = ring[(size_t)cur * 16ULL];
+                if (mode != 1) ring[(size_t)cur * 16ULL + 1ULL] += 1u;
+                acc += cur;
+            }}
+        }}
+        g_prevent_opt += acc;
+        return;
+    }}
+
+    /* 5: TIM (DASC'25) / S&S Cache-Coherency Atomic Snoop Bus Stressor */
+    if (prim == 5) {{
+        uint64_t acc = 0;
+        size_t off = 0;
+        while (__atomic_load_n(&g_phase, __ATOMIC_RELAXED) == 2) {{
+            for (size_t s = 0; s < 512; ++s) {{
+                size_t cl = (s + (size_t)w->core_id) & 63;
+                acc += __atomic_fetch_add(&g_shared_coherency[cl * 8], 1ULL, __ATOMIC_ACQ_REL);
+                off = (off + stride) % len;
+                buf[off] ^= (uint8_t)acc;
+            }}
+        }}
+        g_prevent_opt += acc;
+        return;
+    }}
+
+    /* 6: TIM (DASC'25) Duty-Cycle Paced Multi-Channel Mixer (75% burst + 25% pause) */
+    if (prim == 6) {{
+        size_t half = len / 2;
+        uint8_t *ba = buf;
+        uint8_t *bb = buf + half;
+        uint32_t rng = 0x85EBCA6Bu ^ (uint32_t)(w->core_id * 2246822519u);
+        uint64_t acc = 0;
+        while (__atomic_load_n(&g_phase, __ATOMIC_RELAXED) == 2) {{
+            for (int b = 0; b < 1800; ++b) {{
+                rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                size_t ro = ((size_t)rng % (half / 64)) * 64;
+                uint8_t t = ba[ro]; ba[ro] = (uint8_t)(bb[ro] + 1u); bb[ro] = t;
+                size_t po = ((size_t)(b * 4096)) % len;
+                buf[po] ^= 0x3Cu;
+                acc += t + buf[po];
+            }}
+            for (volatile int p = 0; p < 1500; ++p) __asm__ volatile("" ::: "memory");
+        }}
+        g_prevent_opt += acc;
+        return;
+    }}
+
+    /* 7: ASM Micro-Arch Inline Assembly Direct PoC Cache-Clean / Bus-Lock */
+    if (prim == 7) {{
+        uint64_t acc = 0;
+        size_t step_b = stride >= 64 ? stride : 64;
+        while (__atomic_load_n(&g_phase, __ATOMIC_RELAXED) == 2) {{
+            for (size_t off = 0; off + 64 <= len; off += step_b) {{
+                uint8_t *ptr = buf + off;
+#if defined(__aarch64__)
+                if (mode == 3) {{
+                    uint64_t tv = 0; uint32_t ok = 0;
+                    __asm__ volatile("1:\\n\\tldaxr %0, [%2]\\n\\tadd %0, %0, #1\\n\\tstlxr %w1, %0, [%2]\\n\\tcbnz %w1, 1b" : "=&r"(tv), "=&r"(ok) : "r"(&g_shared_coherency[(off >> 6) & 63]) : "memory");
+                    acc += tv;
+                }} else if (mode == 1) {{
+                    uint64_t ldv = 0;
+                    __asm__ volatile("ldr %0, [%1]\\n\\tdsb ishld" : "=r"(ldv) : "r"(ptr) : "memory");
+                    acc += ldv;
+                }} else if (mode == 2) {{
+                    uint64_t v0 = acc + off + 1ULL, v1 = acc ^ 0x5A5A5A5AULL;
+                    __asm__ volatile("stnp %0, %1, [%2]\\n\\tdc civac, %2\\n\\tdsb ish" :: "r"(v0), "r"(v1), "r"(ptr) : "memory");
+                    acc += 1ULL;
+                }} else {{
+                    uint64_t wv = acc + 1ULL;
+                    __asm__ volatile("str %0, [%1]\\n\\tdc civac, %1\\n\\tdsb ish" :: "r"(wv), "r"(ptr) : "memory");
+                    acc = wv;
+                }}
+#elif defined(__x86_64__)
+                uint64_t xv = 1ULL;
+                __asm__ volatile("lock xaddq %0, (%1)\\n\\tclflush (%1)\\n\\tmfence" : "+r"(xv) : "r"(ptr) : "memory");
+                acc += xv;
+#else
+                __atomic_fetch_add((uint64_t *)ptr, 1ULL, __ATOMIC_SEQ_CST);
+                acc += ptr[0];
+#endif
+            }}
+        }}
+        g_prevent_opt += acc;
+        return;
+    }}
+
     if (prim == 3 && stride < 4096) stride = 4096; /* TLB */
+
+    /* 2: PolyRhythm (RTSS'22) Dual-Array Cross-Row Swap Row-Buffer Conflict */
+    if (prim == 2) {{
+        size_t row_step = stride >= 4096 ? stride : 8192;
+        size_t half = len / 2;
+        if (half < row_step * 2) half = len;
+        uint8_t *arr_a = buf;
+        uint8_t *arr_b = buf + (len - half);
+        size_t slots = half / row_step;
+        if (slots < 1) slots = 1;
+        uint32_t rng = 0x9E3779B9u ^ (uint32_t)(w->core_id * 2654435761u);
+        uint64_t acc = 0;
+        while (__atomic_load_n(&g_phase, __ATOMIC_RELAXED) == 2) {{
+            if (mode == 2) {{
+                for (size_t s = 0; s < 2048; ++s) {{
+                    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                    size_t idx = ((size_t)(rng % slots)) * row_step;
+                    if (idx >= half) idx = 0;
+                    uint8_t tmp = arr_a[idx]; arr_a[idx] = (uint8_t)(arr_b[idx] + 1u); arr_b[idx] = tmp;
+                    acc += arr_a[idx];
+                }}
+            }} else {{
+                for (size_t idx = 0; idx < half; idx += row_step) {{
+                    uint8_t tmp = arr_a[idx]; arr_a[idx] = (uint8_t)(arr_b[idx] + 1u); arr_b[idx] = tmp;
+                    acc += tmp;
+                }}
+            }}
+        }}
+        g_prevent_opt += acc;
+        return;
+    }}
 
     if (mode == 2) {{ /* random row-buffer jump */
         size_t slots = len / stride;
-        if (slots < 2) slots = 2;
+        if (slots < 1) slots = 1;
         uint32_t rng = 0x9E3779B9u ^ (uint32_t)(w->core_id * 2654435761u);
         uint64_t acc = 0;
         while (__atomic_load_n(&g_phase, __ATOMIC_RELAXED) == 2) {{
             for (size_t s = 0; s < 2048; ++s) {{
                 rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
                 size_t idx = ((size_t)(rng % slots)) * stride;
+                if (idx >= len) idx = 0;
                 buf[idx] = (uint8_t)(buf[idx] + 1u);
                 acc += buf[idx];
             }}
@@ -485,6 +652,25 @@ static uint64_t dispatch_prog(int pidx, uint8_t *vbuf, size_t vlen) {{
     }}
 }}
 
+static int cmp_tuner_dbl(const void *a, const void *b) {{
+    double da = *(const double *)a;
+    double db = *(const double *)b;
+    return (da > db) - (da < db);
+}}
+
+static double tuner_trimmed_mean(double *arr, int n) {{
+    if (n <= 0) return 0.0;
+    if (n >= 5) {{
+        qsort(arr, (size_t)n, sizeof(double), cmp_tuner_dbl);
+        double s = 0.0;
+        for (int i = 1; i < n - 1; ++i) s += arr[i];
+        return s / (double)(n - 2);
+    }}
+    double s = 0.0;
+    for (int i = 0; i < n; ++i) s += arr[i];
+    return s / (double)n;
+}}
+
 static void drain_workers(void) {{
     __atomic_store_n(&g_phase, 0, __ATOMIC_SEQ_CST);
     while (__atomic_load_n(&g_active_corun, __ATOMIC_SEQ_CST) > 0) {{
@@ -525,12 +711,13 @@ int main(int argc, char **argv) {{
 
     int rounds = atoi(argv[2]);
     if (rounds < 1) rounds = 1;
+    if (rounds > 32) rounds = 32;
 
     if (strcmp(argv[1], "--solo") == 0) {{
         for (int p = 0; p < NUM_PROGS; ++p) {{
             size_t plen = prog_ws_kb[p] * 1024ULL;
             g_prevent_opt += dispatch_prog(p, vbuf, plen); /* warmup */
-            double solo_sum = 0.0, ovh_sum = 0.0;
+            double s_arr[32], o_arr[32];
             for (int r = 0; r < rounds; ++r) {{
                 drain_workers();
                 struct timespec st = {{0, 4000000}};
@@ -547,11 +734,11 @@ int main(int argc, char **argv) {{
                 double ibg_ms = now_ms() - t1;
                 drain_workers();
 
-                solo_sum += s_ms;
-                ovh_sum += (ibg_ms > s_ms ? (ibg_ms - s_ms) : 0.0);
+                s_arr[r] = s_ms;
+                o_arr[r] = (ibg_ms > s_ms ? (ibg_ms - s_ms) : 0.0);
             }}
             printf("__SOLO__ {{\\"prog_idx\\":%d,\\"solo_ms\\":%.4f,\\"overhead_ms\\":%.4f}}\\n",
-                   p, solo_sum / rounds, ovh_sum / rounds);
+                   p, tuner_trimmed_mean(s_arr, rounds), tuner_trimmed_mean(o_arr, rounds));
             fflush(stdout);
         }}
     }} else if (strcmp(argv[1], "--eval") == 0) {{
@@ -581,18 +768,18 @@ int main(int argc, char **argv) {{
 
             for (int p = 0; p < NUM_PROGS; ++p) {{
                 size_t plen = prog_ws_kb[p] * 1024ULL;
-                double corun_sum = 0.0;
+                double c_arr[32];
                 for (int r = 0; r < rounds; ++r) {{
                     __atomic_store_n(&g_phase, 2, __ATOMIC_SEQ_CST);
                     struct timespec wu = {{0, 6000000}};
                     nanosleep(&wu, NULL);
                     double t0 = now_ms();
                     g_prevent_opt += dispatch_prog(p, vbuf, plen);
-                    corun_sum += (now_ms() - t0);
+                    c_arr[r] = (now_ms() - t0);
                     drain_workers();
                 }}
                 printf("__EVAL__ {{\\"batch_idx\\":%d,\\"prog_idx\\":%d,\\"corun_ms\\":%.4f,\\"temp_c\\":%.1f}}\\n",
-                       argi - 3, p, corun_sum / rounds, read_temp_c());
+                       argi - 3, p, tuner_trimmed_mean(c_arr, rounds), read_temp_c());
                 fflush(stdout);
             }}
         }}
@@ -640,7 +827,7 @@ def _select_top_k_suite(
 ) -> list[dict[str, Any]]:
     if not archive:
         return []
-    if mode == "peak_slowdown" or len(archive) <= k:
+    if mode in ("peak_slowdown", "polyrhythm_ga", "slow_steady_sa") or len(archive) <= k:
         ranked = sorted(archive, key=lambda x: x["geo_slowdown"], reverse=True)
         return ranked[:k]
 
@@ -1041,105 +1228,229 @@ async def start_autotune_job(
                     return [archive_by_sig[_config_signature(c)] for c in batch_cores if _config_signature(c) in archive_by_sig]
 
                 # ========================================================
-                #  执行自动调参搜索循环
+                #  按所选论文框架执行自动调参 / 通道矩阵搜索循环
                 # ========================================================
-                stage1_budget = req.budget if req.mode == "peak_slowdown" else max(4, int(round(req.budget * 0.6)))
-                groups = _seed_grouped_populations(rng, bg_cores, llc_kb)
-
-                # 先评估四类原语初始种子
-                seed_batch: list[list[dict[str, Any]]] = []
-                for p in PRIMITIVES:
-                    seed_batch.extend(groups[p])
-                for i in range(0, len(seed_batch), 4):
-                    if len(eval_history) >= stage1_budget:
-                        break
-                    await _evaluate_batch(seed_batch[i : i + 4], "Stage 1: 分组并行演化")
-
-                # 迭代交叉变异与邻组精英迁移
-                gen = 0
-                while len(eval_history) < stage1_budget:
-                    gen += 1
-                    offspring_batch: list[list[dict[str, Any]]] = []
-                    all_archived = sorted(archive_by_sig.values(), key=lambda x: x["geo_slowdown"], reverse=True)
-                    for idx_p, prim in enumerate(PRIMITIVES):
-                        grp_pool = [
-                            c for c in all_archived if any(ic["enabled"] and ic["primitive"] == prim for ic in c["interferers"])
-                        ] or all_archived
-                        pa = grp_pool[0]["interferers"]
-                        neighbor_prim = PRIMITIVES[(idx_p + 1) % len(PRIMITIVES)]
-                        nb_pool = [
-                            c
-                            for c in all_archived
-                            if any(ic["enabled"] and ic["primitive"] == neighbor_prim for ic in c["interferers"])
-                        ] or all_archived
-                        pb = nb_pool[min(len(nb_pool) - 1, rng.randint(0, 1))]["interferers"]
-
-                        force_3c = (idx_p % 2 == 0)  # 确保至少 50% 新个体激活全部后台干扰核
-                        child = _mutate_and_crossover(rng, pa, pb, prim, llc_kb, force_all_cores=force_3c)
-                        offspring_batch.append(child)
-
-                    rem = stage1_budget - len(eval_history)
-                    await _evaluate_batch(offspring_batch[: min(4, rem)], f"Stage 1: 第 {gen} 代交叉演化")
-                    # 防止全部命中重复签名导致死循环
-                    if rem == stage1_budget - len(eval_history):
-                        rand_extra = [
-                            [_random_core_for_prim(rng, cid, rng.choice(PRIMITIVES), llc_kb, True) for cid in range(1, bg_cores + 1)]
-                        ]
-                        await _evaluate_batch(rand_extra, "Stage 1: 随机探索")
-                        if rem == stage1_budget - len(eval_history):
-                            break
-
-                # Stage 2: 双工作点单参数对比补全 (仅 mucotest_suite 模式)
                 pair_records: list[dict[str, Any]] = []
-                if req.mode == "mucotest_suite" and len(eval_history) < req.budget:
-                    archived_list = list(archive_by_sig.values())
-                    unsat_cands = [
-                        c for c in archived_list if c["active_cores"] <= min(2, bg_cores) and 1.03 <= c["geo_slowdown"] <= 1.65
+
+                if req.mode == "polyrhythm_ga":
+                    # [PolyRhythm RTSS 2022] 同构多通道原语独立遗传算法调参
+                    homo_seeds: list[list[dict[str, Any]]] = []
+                    for prim in PRIMITIVES:
+                        proto = _random_core_for_prim(rng, 1, prim, llc_kb, True)
+                        homo_seeds.append(
+                            [_make_core(cid, True, prim, proto["working_set_kb"], proto["stride_bytes"], proto["access_mode"]) for cid in range(1, bg_cores + 1)]
+                        )
+                    for i in range(0, len(homo_seeds), 4):
+                        if len(eval_history) >= req.budget:
+                            break
+                        await _evaluate_batch(homo_seeds[i : i + min(4, req.budget - len(eval_history))], "PolyRhythm Phase-1: 同构原语初始种群")
+
+                    gen = 0
+                    ws_choices = [max(64, llc_kb // 4), max(128, llc_kb // 2), llc_kb, llc_kb * 2, llc_kb * 4]
+                    stride_choices = [64, 256, 4096, 8192, 16384]
+                    while len(eval_history) < req.budget:
+                        gen += 1
+                        ranked_pool = sorted(archive_by_sig.values(), key=lambda x: x["geo_slowdown"], reverse=True)
+                        offspring: list[list[dict[str, Any]]] = []
+                        for _ in range(4):
+                            pa = ranked_pool[min(len(ranked_pool) - 1, rng.randint(0, max(0, min(3, len(ranked_pool) - 1))))]["interferers"][0]
+                            pb = ranked_pool[rng.randrange(len(ranked_pool))]["interferers"][0]
+                            prim = pa["primitive"] if rng.random() < 0.7 else rng.choice(PRIMITIVES)
+                            ws = pa["working_set_kb"] if rng.random() < 0.5 else pb["working_set_kb"]
+                            st = pa["stride_bytes"] if rng.random() < 0.5 else pb["stride_bytes"]
+                            md = pa["access_mode"] if rng.random() < 0.5 else pb["access_mode"]
+                            if rng.random() < 0.45:
+                                ws = rng.choice(ws_choices)
+                            if rng.random() < 0.45:
+                                st = 4096 if prim == "tlb" else rng.choice(stride_choices)
+                            if rng.random() < 0.35:
+                                md = rng.choice(MODES)
+                            offspring.append([_make_core(cid, True, prim, ws, st, md) for cid in range(1, bg_cores + 1)])
+                        prev_cnt = len(eval_history)
+                        rem = req.budget - prev_cnt
+                        await _evaluate_batch(offspring[: min(4, rem)], f"PolyRhythm GA: 第 {gen} 代同构寻优")
+                        if len(eval_history) == prev_cnt:
+                            p_rnd = rng.choice(PRIMITIVES)
+                            rnd_c = _random_core_for_prim(rng, 1, p_rnd, llc_kb, True)
+                            await _evaluate_batch(
+                                [[_make_core(cid, True, p_rnd, rnd_c["working_set_kb"], rnd_c["stride_bytes"], rnd_c["access_mode"]) for cid in range(1, bg_cores + 1)]],
+                                "PolyRhythm GA: 变异跳出",
+                            )
+                            if len(eval_history) == prev_cnt:
+                                break
+
+                elif req.mode == "slow_steady_sa":
+                    # [Slow and Steady RTAS 2020] 反预取指针追踪 Enemy + 模拟退火 (Simulated Annealing)
+                    ss_prims = ["ss_ptr_chase", "cache", "row_buffer", "bus_coherency"]
+                    cur_cores = [_random_core_for_prim(rng, cid, "ss_ptr_chase", llc_kb, True) for cid in range(1, bg_cores + 1)]
+                    init_res = await _evaluate_batch([cur_cores], "Slow&Steady SA: 反预取 Enemy 初态")
+                    cur_score = init_res[0]["geo_slowdown"] if init_res else 1.0
+                    temp_sa = 0.28
+                    step_idx = 0
+                    while len(eval_history) < req.budget:
+                        step_idx += 1
+                        neighbors: list[list[dict[str, Any]]] = []
+                        for _ in range(min(3, req.budget - len(eval_history))):
+                            cand = copy.deepcopy(cur_cores)
+                            slot = rng.randrange(bg_cores)
+                            cand[slot] = _random_core_for_prim(rng, slot + 1, rng.choice(ss_prims), llc_kb, rng.random() < 0.88)
+                            if not any(c["enabled"] for c in cand):
+                                cand[0]["enabled"] = True
+                            neighbors.append(cand)
+                        prev_cnt = len(eval_history)
+                        evaled = await _evaluate_batch(neighbors, f"Slow&Steady SA: 退火步 #{step_idx} (T={temp_sa:.3f})")
+                        if len(eval_history) == prev_cnt or not evaled:
+                            break
+                        best_nb = max(evaled, key=lambda x: x["geo_slowdown"])
+                        delta = best_nb["geo_slowdown"] - cur_score
+                        if delta >= 0 or rng.random() < math.exp(delta / max(0.015, temp_sa)):
+                            cur_cores = copy.deepcopy(best_nb["interferers"])
+                            cur_score = best_nb["geo_slowdown"]
+                        temp_sa *= 0.84
+
+                elif req.mode == "tim_channel_mixer":
+                    # [TIM DASC 2025] 单通道隔离基线 + 多通道混合耦合协同扫描 (A(M)C 20-193)
+                    tim_channels = ["cache", "memory", "row_buffer", "tlb", "ss_ptr_chase", "bus_coherency"]
+                    single_matrix: list[list[dict[str, Any]]] = []
+                    # 1. 单核单通道单位基线
+                    for ch in tim_channels:
+                        proto = _random_core_for_prim(rng, 1, ch, llc_kb, True)
+                        single_matrix.append(
+                            [_make_core(cid, cid == 1, ch, proto["working_set_kb"], proto["stride_bytes"], proto["access_mode"]) for cid in range(1, bg_cores + 1)]
+                        )
+                    # 2. 全核同构单通道饱和基线
+                    for ch in tim_channels[:4]:
+                        proto = _random_core_for_prim(rng, 1, ch, llc_kb, True)
+                        single_matrix.append(
+                            [_make_core(cid, True, ch, proto["working_set_kb"], proto["stride_bytes"], proto["access_mode"]) for cid in range(1, bg_cores + 1)]
+                        )
+                    half_b = max(4, int(round(req.budget * 0.55)))
+                    for i in range(0, len(single_matrix), 4):
+                        if len(eval_history) >= half_b:
+                            break
+                        rem = half_b - len(eval_history)
+                        await _evaluate_batch(single_matrix[i : i + min(4, rem)], "TIM Stage-1: 单通道隔离表征")
+
+                    # 3. 多通道跨核正交组合与占空比混合耦合
+                    combo_recipes = [
+                        ["cache", "row_buffer", "tlb"],
+                        ["ss_ptr_chase", "row_buffer", "bus_coherency"],
+                        ["memory", "row_buffer", "tlb"],
+                        ["tim_duty_mixer", "bus_coherency", "cache"],
+                        ["memory", "memory", "cache"],
+                        ["ss_ptr_chase", "tlb", "cache"],
                     ]
-                    if unsat_cands:
-                        unsat_base = copy.deepcopy(unsat_cands[0]["interferers"])
-                    else:
-                        unsat_base = [
-                            _make_core(cid, cid <= min(2, bg_cores), "cache", max(128, llc_kb // 2), 64, "write")
+                    combo_matrix: list[list[dict[str, Any]]] = []
+                    for rec_prims in combo_recipes:
+                        cores = [
+                            _random_core_for_prim(rng, cid, rec_prims[(cid - 1) % len(rec_prims)], llc_kb, True)
                             for cid in range(1, bg_cores + 1)
                         ]
-                    high_base = copy.deepcopy(max(archived_list, key=lambda x: x["geo_slowdown"])["interferers"])
-
-                    contrast_defs = _build_contrastive_pairs(unsat_base, high_base, llc_kb)
-                    to_eval_Stage2: list[list[dict[str, Any]]] = []
-                    for _, ca, cb in contrast_defs:
-                        to_eval_Stage2.extend([ca, cb])
-
-                    for i in range(0, len(to_eval_Stage2), 4):
+                        combo_matrix.append(cores)
+                    while len(combo_matrix) < max(0, req.budget - len(eval_history)):
+                        picks = rng.sample(EXTENDED_PRIMITIVES, k=min(bg_cores, 3))
+                        combo_matrix.append(
+                            [_random_core_for_prim(rng, cid, picks[(cid - 1) % len(picks)], llc_kb, True) for cid in range(1, bg_cores + 1)]
+                        )
+                    for i in range(0, len(combo_matrix), 4):
                         if len(eval_history) >= req.budget:
                             break
                         rem = req.budget - len(eval_history)
-                        await _evaluate_batch(to_eval_Stage2[i : i + min(4, rem)], "Stage 2: 未饱和单参数对比补全")
+                        await _evaluate_batch(combo_matrix[i : i + min(4, rem)], "TIM Stage-2: 多通道混合耦合评估")
 
-                    # 检验 8 项单参数对比对的可观测性与掩蔽率
-                    for p_tag, ca, cb in contrast_defs:
-                        sa, sb = _config_signature(ca), _config_signature(cb)
-                        ea, eb = archive_by_sig.get(sa), archive_by_sig.get(sb)
-                        if ea and eb:
-                            # 只要在任一被测 C 程序上引起 >= 3.0% 的共运行相对变化，该参数对比即具备可观测性
-                            max_rel_diff = 0.0
-                            for idx_prog in range(len(selected_progs)):
-                                ta = ea["per_program"][idx_prog]["corun_ms"]
-                                tb = eb["per_program"][idx_prog]["corun_ms"]
-                                denom = max(0.01, min(ta, tb))
-                                rel = abs(tb - ta) / denom * 100.0
-                                if rel > max_rel_diff:
-                                    max_rel_diff = rel
-                            pair_records.append(
-                                {
-                                    "tag": p_tag,
-                                    "sig_a": sa,
-                                    "sig_b": sb,
-                                    "syntactic": True,
-                                    "observable": max_rel_diff >= 3.0,
-                                    "max_rel_diff_pct": round(max_rel_diff, 2),
-                                }
-                            )
+                else:
+                    # [MuCoTest ISSTA / Peak Slowdown] 原语分组并行演化 + 未饱和双工作点单参数对比补全
+                    stage1_budget = req.budget if req.mode == "peak_slowdown" else max(4, int(round(req.budget * 0.6)))
+                    groups = _seed_grouped_populations(rng, bg_cores, llc_kb)
+
+                    seed_batch: list[list[dict[str, Any]]] = []
+                    for p in PRIMITIVES:
+                        seed_batch.extend(groups[p])
+                    for i in range(0, len(seed_batch), 4):
+                        if len(eval_history) >= stage1_budget:
+                            break
+                        await _evaluate_batch(seed_batch[i : i + 4], "Stage 1: 分组并行演化")
+
+                    gen = 0
+                    while len(eval_history) < stage1_budget:
+                        gen += 1
+                        offspring_batch: list[list[dict[str, Any]]] = []
+                        all_archived = sorted(archive_by_sig.values(), key=lambda x: x["geo_slowdown"], reverse=True)
+                        for idx_p, prim in enumerate(PRIMITIVES):
+                            grp_pool = [
+                                c for c in all_archived if any(ic["enabled"] and ic["primitive"] == prim for ic in c["interferers"])
+                            ] or all_archived
+                            pa = grp_pool[0]["interferers"]
+                            neighbor_prim = PRIMITIVES[(idx_p + 1) % len(PRIMITIVES)]
+                            nb_pool = [
+                                c
+                                for c in all_archived
+                                if any(ic["enabled"] and ic["primitive"] == neighbor_prim for ic in c["interferers"])
+                            ] or all_archived
+                            pb = nb_pool[min(len(nb_pool) - 1, rng.randint(0, 1))]["interferers"]
+
+                            force_3c = (idx_p % 2 == 0)
+                            child = _mutate_and_crossover(rng, pa, pb, prim, llc_kb, force_all_cores=force_3c)
+                            offspring_batch.append(child)
+
+                        rem = stage1_budget - len(eval_history)
+                        await _evaluate_batch(offspring_batch[: min(4, rem)], f"Stage 1: 第 {gen} 代交叉演化")
+                        if rem == stage1_budget - len(eval_history):
+                            rand_extra = [
+                                [_random_core_for_prim(rng, cid, rng.choice(EXTENDED_PRIMITIVES), llc_kb, True) for cid in range(1, bg_cores + 1)]
+                            ]
+                            await _evaluate_batch(rand_extra, "Stage 1: 随机探索")
+                            if rem == stage1_budget - len(eval_history):
+                                break
+
+                    # Stage 2: 双工作点单参数对比补全 (仅 mucotest_suite 模式)
+                    if req.mode == "mucotest_suite" and len(eval_history) < req.budget:
+                        archived_list = list(archive_by_sig.values())
+                        unsat_cands = [
+                            c for c in archived_list if c["active_cores"] <= min(2, bg_cores) and 1.03 <= c["geo_slowdown"] <= 1.65
+                        ]
+                        if unsat_cands:
+                            unsat_base = copy.deepcopy(unsat_cands[0]["interferers"])
+                        else:
+                            unsat_base = [
+                                _make_core(cid, cid <= min(2, bg_cores), "cache", max(128, llc_kb // 2), 64, "write")
+                                for cid in range(1, bg_cores + 1)
+                            ]
+                        high_base = copy.deepcopy(max(archived_list, key=lambda x: x["geo_slowdown"])["interferers"])
+
+                        contrast_defs = _build_contrastive_pairs(unsat_base, high_base, llc_kb)
+                        to_eval_Stage2: list[list[dict[str, Any]]] = []
+                        for _, ca, cb in contrast_defs:
+                            to_eval_Stage2.extend([ca, cb])
+
+                        for i in range(0, len(to_eval_Stage2), 4):
+                            if len(eval_history) >= req.budget:
+                                break
+                            rem = req.budget - len(eval_history)
+                            await _evaluate_batch(to_eval_Stage2[i : i + min(4, rem)], "Stage 2: 未饱和单参数对比补全")
+
+                        for p_tag, ca, cb in contrast_defs:
+                            sa, sb = _config_signature(ca), _config_signature(cb)
+                            ea, eb = archive_by_sig.get(sa), archive_by_sig.get(sb)
+                            if ea and eb:
+                                max_rel_diff = 0.0
+                                for idx_prog in range(len(selected_progs)):
+                                    ta = ea["per_program"][idx_prog]["corun_ms"]
+                                    tb = eb["per_program"][idx_prog]["corun_ms"]
+                                    denom = max(0.01, min(ta, tb))
+                                    rel = abs(tb - ta) / denom * 100.0
+                                    if rel > max_rel_diff:
+                                        max_rel_diff = rel
+                                pair_records.append(
+                                    {
+                                        "tag": p_tag,
+                                        "sig_a": sa,
+                                        "sig_b": sb,
+                                        "syntactic": True,
+                                        "observable": max_rel_diff >= 3.0,
+                                        "max_rel_diff_pct": round(max_rel_diff, 2),
+                                    }
+                                )
 
                 # 清理板端 /dev/shm 临时二进制
                 await board_manager.exec_on_board(bg_board, f"rm -rf {shlex.quote(work_dir)}", timeout=8)
@@ -1160,6 +1471,17 @@ async def start_autotune_job(
 
                 clean_top_k = [{k: v for k, v in item.items() if k != "eq_tags"} for item in top_k]
                 clean_hist = [{k: v for k, v in item.items() if k != "eq_tags"} for item in eval_history]
+                tim_coupling = analyze_tim_channel_coupling(
+                    [
+                        {
+                            "label": item["label"],
+                            "interferers": item["interferers"],
+                            "slowdown": item["geo_slowdown"],
+                            "net_pct": item["mean_net_pct"],
+                        }
+                        for item in clean_hist
+                    ]
+                )
 
                 final_payload = {
                     "phase": f"自动调参完成！共评估 {len(eval_history)} 组配置，优选出 Top-{len(clean_top_k)} 干扰配置，峰值减速 {best_so_far}×",
@@ -1170,6 +1492,7 @@ async def start_autotune_job(
                     "programs": prog_meta,
                     "history": clean_hist,
                     "top_suite": clean_top_k,
+                    "tim_coupling": tim_coupling,
                     "coverage": {
                         "basic_eq_covered": len(union_eq),
                         "basic_eq_total": 12,

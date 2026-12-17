@@ -17,16 +17,19 @@ from app.models.contention_run import ContentionRun
 from app.models.audit_log import record_audit_log
 from app.services.board_manager import board_manager
 from app.services.board_discovery import parse_hw_info_json
+from app.services.paper_analytics import compute_pmu_resource_topology, compute_slow_and_steady_stats
 from app.services.scheduler import utc_now_naive, verify_board_exclusive_access
 
 
 class CoreInterfererConfig(BaseModel):
     core_id: int = Field(ge=1, le=31)
     enabled: bool = True
-    primitive: str = "cache"          # cache | memory | row_buffer | tlb | custom_c
+    # cache | memory | row_buffer | tlb | ss_ptr_chase | bus_coherency | tim_duty_mixer | custom_c
+    primitive: str = "cache"
     working_set_kb: int = Field(default=1024, ge=16, le=65536)
     stride_bytes: int = Field(default=64, ge=8, le=65536)
     access_mode: str = "write"        # write | read | random | read_write
+    duty_pct: int = Field(default=100, ge=10, le=100)  # TIM 占空比强度控制 (10%~100%)
     custom_c_code: str = ""           # 当 primitive == 'custom_c' 时的循环体内 C 代码
 
 
@@ -41,7 +44,9 @@ class VictimWorkloadConfig(BaseModel):
 class ContentionExperimentSpec(BaseModel):
     name: str = "多核异构争用实测"
     board_id: int
-    rounds: int = Field(default=6, ge=3, le=16)
+    rounds: int = Field(default=6, ge=3, le=20)
+    framework_profile: str = "mucotest"  # mucotest | tim | polyrhythm | slow_steady
+    collect_pmu: bool = False            # 可选：若板端支持 Linux perf stat 则同步采集硬件事件佐证
     victim: VictimWorkloadConfig = Field(default_factory=VictimWorkloadConfig)
     interferers: list[CoreInterfererConfig] = Field(default_factory=list)
     override_full_c_source: str = ""
@@ -79,14 +84,14 @@ VICTIM_TEMPLATES: list[dict[str, Any]] = [
     },
     {
         "key": "custom_c",
-        "label": "✍️ 自定义编写 Core 0 被测 C 内核代码",
+        "label": "自定义编写 Core 0 被测 C 内核代码",
         "default_kb": 1024,
         "default_iters": 15,
         "channels": ["用户自定义访存路径"],
     },
     {
         "key": "shell_cmd",
-        "label": "🖥️ 运行板端已有二进制程序命令 (taskset -c 0)",
+        "label": "运行板端已有二进制程序命令 (taskset -c 0)",
         "default_kb": 1024,
         "default_iters": 1,
         "channels": ["真实应用程序端到端耗时"],
@@ -97,37 +102,65 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
     {
         "key": "cache",
         "label": "Cache 缓存写驱逐",
-        "color": "#e53935",
-        "target_hw": "Shared LLC (L2/L3)",
-        "desc": "以缓存行或跨页步长持续改写工作集，驱逐共享末级缓存并触发脏行回写",
+        "color": "#b91c1c",
+        "target_hw": "共享末级缓存 (LLC)",
+        "desc": "以缓存行或跨集步长持续改写工作集，驱逐共享末级缓存并触发脏行回写",
     },
     {
         "key": "memory",
-        "label": "Memory 主存带宽流",
-        "color": "#1e88e5",
-        "target_hw": "Interconnect Bus & MC",
+        "label": "Memory 主存连续带宽流",
+        "color": "#1d4ed8",
+        "target_hw": "片上总线与主存控制器",
         "desc": "以 ≥2×C_LLC 大工作集顺序只读或只写流占满内存控制器请求队列",
     },
     {
         "key": "row_buffer",
-        "label": "Row-Buffer 行缓冲冲突",
-        "color": "#fb8c00",
-        "target_hw": "DRAM Bank Row Buffer",
-        "desc": "按大步长或伪随机跨行访问同一 DRAM Bank 不同行，诱发高频预充电与激活延迟",
+        "label": "Row-Buffer 双数组跨行交换",
+        "color": "#b45309",
+        "target_hw": "DRAM 存储体与行缓冲",
+        "desc": "双数组跨行交换改写 (A[idx] <-> B[idx]+1)，诱发同一 DRAM Bank 高频预充电与行激活冲突",
     },
     {
         "key": "tlb",
-        "label": "TLB 页表驱逐",
-        "color": "#8e24aa",
-        "target_hw": "MMU / Shared TLB Walk",
-        "desc": "以 4KiB 跨页步长高频跳跃数百个虚拟页，迫使硬件页表遍历器争抢共享缓存带宽",
+        "label": "TLB 跨百页页表驱逐",
+        "color": "#6d28d9",
+        "target_hw": "MMU / 页表遍历单元",
+        "desc": "以 4KiB 跨页步长高频跳跃数百个虚拟页，迫使硬件页表遍历器争抢共享缓存与总线带宽",
+    },
+    {
+        "key": "ss_ptr_chase",
+        "label": "反预取单环随机指针追踪",
+        "color": "#92400e",
+        "target_hw": "LLC 缺失队列 (防硬件预取)",
+        "desc": "单环 Fisher-Yates 随机排列指针追踪 (p=*(uint32_t*)p)，彻底规避硬件步长预取器",
+    },
+    {
+        "key": "bus_coherency",
+        "label": "跨核一致性窥探与原子总线锁",
+        "color": "#0369a1",
+        "target_hw": "一致性互连总线 (bus₁)",
+        "desc": "跨核并发对共享缓存行阵列执行原子读改写叠加私有工作集扫掠，诱发一致性窥探仲裁阻塞",
+    },
+    {
+        "key": "tim_duty_mixer",
+        "label": "占空比步进多通道混合器",
+        "color": "#0f766e",
+        "target_hw": "时分复合共享通道",
+        "desc": "在单核内时分混合缓存、跨行与跨页访存，并按占空比 (10%~100%) 精确控制干扰注入强度",
+    },
+    {
+        "key": "asm_micro",
+        "label": "ASM 内联汇编微架构直驱",
+        "color": "#4338ca",
+        "target_hw": "PoC 缓存一致性点 / 独占监视器",
+        "desc": "通过 ARM64 dc civac / dsb ish / ldaxr+stlxr / stnp (及 x86 clflush/lock 回退) 绕过编译器合并直驱底层硬件队列",
     },
     {
         "key": "custom_c",
-        "label": "✍️ 自定义 C 干扰函数",
-        "color": "#00897b",
-        "target_hw": "Custom Memory Pattern",
-        "desc": "直接为该核心编写要植入执行的 C 语言并发干扰循环体",
+        "label": "自定义 C / 内联汇编函数",
+        "color": "#334155",
+        "target_hw": "自定义访存与汇编路径",
+        "desc": "直接为该核心编写要植入执行的 C11 或 __asm__ volatile 内联汇编并发干扰循环体",
     },
 ]
 
@@ -162,7 +195,7 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
     return [
         {
             "key": "hetero_triad",
-            "name": "🔥 三维异构复合争用 (Cache + Row-Buffer + TLB)",
+            "name": "三维异构复合争用 (Cache + Row-Buffer + TLB)",
             "desc": f"以 C_LLC={llc_kb}KiB 归一化：Core 1 缓存脏行驱逐 + Core 2 随机跨行冲突 + Core 3 512页 TLB 遍历",
             "interferers": _pad_cores(
                 [
@@ -198,7 +231,7 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "homo_cache_storm",
-            "name": "⚡ 三核同构共享缓存写风暴 (3× Cache Write)",
+            "name": "三核同构共享缓存写风暴 (3× Cache Write)",
             "desc": f"全部后台核同时对 {full_llc}KiB 共享末级缓存执行 64B 缓存行连续改写，探测峰值回写压力",
             "interferers": _pad_cores(
                 [
@@ -217,7 +250,7 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "single_core_unsat",
-            "name": "🎯 单核未饱和局部争用 (1-Core In-LLC)",
+            "name": "单核未饱和局部争用 (1-Core In-LLC)",
             "desc": f"仅激活 Core 1 运行 {half_llc}KiB (0.5×C_LLC) 缓存内争用，避开内存控制器带宽饱和区",
             "interferers": _pad_cores(
                 [
@@ -235,7 +268,7 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "dram_bus_saturation",
-            "name": "🌊 主存控制器带宽饱和压测 (Beyond-LLC Write Stream)",
+            "name": "主存控制器带宽饱和压测 (Beyond-LLC Stream)",
             "desc": f"多核并发 {two_llc}KiB (2×C_LLC) 超缓存写流 + 随机行缓冲跳跃，复现总线队列打满场景",
             "interferers": _pad_cores(
                 [
@@ -264,6 +297,105 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
                         "working_set_kb": two_llc,
                         "stride_bytes": 16384,
                         "access_mode": "random",
+                        "duty_pct": 100,
+                        "custom_c_code": "",
+                    },
+                ]
+            ),
+        },
+        {
+            "key": "ss_anti_prefetch_enemy",
+            "name": "三核反预取随机指针追踪 (Random Pointer Ring)",
+            "desc": f"以 {two_llc}KiB 单环随机排列指针链规避硬件预取器并打满缺失队列",
+            "interferers": _pad_cores(
+                [
+                    {
+                        "core_id": cid,
+                        "enabled": cid <= 3,
+                        "primitive": "ss_ptr_chase",
+                        "working_set_kb": two_llc,
+                        "stride_bytes": 64,
+                        "access_mode": "read_write",
+                        "duty_pct": 100,
+                        "custom_c_code": "",
+                    }
+                    for cid in range(1, bg_count + 1)
+                ]
+            ),
+        },
+        {
+            "key": "polyrhythm_dual_row_tlb",
+            "name": "双数组行缓冲交换 + 页表并发 (Row + TLB)",
+            "desc": "双核双数组同 Bank 跨行交换 (A<->B+1) 叠加 512 页 TLB 跨页遍历",
+            "interferers": _pad_cores(
+                [
+                    {
+                        "core_id": 1,
+                        "enabled": True,
+                        "primitive": "row_buffer",
+                        "working_set_kb": two_llc,
+                        "stride_bytes": 8192,
+                        "access_mode": "random",
+                        "duty_pct": 100,
+                        "custom_c_code": "",
+                    },
+                    {
+                        "core_id": 2,
+                        "enabled": bg_count >= 2,
+                        "primitive": "row_buffer",
+                        "working_set_kb": two_llc,
+                        "stride_bytes": 16384,
+                        "access_mode": "random",
+                        "duty_pct": 100,
+                        "custom_c_code": "",
+                    },
+                    {
+                        "core_id": 3,
+                        "enabled": bg_count >= 3,
+                        "primitive": "tlb",
+                        "working_set_kb": 2048,
+                        "stride_bytes": 4096,
+                        "access_mode": "read_write",
+                        "duty_pct": 100,
+                        "custom_c_code": "",
+                    },
+                ]
+            ),
+        },
+        {
+            "key": "tim_coherency_mixer",
+            "name": "一致性原子总线 + 占空比通道混合 (Bus + PWM)",
+            "desc": "组合跨核共享缓存行原子锁总线争用与 75% 占空比多通道步进混合器",
+            "interferers": _pad_cores(
+                [
+                    {
+                        "core_id": 1,
+                        "enabled": True,
+                        "primitive": "bus_coherency",
+                        "working_set_kb": half_llc,
+                        "stride_bytes": 64,
+                        "access_mode": "read_write",
+                        "duty_pct": 100,
+                        "custom_c_code": "",
+                    },
+                    {
+                        "core_id": 2,
+                        "enabled": bg_count >= 2,
+                        "primitive": "tim_duty_mixer",
+                        "working_set_kb": two_llc,
+                        "stride_bytes": 4096,
+                        "access_mode": "read_write",
+                        "duty_pct": 75,
+                        "custom_c_code": "",
+                    },
+                    {
+                        "core_id": 3,
+                        "enabled": bg_count >= 3,
+                        "primitive": "cache",
+                        "working_set_kb": full_llc,
+                        "stride_bytes": 64,
+                        "access_mode": "write",
+                        "duty_pct": 100,
                         "custom_c_code": "",
                     },
                 ]
@@ -305,23 +437,225 @@ static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_
 
     stride = max(8, cfg.stride_bytes)
     mode = cfg.access_mode
+    duty = max(10, min(100, getattr(cfg, "duty_pct", 100)))
 
-    if cfg.primitive == "row_buffer" and mode == "random":
+    if cfg.primitive == "asm_micro":
         return f"""
-/* Core {cid}: Row-Buffer 同 Bank 伪随机跨行冲突 (working_set={cfg.working_set_kb}KiB, stride={stride}B) */
+/* Core {cid}: [ASM Micro-Arch] 跨架构内联汇编微架构直驱原语 (working_set={cfg.working_set_kb}KiB, stride={stride}B, mode="{mode}", duty={duty}%) */
 static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_flag) {{
-    size_t slots = len / {stride};
-    if (slots < 2) slots = 2;
+    uint64_t acc = 0;
+    size_t step_b = {stride} >= 64 ? {stride} : 64;
+    int pause_spins = ((100 - {duty}) * 2200) / ({duty} > 0 ? {duty} : 100);
+    while (*phase_flag == 2) {{
+        for (size_t off = 0; off + 64 <= len; off += step_b) {{
+            uint8_t *ptr = buf + off;
+#if defined(__aarch64__)
+            if ({1 if mode == "read_write" else 0}) {{
+                /* ARMv8 LL/SC 独占监视器争用 + DSB ISH 内部共享域屏障 */
+                uint64_t tmp_v = 0;
+                uint32_t st_ok = 0;
+                __asm__ volatile(
+                    "1:\\n\\t"
+                    "ldaxr %0, [%2]\\n\\t"
+                    "add   %0, %0, #1\\n\\t"
+                    "stlxr %w1, %0, [%2]\\n\\t"
+                    "cbnz  %w1, 1b\\n\\t"
+                    : "=&r"(tmp_v), "=&r"(st_ok)
+                    : "r"(&g_shared_coherency[(off >> 6) & 63])
+                    : "memory"
+                );
+                acc += tmp_v;
+            }} else if ({1 if mode == "read" else 0}) {{
+                /* ARMv8 强数据依赖加载 + ISHLD 加载屏障，抑制乱序重叠 */
+                uint64_t ld_v = 0;
+                __asm__ volatile(
+                    "ldr %0, [%1]\\n\\t"
+                    "dsb ishld\\n\\t"
+                    : "=r"(ld_v)
+                    : "r"(ptr)
+                    : "memory"
+                );
+                acc += ld_v;
+            }} else if ({1 if mode == "random" else 0}) {{
+                /* ARMv8 STNP 非临时双字流写 + DC CIVAC 强制刷出至 PoC 主存 */
+                uint64_t v0 = acc + off + 1ULL, v1 = (acc ^ 0x5A5A5A5AULL);
+                __asm__ volatile(
+                    "stnp %0, %1, [%2]\\n\\t"
+                    "dc   civac, %2\\n\\t"
+                    "dsb  ish\\n\\t"
+                    :
+                    : "r"(v0), "r"(v1), "r"(ptr)
+                    : "memory"
+                );
+                acc += 1ULL;
+            }} else {{
+                /* ARMv8 STR 脏写 + DC CIVAC 清理并失效缓存行至一致性点 (PoC) */
+                uint64_t w_val = acc + 1ULL;
+                __asm__ volatile(
+                    "str %0, [%1]\\n\\t"
+                    "dc  civac, %1\\n\\t"
+                    "dsb ish\\n\\t"
+                    :
+                    : "r"(w_val), "r"(ptr)
+                    : "memory"
+                );
+                acc = w_val;
+            }}
+#elif defined(__x86_64__)
+            uint64_t x_val = 1ULL;
+            __asm__ volatile(
+                "lock xaddq %0, (%1)\\n\\t"
+                "clflush (%1)\\n\\t"
+                "mfence\\n\\t"
+                : "+r"(x_val)
+                : "r"(ptr)
+                : "memory"
+            );
+            acc += x_val;
+#else
+            __atomic_fetch_add((uint64_t *)ptr, 1ULL, __ATOMIC_SEQ_CST);
+            acc += ptr[0];
+#endif
+        }}
+        for (volatile int p = 0; p < pause_spins; ++p) {{
+            __asm__ volatile("" ::: "memory");
+        }}
+    }}
+    g_prevent_opt += acc;
+}}
+"""
+
+    if cfg.primitive == "ss_ptr_chase":
+        write_stmt = "ring[cur * 16 + 1] += 1u;" if mode in ("write", "read_write") else ""
+        return f"""
+/* Core {cid}: [Slow & Steady RTAS'20] 单环 Fisher-Yates 反硬件预取随机指针追踪 Enemy (working_set={cfg.working_set_kb}KiB) */
+static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_flag) {{
+    size_t n_lines = len / 64;
+    if (n_lines < 16) n_lines = 16;
+    uint32_t *ring = (uint32_t *)buf;
+    static int ring_init_{cid} = 0;
+    if (!ring_init_{cid}) {{
+        uint32_t *perm = (uint32_t *)malloc(n_lines * sizeof(uint32_t));
+        if (perm) {{
+            for (size_t i = 0; i < n_lines; ++i) perm[i] = (uint32_t)i;
+            uint32_t seed = {0x6C078965 ^ (cid * 2654435761) & 0xFFFFFFFF}u;
+            for (size_t i = n_lines - 1; i > 0; --i) {{
+                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+                size_t j = (size_t)(seed % (i + 1));
+                uint32_t tmp = perm[i]; perm[i] = perm[j]; perm[j] = tmp;
+            }}
+            for (size_t i = 0; i + 1 < n_lines; ++i) ring[perm[i] * 16] = perm[i + 1];
+            ring[perm[n_lines - 1] * 16] = perm[0];
+            free(perm);
+        }} else {{
+            for (size_t i = 0; i < n_lines; ++i) ring[i * 16] = (uint32_t)((i * 7919u + 1u) % n_lines);
+        }}
+        ring_init_{cid} = 1;
+    }}
+    uint32_t cur = 0;
+    uint64_t acc = 0;
+    while (*phase_flag == 2) {{
+        for (size_t step = 0; step < 4096; ++step) {{
+            cur = ring[cur * 16];
+            {write_stmt}
+            acc += cur;
+        }}
+    }}
+    g_prevent_opt += acc;
+}}
+"""
+
+    if cfg.primitive == "bus_coherency":
+        return f"""
+/* Core {cid}: [TIM DASC'25 / S&S] 跨核共享缓存行原子锁与一致性窥探总线压力 (working_set={cfg.working_set_kb}KiB) */
+static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_flag) {{
+    uint64_t acc = 0;
+    size_t off = 0;
+    while (*phase_flag == 2) {{
+        for (size_t s = 0; s < 512; ++s) {{
+            size_t cl = (s + {cid}) & 63;
+            acc += __atomic_fetch_add(&g_shared_coherency[cl * 8], 1ULL, __ATOMIC_ACQ_REL);
+            off = (off + {stride}) % len;
+            buf[off] ^= (uint8_t)acc;
+        }}
+    }}
+    g_prevent_opt += acc;
+}}
+"""
+
+    if cfg.primitive == "tim_duty_mixer":
+        active_burst = duty * 24
+        pause_burst = (100 - duty) * 60
+        return f"""
+/* Core {cid}: [TIM DASC'25] 占空比步进多通道混合器 (duty={duty}%, working_set={cfg.working_set_kb}KiB, stride={stride}B) */
+static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_flag) {{
+    size_t half = len / 2;
+    if (half < 4096) half = len;
+    uint8_t *bank_a = buf;
+    uint8_t *bank_b = buf + (len - half);
+    uint32_t rng = {0x85EBCA6B ^ (cid * 2246822519) & 0xFFFFFFFF}u;
+    uint64_t acc = 0;
+    while (*phase_flag == 2) {{
+        for (int b = 0; b < {active_burst}; ++b) {{
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            size_t row_off = ((size_t)rng % (half / 64)) * 64;
+            uint8_t tmp = bank_a[row_off];
+            bank_a[row_off] = (uint8_t)(bank_b[row_off] + 1u);
+            bank_b[row_off] = tmp;
+            size_t pg_off = ((size_t)(b * 4096)) % len;
+            buf[pg_off] ^= 0x3Cu;
+            acc += tmp + buf[pg_off];
+        }}
+        for (volatile int p = 0; p < {pause_burst}; ++p) {{
+            __asm__ volatile("" ::: "memory");
+        }}
+    }}
+    g_prevent_opt += acc;
+}}
+"""
+
+    if cfg.primitive == "row_buffer":
+        row_step = max(4096, stride)
+        if mode == "random":
+            return f"""
+/* Core {cid}: [PolyRhythm RTSS'22] 双数组同 Bank 伪随机跨行交换冲突 (working_set={cfg.working_set_kb}KiB, row_stride={row_step}B) */
+static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_flag) {{
+    size_t half = len / 2;
+    if (half < (size_t){row_step} * 2ULL) half = len;
+    uint8_t *arr_a = buf;
+    uint8_t *arr_b = buf + (len - half);
+    size_t slots = half / (size_t){row_step};
+    if (slots < 1) slots = 1;
     uint32_t rng = {0x9E3779B9 ^ (cid * 1315423911) & 0xFFFFFFFF}u;
     uint64_t acc = 0;
     while (*phase_flag == 2) {{
         for (size_t step = 0; step < 4096; ++step) {{
-            rng ^= rng << 13;
-            rng ^= rng >> 17;
-            rng ^= rng << 5;
-            size_t idx = ((size_t)(rng % slots)) * {stride};
-            buf[idx] = (uint8_t)(buf[idx] + 1);
-            acc += buf[idx];
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            size_t idx = ((size_t)(rng % slots)) * (size_t){row_step};
+            if (idx >= half) idx = 0;
+            uint8_t tmp = arr_a[idx];
+            arr_a[idx] = (uint8_t)(arr_b[idx] + 1u);
+            arr_b[idx] = tmp;
+            acc += arr_a[idx];
+        }}
+    }}
+    g_prevent_opt += acc;
+}}
+"""
+        return f"""
+/* Core {cid}: [PolyRhythm RTSS'22] 双数组顺序跨行交换冲突 (working_set={cfg.working_set_kb}KiB, row_stride={row_step}B) */
+static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_flag) {{
+    size_t half = len / 2;
+    if (half < {row_step} * 2) half = len;
+    uint8_t *arr_a = buf;
+    uint8_t *arr_b = buf + (len - half);
+    uint64_t acc = 0;
+    while (*phase_flag == 2) {{
+        for (size_t idx = 0; idx < half; idx += {row_step}) {{
+            uint8_t tmp = arr_a[idx];
+            arr_a[idx] = (uint8_t)(arr_b[idx] + 1u);
+            arr_b[idx] = tmp;
+            acc += tmp;
         }}
     }}
     g_prevent_opt += acc;
@@ -417,23 +751,35 @@ static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
 
     if victim.kind == "pointer_chase_lat":
         return f"""
-/* Core 0: 跨缓存行随机指针追踪 (探测 LLC 缺失与 DRAM 行缓冲延迟) */
+/* Core 0: 跨缓存行单环随机指针追踪 (Sattolo 满周期单环，100% 覆盖工作集缓存行，MLP=1) */
 static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
     size_t n_nodes = vlen / 64;
     if (n_nodes < 16) n_nodes = 16;
     uint32_t *next_idx = (uint32_t *)vbuf;
-    static int initialized = 0;
-    if (!initialized) {{
-        for (size_t i = 0; i < n_nodes; ++i) {{
-            next_idx[i * 16] = (uint32_t)((i * 7919u + 104729u) % n_nodes);
+    static size_t initialized_nodes = 0;
+    if (initialized_nodes != n_nodes) {{
+        uint32_t *perm = (uint32_t *)malloc(n_nodes * sizeof(uint32_t));
+        if (perm) {{
+            for (size_t i = 0; i < n_nodes; ++i) perm[i] = (uint32_t)i;
+            uint32_t seed = 0x9E3779B9u;
+            for (size_t i = n_nodes - 1; i > 0; --i) {{
+                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+                size_t j = (size_t)(seed % i); /* Sattolo: j in [0, i-1] guarantees single Hamiltonian cycle */
+                uint32_t tmp = perm[i]; perm[i] = perm[j]; perm[j] = tmp;
+            }}
+            for (size_t i = 0; i + 1 < n_nodes; ++i) next_idx[(size_t)perm[i] * 16ULL] = perm[i + 1];
+            next_idx[(size_t)perm[n_nodes - 1] * 16ULL] = perm[0];
+            free(perm);
+        }} else {{
+            for (size_t i = 0; i < n_nodes; ++i) next_idx[i * 16ULL] = (uint32_t)((i + 1ULL) % n_nodes);
         }}
-        initialized = 1;
+        initialized_nodes = n_nodes;
     }}
     uint32_t cur = 0;
     uint64_t sum = 0;
     for (int rep = 0; rep < {iters}; ++rep) {{
         for (size_t step = 0; step < n_nodes; ++step) {{
-            cur = next_idx[cur * 16];
+            cur = next_idx[(size_t)cur * 16ULL];
             sum += cur;
         }}
     }}
@@ -551,6 +897,8 @@ def generate_contention_c_source(spec: ContentionExperimentSpec) -> str:
 #include <unistd.h>
 
 static volatile uint64_t g_prevent_opt = 0;
+/* 跨核共享一致性缓存行池 (64 lines × 64B = 4KiB)，供 TIM/S&S 一致性窥探总线原语争用 */
+static volatile uint64_t g_shared_coherency[512] __attribute__((aligned(64)));
 /* g_phase: 0 = 休眠等待(Solo), 1 = 后台空转基线(Idle-BG), 2 = 并发内存争用(Co-Run), -1 = 退出 */
 static volatile int g_phase = 0;
 static volatile int g_ready_workers = 0;
@@ -628,8 +976,11 @@ static void *worker_entry(void *arg) {{
     return NULL;
 }}
 
-int main(void) {{
+int main(int argc, char **argv) {{
     pin_current_thread(0);
+    int pmu_mode = 0; /* 0: normal paired rounds, 1: pmu-solo probe, 2: pmu-corun probe */
+    if (argc >= 2 && strcmp(argv[1], "--pmu-solo") == 0) pmu_mode = 1;
+    if (argc >= 2 && strcmp(argv[1], "--pmu-corun") == 0) pmu_mode = 2;
 
     size_t vlen = (size_t){spec.victim.working_set_kb} * 1024ULL;
     uint8_t *vbuf = (uint8_t *)aligned_alloc(4096, ((vlen + 4095ULL) / 4096ULL) * 4096ULL);
@@ -638,6 +989,13 @@ int main(void) {{
         return 2;
     }}
     for (size_t i = 0; i < vlen; i += 64) vbuf[i] = (uint8_t)(i * 13u + 7u);
+
+    if (pmu_mode == 1) {{
+        g_prevent_opt += run_victim_core0(vbuf, vlen);
+        for (int k = 0; k < 2; ++k) g_prevent_opt += run_victim_core0(vbuf, vlen);
+        free(vbuf);
+        return 0;
+    }}
 
     worker_ctx_t workers[{num_workers}];
     memset(workers, 0, sizeof(workers));
@@ -661,6 +1019,17 @@ int main(void) {{
 
     /* 预热 Core 0 被测缓冲区页映射，消除首次缺页异常干扰 */
     g_prevent_opt += run_victim_core0(vbuf, vlen);
+
+    if (pmu_mode == 2) {{
+        __atomic_store_n(&g_phase, 2, __ATOMIC_SEQ_CST);
+        struct timespec wu = {{0, 8000000}};
+        nanosleep(&wu, NULL);
+        for (int k = 0; k < 2; ++k) g_prevent_opt += run_victim_core0(vbuf, vlen);
+        __atomic_store_n(&g_phase, -1, __ATOMIC_SEQ_CST);
+        for (int i = 0; i < {num_workers}; ++i) {{ pthread_join(workers[i].tid, NULL); free(workers[i].buf); }}
+        free(vbuf);
+        return 0;
+    }}
 
     for (int r = 1; r <= {spec.rounds}; ++r) {{
         /* 1. Solo 单核隔离基线（先确保上一轮后台干扰核已全部退出内存循环） */
@@ -789,6 +1158,7 @@ def compute_contention_summary(rounds_data: list[dict[str, Any]]) -> dict[str, A
 
     slowdown = (m_corun / m_solo) if m_solo > 1e-6 else 1.0
     rel_net_pct = ((m_net / m_solo) * 100.0) if m_solo > 1e-6 else 0.0
+    ss_stats = compute_slow_and_steady_stats(rounds_data)
 
     return {
         "total_rounds": len(rounds_data),
@@ -806,6 +1176,7 @@ def compute_contention_summary(rounds_data: list[dict[str, Any]]) -> dict[str, A
         "significant_3pct": bool(p_val < 0.05 and abs(rel_net_pct) >= 3.0),
         "max_temp_c": round(max(temps), 1) if temps else None,
         "thermal_safe": (max(temps) < 65.0) if temps else True,
+        "slow_and_steady": ss_stats,
     }
 
 
@@ -935,8 +1306,21 @@ async def launch_contention_measurement(
                 )
                 await bg_db.commit()
 
-                # 2. 执行多轮配对测量并采集结构化结果
-                exec_cmd = f"{shlex.quote(work_dir)}/runner 2>&1; RC=$?; rm -rf {shlex.quote(work_dir)}; exit $RC"
+                # 2. 先执行纯时基配对测量，再可选执行独立 Solo vs Co-Run PMU 硬件计数器采样（确保计时零探针开销）
+                if spec.collect_pmu:
+                    pmu_ev_list = "cycles,instructions,cache-references,cache-misses,bus-cycles,dTLB-load-misses"
+                    exec_cmd = (
+                        f"{shlex.quote(work_dir)}/runner 2>&1; RC=$?; "
+                        f"if [ $RC -eq 0 ] && command -v perf >/dev/null 2>&1; then "
+                        f"perf stat -C 0 -x, -e {pmu_ev_list} {shlex.quote(work_dir)}/runner --pmu-solo 2> {shlex.quote(work_dir)}/pmu_solo.csv || true; "
+                        f"perf stat -C 0 -x, -e {pmu_ev_list} {shlex.quote(work_dir)}/runner --pmu-corun 2> {shlex.quote(work_dir)}/pmu_corun.csv || true; "
+                        f"echo '__PMU_SOLO_START__'; cat {shlex.quote(work_dir)}/pmu_solo.csv 2>/dev/null || true; echo '__PMU_SOLO_END__'; "
+                        f"echo '__PMU_CORUN_START__'; cat {shlex.quote(work_dir)}/pmu_corun.csv 2>/dev/null || true; echo '__PMU_CORUN_END__'; "
+                        f"fi; "
+                        f"rm -rf {shlex.quote(work_dir)}; exit $RC"
+                    )
+                else:
+                    exec_cmd = f"{shlex.quote(work_dir)}/runner 2>&1; RC=$?; rm -rf {shlex.quote(work_dir)}; exit $RC"
                 run_out = await board_manager.exec_on_board(bg_board, exec_cmd, timeout=600)
                 bg_run.log = (bg_run.log or "") + f"\n[2. 实板配对运行输出]\n{run_out}\n"
 
@@ -948,7 +1332,26 @@ async def launch_contention_measurement(
                     return
 
                 rounds_parsed: list[dict[str, Any]] = []
+                pmu_solo: dict[str, int] = {}
+                pmu_corun: dict[str, int] = {}
+                pmu_sec = ""
                 for line in run_out.splitlines():
+                    st = line.strip()
+                    if st in ("__PMU_SOLO_START__", "__PMU_CORUN_START__"):
+                        pmu_sec = st
+                        continue
+                    if st in ("__PMU_SOLO_END__", "__PMU_CORUN_END__"):
+                        pmu_sec = ""
+                        continue
+                    if pmu_sec:
+                        parts = [p.strip() for p in line.split(",")]
+                        if len(parts) >= 3 and parts[0].isdigit():
+                            ev_name = parts[2].split(":")[0]
+                            if pmu_sec == "__PMU_SOLO_START__":
+                                pmu_solo[ev_name] = int(parts[0])
+                            else:
+                                pmu_corun[ev_name] = int(parts[0])
+                        continue
                     if line.startswith("__MUCO_ROUND__"):
                         raw_json = line[len("__MUCO_ROUND__"):].strip()
                         try:
@@ -964,6 +1367,20 @@ async def launch_contention_measurement(
                     return
 
                 summary = compute_contention_summary(rounds_parsed)
+                if pmu_corun:
+                    summary["pmu_events"] = pmu_corun
+                    summary["pmu_solo_events"] = pmu_solo
+                board_hw = parse_hw_info_json(bg_board.hw_info)
+                board_llc = max(128, int(board_hw.get("llc_kb") or 1024))
+                summary["pmu_topology"] = compute_pmu_resource_topology(
+                    interferers=[c.model_dump() for c in spec.interferers],
+                    victim_kind=spec.victim.kind,
+                    victim_ws_kb=spec.victim.working_set_kb,
+                    llc_kb=board_llc,
+                    slowdown_ratio=float(summary.get("slowdown_ratio") or 1.0),
+                    pmu_solo=pmu_solo or None,
+                    pmu_corun=pmu_corun or None,
+                )
                 bg_run.metrics_json = json.dumps(
                     {
                         "rounds": rounds_parsed,
@@ -1012,3 +1429,321 @@ async def launch_contention_measurement(
 
     _active_contention_tasks[run_id] = asyncio.create_task(_bg_measure())
     return run_row
+
+
+async def generate_arm64_asm_listing(
+    spec: ContentionExperimentSpec,
+    board: Board | None = None,
+    compile_on_board: bool = False,
+) -> dict[str, Any]:
+    """
+    生成当前逐核争用实验配置的 ARM64 (AArch64) 汇编指令清单供 C11 <-> ASM 左右对照检视：
+    - 若 compile_on_board=True 且板卡在线空闲，在板端 /dev/shm 调用真实 gcc -O2 -S 提取硬件编译器汇编输出；
+    - 默认离线快速模式生成与当前参数 (working_set_kb, stride_bytes, duty_pct, access_mode) 1:1 对应的 ARMv8-A Cortex-A72 核心循环汇编及寄存器映射注解。
+    """
+    c_source = generate_contention_c_source(spec)
+
+    if compile_on_board and board is not None:
+        probe_dir = "/dev/shm/lab_asm_probe"
+        delim = "__EOF_ASM_PROBE__"
+        cmd = (
+            f"mkdir -p {probe_dir} && "
+            f"cat <<'{delim}' > {probe_dir}/probe.c\n{c_source}\n{delim}\n"
+            f"gcc -O2 -std=c11 -pthread -S -fno-asynchronous-unwind-tables -fno-unwind-tables "
+            f"{probe_dir}/probe.c -o {probe_dir}/probe.s 2>&1 && "
+            f"cat {probe_dir}/probe.s && rm -rf {probe_dir}"
+        )
+        out = await board_manager.exec_on_board(board, cmd, timeout=15)
+        if not out.startswith("错误:") and (".text" in out or "interferer_core_" in out or "main:" in out):
+            return {
+                "mode": "board_gcc_live",
+                "arch": "target-gcc -O2 -S",
+                "c_source": c_source,
+                "asm_source": out,
+            }
+        # 单次快速返回失败原因而非静默死循环重试
+        raise RuntimeError(f"实板 gcc -S 汇编提取失败: {out[:420]}")
+
+    v = spec.victim
+    v_bytes = max(16384, v.working_set_kb * 1024)
+    lines: list[str] = [
+        "// ==========================================================================",
+        "// Target ISA : ARMv8-A AArch64 (Cortex-A53 / Cortex-A72 / Cortex-A76)",
+        "// Toolchain  : aarch64-linux-gnu-gcc -O2 -std=c11 -mcpu=cortex-a72 -pthread",
+        f"// Victim     : {v.kind} (working_set_kb={v.working_set_kb} KiB = {v_bytes} B, iters={v.iterations})",
+        "// ABI Regs   : x0=buf/vbuf, x1=len/vlen, x2=phase_flag, x3=offset, x4=stride",
+        "// ==========================================================================",
+        "    .arch armv8-a",
+        "    .cpu  cortex-a72",
+        "    .text",
+        "",
+        "// --------------------------------------------------------------------------",
+        f"// [CPU 0] run_victim_once: vlen={v_bytes} ({v.working_set_kb} KiB), iterations={v.iterations}",
+        "// --------------------------------------------------------------------------",
+        "    .align 2",
+        "    .type  run_victim_once, %function",
+        "run_victim_once:",
+        "    // x0 = vbuf (4KiB-aligned), x1 = vlen, w5 = iter_counter, x6 = checksum",
+        f"    mov     w5, #{max(1, v.iterations)}              // [PARAM] iterations = {v.iterations}",
+        "    mov     x6, #0                      // checksum = 0",
+    ]
+
+    if v.kind == "pointer_chase_lat":
+        lines.extend(
+            [
+                ".L_victim_iter:",
+                "    mov     x3, x0                      // p = (void **)ring_head",
+                f"    mov     x4, #{max(16, v_bytes // 64)}               // [PARAM] slots = vlen / 64",
+                ".L_victim_chase_loop:",
+                "    ldr     x3, [x3]                    // 串行地址数据依赖加载 (无法被乱序流水线隐藏)",
+                "    add     x6, x6, x3                  // checksum += (uintptr_t)p",
+                "    subs    x4, x4, #1",
+                "    b.ne    .L_victim_chase_loop",
+                "    subs    w5, w5, #1",
+                "    b.ne    .L_victim_iter",
+            ]
+        )
+    elif v.kind == "page_table_walk":
+        lines.extend(
+            [
+                ".L_victim_iter:",
+                "    mov     x3, #0                      // off = 0",
+                ".L_victim_ptw_loop:",
+                "    ldrb    w7, [x0, x3]                // 跨 4096B 页边界加载 -> 触发 L2 dTLB Miss & PTW",
+                "    add     w7, w7, #1",
+                "    strb    w7, [x0, x3]                // 置页脏位",
+                "    add     x6, x6, x7, uxtw",
+                "    add     x3, x3, #4096               // [PARAM] PAGE_STRIDE = 4096 B",
+                "    cmp     x3, x1",
+                "    b.lo    .L_victim_ptw_loop",
+                "    subs    w5, w5, #1",
+                "    b.ne    .L_victim_iter",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                ".L_victim_iter:",
+                "    mov     x3, #0                      // i = 0",
+                ".L_victim_win_loop:",
+                "    ldrb    w7, [x0, x3]                // vbuf[i] 共享 LLC 缓存行命中/缺失探测点",
+                "    add     x8, x0, x3",
+                "    ldrb    w9, [x8, #32]               // 邻域窗口复用 vbuf[i + 32]",
+                "    add     w7, w7, w9",
+                "    add     w7, w7, #1",
+                "    strb    w7, [x0, x3]",
+                "    add     x6, x6, x7, uxtw            // checksum += vbuf[i]",
+                "    add     x3, x3, #64                 // [PARAM] CACHE_LINE_STEP = 64 B",
+                "    cmp     x3, x1",
+                "    b.lo    .L_victim_win_loop",
+                "    subs    w5, w5, #1",
+                "    b.ne    .L_victim_iter",
+            ]
+        )
+
+    lines.extend(
+        [
+            "    mov     x0, x6                      // return checksum -> g_prevent_opt",
+            "    ret",
+            "",
+        ]
+    )
+
+    for ic in sorted(spec.interferers, key=lambda x: x.core_id):
+        cid = ic.core_id
+        if not ic.enabled:
+            lines.extend(
+                [
+                    f"// [CPU {cid}] IDLE (未激活干扰核，驻留 nanosleep 静默屏障)",
+                    "",
+                ]
+            )
+            continue
+
+        ws_b = max(16384, ic.working_set_kb * 1024)
+        st = max(8, ic.stride_bytes)
+        duty = max(10, min(100, ic.duty_pct))
+        lines.extend(
+            [
+                "// --------------------------------------------------------------------------",
+                f"// [CPU {cid}] interferer_core_{cid}: primitive={ic.primitive}, working_set={ic.working_set_kb}KiB ({ws_b}B), stride={st}B, mode={ic.access_mode}, duty={duty}%",
+                "// --------------------------------------------------------------------------",
+                "    .align 2",
+                f"    .type  interferer_core_{cid}, %function",
+                f"interferer_core_{cid}:",
+                f"    // x0 = buf ({ic.working_set_kb} KiB), x1 = len ({ws_b}), x2 = &g_phase",
+                f"    mov     x4, #{st}                   // [PARAM] stride_bytes = {st}",
+                "    mov     x6, #0                      // sink/acc = 0",
+                f".L_c{cid}_phase_check:",
+                "    ldar    w5, [x2]                    // atomic load-acquire *phase_flag",
+                "    cmp     w5, #2                      // phase == 2 (CO-RUN CONTENTION)?",
+                f"    b.ne    .L_c{cid}_exit",
+                "    mov     x3, #0                      // off = 0",
+            ]
+        )
+
+        if ic.primitive == "asm_micro":
+            if ic.access_mode == "read_write":
+                lines.extend(
+                    [
+                        f".L_c{cid}_inner:",
+                        "    adrp    x8, g_shared_coherency",
+                        "    add     x8, x8, :lo12:g_shared_coherency",
+                        f"1:  ldaxr   x7, [x8]                    // LL/SC 独占加载，锁一致性互连窥探过滤器",
+                        "    add     x7, x7, #1",
+                        "    stlxr   w9, x7, [x8]                // 独占写释放 -> 广播跨核缓存行失效事务",
+                        "    cbnz    w9, 1b",
+                        "    add     x6, x6, x7",
+                        "    add     x3, x3, x4                  // off += stride",
+                        "    cmp     x3, x1",
+                        f"    b.lo    .L_c{cid}_inner",
+                    ]
+                )
+            elif ic.access_mode == "random":
+                lines.extend(
+                    [
+                        f".L_c{cid}_inner:",
+                        "    add     x8, x0, x3",
+                        "    stnp    x6, x3, [x8]                // 非临时流对写 (绕过缓存分配直推主存写队列)",
+                        "    dc      civac, x8                   // 强制刷出并失效缓存行至一致性点 (PoC)",
+                        "    dsb     ish                         // 内部共享域数据同步屏障",
+                        "    add     x3, x3, x4",
+                        "    cmp     x3, x1",
+                        f"    b.lo    .L_c{cid}_inner",
+                    ]
+                )
+            else:
+                lines.extend(
+                    [
+                        f".L_c{cid}_inner:",
+                        "    add     x8, x0, x3                  // ptr = buf + off",
+                        "    add     x6, x6, #1",
+                        "    str     x6, [x8]                    // 改写缓存行置 Dirty=1",
+                        "    dc      civac, x8                   // 清理并失效至 PoC，强制产生总线回写事务",
+                        "    dsb     ish                         // 等待缓存维护事务在共享域完结",
+                        "    add     x3, x3, x4                  // off += stride",
+                        "    cmp     x3, x1",
+                        f"    b.lo    .L_c{cid}_inner",
+                    ]
+                )
+        elif ic.primitive == "row_buffer":
+            rstep = max(4096, st)
+            lines.extend(
+                [
+                    "    lsr     x9, x1, #1                  // half = len / 2 (同 Bank 跨行双半区)",
+                    "    add     x10, x0, x9                 // arr_b = buf + half",
+                    f"    mov     x4, #{rstep}                // [PARAM] row_stride = {rstep} B (>= DRAM Row)",
+                    f".L_c{cid}_inner:",
+                    "    ldrb    w7, [x0, x3]                // 激活 Bank k · Row r1",
+                    "    ldrb    w8, [x10, x3]               // 同 Bank 切换至 Row r2 -> 强制 PRE + ACT!",
+                    "    add     w8, w8, #1",
+                    "    strb    w8, [x0, x3]",
+                    "    strb    w7, [x10, x3]",
+                    "    add     x6, x6, x7, uxtw",
+                    "    add     x3, x3, x4",
+                    "    cmp     x3, x9",
+                    f"    b.lo    .L_c{cid}_inner",
+                ]
+            )
+        elif ic.primitive == "ss_ptr_chase":
+            lines.extend(
+                [
+                    "    mov     w7, #0                      // cur = 0 (Fisher-Yates 随机单环索引)",
+                    "    mov     w8, #4096                   // inner chase steps = 4096",
+                    f".L_c{cid}_inner:",
+                    "    lsl     x9, x7, #6                  // byte_off = cur * 64",
+                    "    ldr     w7, [x0, x9]                // cur = ring[cur * 16] (打穿硬件步长预取器)",
+                    "    add     x6, x6, x7, uxtw",
+                    "    subs    w8, w8, #1",
+                    f"    b.ne    .L_c{cid}_inner",
+                ]
+            )
+        elif ic.primitive == "bus_coherency":
+            lines.extend(
+                [
+                    "    adrp    x8, g_shared_coherency",
+                    "    add     x8, x8, :lo12:g_shared_coherency",
+                    f".L_c{cid}_inner:",
+                    "    mov     x9, #1",
+                    "    ldaddal x9, x7, [x8]                // ARMv8.1 LSE 原子读改写 -> 跨核窥探总线锁定",
+                    "    ldrb    w10, [x0, x3]",
+                    "    eor     w10, w10, w7",
+                    "    strb    w10, [x0, x3]",
+                    "    add     x3, x3, x4",
+                    "    cmp     x3, x1",
+                    f"    b.lo    .L_c{cid}_inner",
+                ]
+            )
+        elif ic.primitive == "tlb":
+            lines.extend(
+                [
+                    "    mov     x4, #4096                   // [PARAM] PAGE_SIZE = 4096 B (跨页驱逐 dTLB)",
+                    f".L_c{cid}_inner:",
+                    "    ldrb    w7, [x0, x3]                // 每步跨一张物理页，制造高频页表遍历",
+                    "    eor     w7, w7, #0x5a",
+                    "    strb    w7, [x0, x3]",
+                    "    add     x6, x6, x7, uxtw",
+                    "    add     x3, x3, x4",
+                    "    cmp     x3, x1",
+                    f"    b.lo    .L_c{cid}_inner",
+                ]
+            )
+        else:
+            # cache / memory / tim_duty_mixer / custom_c
+            if ic.access_mode == "read":
+                lines.extend(
+                    [
+                        f".L_c{cid}_inner:",
+                        "    ldrb    w7, [x0, x3]                // 顺序流加载，填充 LLC / 主存控制器读队列",
+                        "    add     x6, x6, x7, uxtw",
+                        "    add     x3, x3, x4                  // off += stride",
+                        "    cmp     x3, x1",
+                        f"    b.lo    .L_c{cid}_inner",
+                    ]
+                )
+            else:
+                lines.extend(
+                    [
+                        f".L_c{cid}_inner:",
+                        "    ldrb    w7, [x0, x3]",
+                        "    add     w7, w7, #1",
+                        "    strb    w7, [x0, x3]                // 连续改写缓存行置 Dirty=1，触发 WBQ 回写",
+                        "    add     x6, x6, x7, uxtw",
+                        "    add     x3, x3, x4                  // off += stride",
+                        "    cmp     x3, x1",
+                        f"    b.lo    .L_c{cid}_inner",
+                    ]
+                )
+
+        if duty < 100:
+            spins = ((100 - duty) * 2200) // max(10, duty)
+            lines.extend(
+                [
+                    f"    mov     w11, #{spins}               // [PARAM] duty_pct={duty}% -> PWM 间歇空转周期",
+                    f".L_c{cid}_duty_pause:",
+                    "    isb                                 // 流水线冲刷间歇，调控总线注入占空比",
+                    "    subs    w11, w11, #1",
+                    f"    b.ne    .L_c{cid}_duty_pause",
+                ]
+            )
+
+        lines.extend(
+            [
+                f"    b       .L_c{cid}_phase_check",
+                f".L_c{cid}_exit:",
+                "    adrp    x8, g_prevent_opt",
+                "    ldr     x9, [x8, :lo12:g_prevent_opt]",
+                "    add     x9, x9, x6",
+                "    str     x9, [x8, :lo12:g_prevent_opt]",
+                "    ret",
+                "",
+            ]
+        )
+
+    return {
+        "mode": "arm64_annotated",
+        "arch": "ARMv8-A AArch64 (Cortex-A72 -O2)",
+        "c_source": c_source,
+        "asm_source": "\n".join(lines),
+    }
+

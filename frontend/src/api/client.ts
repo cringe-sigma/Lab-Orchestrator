@@ -379,6 +379,7 @@ export interface CoreInterfererSpec {
   working_set_kb: number
   stride_bytes: number
   access_mode: string
+  duty_pct?: number
   custom_c_code: string
 }
 
@@ -394,9 +395,37 @@ export interface ContentionExperimentPayload {
   name: string
   board_id: number
   rounds: number
+  framework_profile?: string
+  collect_pmu?: boolean
   victim: VictimWorkloadSpec
   interferers: CoreInterfererSpec[]
   override_full_c_source?: string
+}
+
+export interface SlowAndSteadyStats {
+  sample_n: number
+  solo_p50_ms: number
+  solo_p95_ms: number
+  corun_p50_ms: number
+  corun_p90_ms: number
+  corun_p95_ms: number
+  corun_p99_ms: number
+  corun_max_ms: number
+  corun_iqr_ms: number
+  cv_pct: number
+  slowdown_p50: number
+  slowdown_p90: number
+  slowdown_p95: number
+  slowdown_p99: number
+  slowdown_max: number
+  median_ci95: [number, number]
+  p95_ci95: [number, number]
+  median_ci_var_pct: number
+  p95_ci_var_pct: number
+  is_steady_ci_5pct: boolean
+  wilcoxon_p: number
+  solo_ecdf: Array<{ ms: number; cdf: number }>
+  corun_ecdf: Array<{ ms: number; cdf: number }>
 }
 
 export interface ContentionRoundPoint {
@@ -408,6 +437,51 @@ export interface ContentionRoundPoint {
   net_delay_ms: number
   slowdown: number
   temp_c: number
+}
+
+export interface PmuResourceNode {
+  id: string
+  name: string
+  role: 'O' | 'T'
+  usage_pct: number
+  visitors: string[]
+  is_contended: boolean
+  is_first_bottleneck: boolean
+  severity: 'acceptable' | 'tolerable' | 'unacceptable'
+  severity_label: string
+  metric_summary: string
+}
+
+export interface PmuResourceTopology {
+  pmu_mode: string
+  pmu_mode_label: string
+  initiators: Array<{
+    id: string
+    label: string
+    sub: string
+    kind: 'SI' | 'NSI'
+    active: boolean
+    workload: string
+    target_summary: string
+  }>
+  resources: Record<string, PmuResourceNode>
+  transactions: Array<{
+    initiator: string
+    kind: 'SI' | 'NSI'
+    nodes: string[]
+    expr: string
+  }>
+  contended_components: string[]
+  first_bottleneck: string
+  channel_classification: string
+  pmu_table: Array<{
+    event: string
+    target_component: string
+    solo: number
+    corun: number
+    delta_pct: number
+    usage_pct: number
+  }>
 }
 
 export interface ContentionSummaryStats {
@@ -426,6 +500,10 @@ export interface ContentionSummaryStats {
   significant_3pct?: boolean
   max_temp_c?: number | null
   thermal_safe?: boolean
+  slow_and_steady?: SlowAndSteadyStats
+  pmu_events?: Record<string, number>
+  pmu_solo_events?: Record<string, number>
+  pmu_topology?: PmuResourceTopology
 }
 
 export interface ContentionRunData {
@@ -557,6 +635,22 @@ export const contentionApi = {
     }>('/contention/catalog', { params: { llc_kb: llcKb, total_cores: totalCores } }),
   previewCode: (spec: ContentionExperimentPayload) =>
     api.post<{ c_source: string }>('/contention/preview-code', spec),
+  inspectAsm: (spec: ContentionExperimentPayload, compileOnBoard = false) =>
+    api.post<{ mode: string; arch: string; c_source: string; asm_source: string }>(
+      '/contention/inspect-asm',
+      { spec, compile_on_board: compileOnBoard },
+    ),
+  execCli: (command: string, boardId?: number | null) =>
+    api.post<{
+      command: string
+      exit_code: number
+      output_lang: 'text' | 'c' | 'asm' | 'sh'
+      output: string
+      meta?: Record<string, any>
+    }>('/contention/cli-exec', {
+      command,
+      ...(boardId ? { board_id: boardId } : {}),
+    }),
   listRuns: (boardId?: number) =>
     api.get<ContentionRunData[]>('/contention/runs', {
       params: boardId ? { board_id: boardId } : {},
@@ -587,6 +681,22 @@ export const contentionApi = {
       { board_id: boardId, directory },
     ),
   deleteCProgram: (id: number) => api.delete(`/contention/c-library/${id}`),
+  updateCProgram: (
+    id: number,
+    data: {
+      name: string
+      category?: string
+      source_type: string
+      c_code?: string
+      board_path?: string
+      compile_flags?: string
+      run_args?: string
+      working_set_kb?: number
+      default_iters?: number
+      sensitivity_tags?: string
+      description?: string
+    },
+  ) => api.put<{ success: boolean; key: string; programs: CProgramLibraryItem[] }>(`/contention/c-library/${id}`, data),
   listAutoTuneJobs: (boardId?: number) =>
     api.get<AutoTuneJobData[]>('/contention/autotune', {
       params: boardId ? { board_id: boardId } : {},
@@ -603,6 +713,401 @@ export const contentionApi = {
   }) => api.post<AutoTuneJobData>('/contention/autotune', data),
   stopAutoTune: (id: number) => api.post<AutoTuneJobData>(`/contention/autotune/${id}/stop`),
   deleteAutoTune: (id: number) => api.delete(`/contention/autotune/${id}`),
+  generateBatchSweep: (data: {
+    sweep_type:
+      | 'preset_pack'
+      | 'core_scaling'
+      | 'ws_llc_sweep'
+      | 'duty_sweep'
+      | 'stride_sweep'
+      | 'orthogonal_channels'
+    llc_kb: number
+    total_cores: number
+    base_primitive?: string
+    active_cores?: number
+  }) => api.post<{ configs: BatchQueuedConfig[] }>('/contention/batch/generate-sweep', data),
+  listBatchJobs: (boardId?: number) =>
+    api.get<BatchJobData[]>('/contention/batch/jobs', {
+      params: boardId ? { board_id: boardId } : {},
+    }),
+  getBatchJob: (id: number) => api.get<BatchJobData>(`/contention/batch/jobs/${id}`),
+  startBatchJob: (data: {
+    name: string
+    board_id: number
+    program_keys: string[]
+    adhoc_targets?: Array<{ name: string; command: string; working_set_kb: number }>
+    configs: Array<{
+      id?: string
+      label: string
+      source_tag?: string
+      interferers: CoreInterfererSpec[]
+    }>
+    rounds_per_pair: number
+    cooldown_ms: number
+    stop_on_error?: boolean
+  }) => api.post<BatchJobData>('/contention/batch/jobs', data),
+  stopBatchJob: (id: number) => api.post<BatchJobData>(`/contention/batch/jobs/${id}/stop`),
+  deleteBatchJob: (id: number) => api.delete(`/contention/batch/jobs/${id}`),
+  getDataLedger: (boardId?: number, includeReference = true) =>
+    api.get<DataLedgerPayload>('/contention/data-ledger', {
+      params: {
+        ...(boardId ? { board_id: boardId } : {}),
+        include_reference: includeReference,
+      },
+    }),
+  curateLedgerRows: (data: {
+    row_uids: string[]
+    starred?: boolean
+    archived?: boolean
+    dataset_group?: string
+    note?: string
+  }) => api.post<{ updated: number }>('/contention/data-ledger/curate', data),
+  getPaperAnalysis: (boardId?: number, source: 'auto' | 'live' | 'reference' = 'auto') =>
+    api.get<PaperAnalysisPayload>('/contention/paper-analysis', {
+      params: { ...(boardId ? { board_id: boardId } : {}), source },
+    }),
+}
+
+export interface DataLedgerRow {
+  uid: string
+  source_kind: 'SINGLE' | 'BATCH' | 'AUTOTUNE' | 'REF' | 'IMPORT'
+  source_id: number
+  source_title: string
+  board_id: number
+  board_name: string
+  program_key: string
+  program_name: string
+  config_label: string
+  dominant_channel: string
+  active_cores: number
+  total_ws_kb: number
+  core_summary: string
+  interferers: CoreInterfererSpec[]
+  rounds_n: number
+  solo_ms: number
+  overhead_ms: number
+  min_ms: number
+  mean_ms: number
+  p50_ms: number
+  p95_ms: number
+  hwm_ms: number
+  net_delay_ms: number
+  net_pct: number
+  if_trim: number
+  p95_if: number
+  hwm_if: number
+  cv_pct: number
+  p_value: number | null
+  significant_3pct: boolean
+  temp_c: number | null
+  created_at: string
+  starred: boolean
+  archived: boolean
+  dataset_group: string
+  note: string
+}
+
+export interface DataLedgerPayload {
+  live_count: number
+  total_count: number
+  facets: {
+    programs: string[]
+    channels: string[]
+    dataset_groups: string[]
+  }
+  rows: DataLedgerRow[]
+}
+
+export interface BatchQueuedConfig {
+  id: string
+  label: string
+  source_tag: string
+  summary?: string
+  interferers: CoreInterfererSpec[]
+}
+
+export interface BatchMatrixCell {
+  pair_seq: number
+  prog_idx: number
+  prog_key: string
+  prog_name: string
+  cfg_idx: number
+  cfg_label: string
+  cfg_tag: string
+  active_cores: number
+  solo_ms: number
+  overhead_ms: number
+  min_ms: number
+  mean_ms: number
+  p50_ms: number
+  p95_ms: number
+  hwm_ms: number
+  net_delay_ms: number
+  net_pct: number
+  if_trim: number
+  p95_if: number
+  hwm_if: number
+  cv_pct: number
+  significant_3pct: boolean
+  temp_c: number | null
+}
+
+export interface BatchJobData {
+  id: number
+  user_id: number
+  board_id: number
+  name: string
+  status: 'running' | 'completed' | 'failed' | 'stopped'
+  is_demo?: boolean
+  rounds_per_pair: number
+  cooldown_ms: number
+  stop_on_error: boolean
+  programs: Array<{
+    idx: number
+    key: string
+    name: string
+    category: string
+    working_set_kb: number
+    solo_ms: number | null
+    solo_p95_ms: number | null
+    overhead_ms: number | null
+  }>
+  configs: Array<{
+    idx: number
+    id: string
+    label: string
+    source_tag: string
+    summary: string
+    active_cores: number
+    interferers: CoreInterfererSpec[]
+  }>
+  result: {
+    phase?: string
+    llc_kb?: number
+    bg_cores?: number
+    completed_pairs?: number
+    total_pairs?: number
+    completed_configs?: number
+    total_configs?: number
+    max_temp_c?: number | null
+    peak_if?: number
+    peak_hwm_if?: number
+    peak_pair_label?: string
+    programs?: Array<{
+      idx: number
+      key: string
+      name: string
+      category: string
+      working_set_kb: number
+      solo_ms: number | null
+      solo_p95_ms?: number | null
+      overhead_ms: number | null
+    }>
+    config_summaries?: Array<{
+      cfg_idx: number
+      label: string
+      source_tag: string
+      summary: string
+      active_cores: number
+      geo_if: number
+      max_hwm_if: number
+    }>
+    matrix?: Array<Array<BatchMatrixCell | null>>
+    flat_rows?: BatchMatrixCell[]
+  }
+  log: string
+  error_reason: string
+  created_at: string
+  completed_at: string | null
+}
+
+export interface PaperFrameworkMeta {
+  id: string
+  short_name: string
+  venue: string
+  authors: string
+  focus: string
+  c_mechanisms: string[]
+  analysis_metrics: string[]
+  tune_mode: string
+  accent_color: string
+}
+
+export interface PaperAnalysisPayload {
+  source: 'live_board' | 'reference_pi4'
+  live_record_count?: number
+  board_title: string
+  slow_and_steady_run_name?: string
+  frameworks: PaperFrameworkMeta[]
+  tim_coupling: {
+    single_channels: Array<{
+      channel: string
+      channel_label: string
+      one_core_slowdown: number | null
+      one_core_net_pct: number | null
+      multi_core_slowdown: number
+      multi_core_net_pct: number
+      saturation_gain_ratio: number | null
+    }>
+    combined_synergy: Array<{
+      label: string
+      active_cores: number
+      channels: string[]
+      channel_names: string[]
+      actual_slowdown: number
+      p95_slowdown: number
+      actual_net_pct: number
+      expected_linear_pct: number
+      max_single_homo_pct: number
+      synergy_eta: number
+      regime: string
+      regime_label: string
+    }>
+    amc20193_evidence_rows: Array<{
+      label: string
+      active_cores: number
+      channels: string[]
+      channel_names: string[]
+      is_combined: boolean
+      slowdown: number
+      p95_slowdown: number
+      net_pct: number
+      cv_pct: number
+    }>
+  }
+  slow_and_steady: SlowAndSteadyStats
+  pmu_topology?: PmuResourceTopology
+  multicore_timing_profile?: MulticoreTimingProfile
+  duty_response_curve: Array<{
+    duty_pct: number
+    cache_if: number
+    mem_if: number
+    hetero_if: number
+  }>
+  framework_comparison: Array<{
+    key: string
+    name: string
+    venue: string
+    observable_cov_pct: number
+    masking_pct: number
+    p95_peak_slowdown: number
+    regression_detect_pct: number
+    mitigation_detect_pct: number
+    strength: string
+  }>
+  sweet_spot_buckets: Array<{
+    range_label: string
+    mser_detect_pct: number
+    disparity_detect_pct: number
+    zone: string
+  }>
+  exports: {
+    markdown: string
+    latex: string
+  }
+}
+
+export interface MulticoreTimingProfile {
+  etp_histogram: {
+    target_name: string
+    observed_rounds: number
+    profile_samples: number
+    axis_min_ms: number
+    axis_max_ms: number
+    bin_width_ms: number
+    solo_min_ms: number
+    solo_mean_ms: number
+    solo_hwm_ms: number
+    corun_min_ms: number
+    corun_mean_ms: number
+    corun_p50_ms: number
+    corun_p95_ms: number
+    corun_hwm_ms: number
+    hwm_slowdown_if: number
+    default_budget_mult: number
+    default_budget_ms: number
+    bins: Array<{
+      bin_idx: number
+      start_ms: number
+      end_ms: number
+      center_ms: number
+      solo_count: number
+      corun_count: number
+      solo_pct: number
+      corun_pct: number
+    }>
+  }
+  scenario_boxplots: Array<{
+    id: string
+    label: string
+    channel_tag: string
+    active_cores: number
+    min_ms: number
+    q1_ms: number
+    median_ms: number
+    mean_ms: number
+    q3_ms: number
+    p95_ms: number
+    hwm_ms: number
+    iqr_ms: number
+    p95_if: number
+    hwm_if: number
+    net_pct: number
+    hem_rate_kev_ms: number
+  }>
+  core_swimlanes: {
+    total_window_ms: number
+    phase_boundaries: Array<{
+      id: string
+      title: string
+      start_ms: number
+      end_ms: number
+    }>
+    tracks: Array<{
+      core_id: number
+      core_name: string
+      role: string
+      utilization_pct: number
+      segments: Array<{
+        start_ms: number
+        end_ms: number
+        state: string
+        primitive?: string
+        label: string
+      }>
+    }>
+    bus_load_trace: Array<{
+      t_ms: number
+      load_pct: number
+    }>
+    peak_bus_load_pct: number
+  }
+  hem_correlation: {
+    points: Array<{
+      label: string
+      channel_tag: string
+      active_cores: number
+      hem_rate_kev_ms: number
+      slowdown_if: number
+      hwm_if: number
+    }>
+    regression: {
+      slope: number
+      intercept: number
+      r_squared: number
+      saturation_knee_kev_ms: number
+    }
+    authority_bars: Array<{
+      channel_id: string
+      channel_name: string
+      victim_solo_rate: number
+      stressor_injected_rate: number
+      combined_corun_rate: number
+      unit: string
+      contribution_pct: number
+      status: string
+    }>
+  }
 }
 
 // ===== Health =====

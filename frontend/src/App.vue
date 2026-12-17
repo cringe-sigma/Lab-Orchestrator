@@ -14,36 +14,79 @@ function handleLogout() {
 
 <template>
   <div class="app-container">
-    <!-- 顶部导航栏 -->
+    <!-- 顶部实验室仪器控制台导航栏 -->
     <header v-if="user.isLoggedIn" class="navbar">
       <div class="nav-left">
-        <span class="logo">🔬 Lab Orchestrator</span>
+        <div class="brand-block">
+          <span class="brand-code">LO</span>
+          <div class="brand-text">
+            <span class="logo">Lab-Orchestrator</span>
+            <span class="logo-sub">MULTICORE CONTENTION TESTBED</span>
+          </div>
+        </div>
         <nav class="nav-links">
-          <router-link to="/dashboard">总览</router-link>
-          <router-link to="/boards">板子管理</router-link>
-          <router-link to="/calendar">📅 日历</router-link>
-          <router-link to="/bookings">预约</router-link>
-          <router-link to="/contention" class="contention-link">⚡ 多核干扰</router-link>
-          <router-link to="/experiments">实验</router-link>
-          <router-link to="/ai-agent">AI 助手</router-link>
-          <router-link to="/permissions">🔐 权限</router-link>
-          <router-link v-if="user.isAdmin" to="/admin" class="admin-link">🛡️ 管理</router-link>
-          <router-link to="/manual">📖 产品手册</router-link>
+          <router-link to="/dashboard">概览</router-link>
+          <router-link to="/boards">硬件节点</router-link>
+          <router-link to="/calendar">排期日历</router-link>
+          <router-link to="/bookings">时段预约</router-link>
+          <router-link
+            to="/contention"
+            class="contention-link"
+            :class="{
+              'suppress-active':
+                route.path === '/contention' &&
+                (route.query.tab === 'batch' || route.query.tab === 'workbook' || route.query.tab === 'cli'),
+            }"
+          >
+            多核争用台
+          </router-link>
+          <router-link
+            :to="{ path: '/contention', query: { tab: 'batch' } }"
+            class="batch-nav-link"
+            :class="{ 'force-active': route.path === '/contention' && route.query.tab === 'batch' }"
+          >
+            批量干扰批跑
+          </router-link>
+          <router-link
+            :to="{ path: '/contention', query: { tab: 'workbook' } }"
+            class="batch-nav-link"
+            :class="{ 'force-active': route.path === '/contention' && route.query.tab === 'workbook' }"
+          >
+            数据整理库
+          </router-link>
+          <router-link
+            :to="{ path: '/contention', query: { tab: 'cli' } }"
+            class="batch-nav-link"
+            :class="{ 'force-active': route.path === '/contention' && route.query.tab === 'cli' }"
+          >
+            Linux CLI
+          </router-link>
+          <router-link to="/experiments">脚本流水线</router-link>
+          <router-link to="/ai-agent">诊断助手</router-link>
+          <router-link to="/permissions">权限审计</router-link>
+          <router-link v-if="user.isAdmin" to="/admin" class="admin-link">系统管理</router-link>
+          <router-link to="/manual">实验规程</router-link>
         </nav>
       </div>
       <div class="nav-right">
-        <span class="user-name">{{ user.userInfo?.display_name || user.userInfo?.username }}</span>
+        <span class="user-name">USER: {{ user.userInfo?.display_name || user.userInfo?.username }}</span>
         <button class="btn-logout" @click="handleLogout">退出</button>
       </div>
     </header>
 
-    <!-- 未登录访客在浏览产品手册时的顶部引导栏 -->
+    <!-- 未登录浏览实验规程时的顶部栏 -->
     <header v-else-if="route.path === '/manual'" class="navbar">
       <div class="nav-left">
-        <span class="logo">🔬 Lab Orchestrator · 产品特性与使用手册</span>
+        <div class="brand-block">
+          <span class="brand-code">LO</span>
+          <div class="brand-text">
+            <span class="logo">Lab-Orchestrator</span>
+            <span class="logo-sub">MULTICORE INTERFERENCE EXPERIMENT MANUAL</span>
+          </div>
+        </div>
       </div>
       <div class="nav-right">
-        <router-link to="/login" class="guest-login-btn">🚀 登录 / 注册立即使用</router-link>
+        <router-link to="/login" class="guest-login-btn">进入实验控制台</router-link>
       </div>
     </header>
 
@@ -62,9 +105,10 @@ function handleLogout() {
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  background: #f0f2f5;
-  color: #333;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  background: #edf0f4;
+  color: #1e293b;
+  font-variant-numeric: tabular-nums;
 }
 
 .app-container {
@@ -72,10 +116,11 @@ body {
 }
 
 .navbar {
-  background: #1a1a2e;
-  color: #fff;
+  background: #141c27;
+  border-bottom: 2px solid #283548;
+  color: #e2e8f0;
   padding: 0 20px;
-  min-height: 56px;
+  min-height: 50px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -89,36 +134,79 @@ body {
 .nav-left {
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 18px;
   flex-shrink: 0;
 }
 
+.brand-block {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-right: 14px;
+  border-right: 1px solid #2d3b4f;
+}
+
+.brand-code {
+  background: #1e3a5f;
+  border: 1px solid #3b669c;
+  color: #e0f2fe;
+  font-family: 'Consolas', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 6px;
+  border-radius: 2px;
+  letter-spacing: 0.5px;
+}
+
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
 .logo {
-  font-size: 17px;
-  font-weight: 600;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #f8fafc;
+  letter-spacing: 0.2px;
   white-space: nowrap;
+}
+
+.logo-sub {
+  font-family: 'Consolas', monospace;
+  font-size: 9.5px;
+  color: #8b9bb4;
+  letter-spacing: 0.7px;
 }
 
 .nav-links {
   display: flex;
-  gap: 8px;
+  gap: 2px;
   flex-shrink: 0;
 }
 
 .nav-links a {
-  color: #ccc;
+  color: #aebcd0;
   text-decoration: none;
-  font-size: 13px;
-  padding: 5px 9px;
-  border-radius: 4px;
-  transition: all 0.2s;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 15px 11px 13px 11px;
+  border-bottom: 2px solid transparent;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
   white-space: nowrap;
 }
 
-.nav-links a:hover,
-.nav-links a.router-link-active {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.1);
+.nav-links a:hover {
+  color: #f1f5f9;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.nav-links a.router-link-active:not(.suppress-active):not(.batch-nav-link),
+.nav-links a.force-active {
+  color: #ffffff;
+  font-weight: 600;
+  border-bottom-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.08);
 }
 
 .nav-right {
@@ -130,47 +218,54 @@ body {
 }
 
 .user-name {
-  font-size: 14px;
-  color: #ccc;
+  font-family: 'Consolas', monospace;
+  font-size: 12px;
+  color: #94a3b8;
 }
 
 .btn-logout {
-  background: transparent;
-  color: #ccc;
-  border: 1px solid #555;
-  padding: 4px 12px;
-  border-radius: 4px;
+  background: #1e293b;
+  color: #cbd5e1;
+  border: 1px solid #3c4d63;
+  padding: 4px 10px;
+  border-radius: 3px;
   cursor: pointer;
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .btn-logout:hover {
   color: #fff;
-  border-color: #fff;
+  border-color: #64748b;
 }
 
 .admin-link {
-  color: #e67e22 !important;
+  color: #fcd34d !important;
 }
 
 .contention-link {
-  color: #6ee7b7 !important;
+  color: #7dd3fc !important;
+  font-weight: 600;
+}
+
+.batch-nav-link {
+  color: #bae6fd !important;
   font-weight: 600;
 }
 
 .guest-login-btn {
-  background: #10b981;
-  color: #022c22;
+  background: #1e3a5f;
+  border: 1px solid #3b82f6;
+  color: #f8fafc;
   text-decoration: none;
-  padding: 6px 14px;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 700;
+  padding: 5px 12px;
+  border-radius: 3px;
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
 .main-content {
-  max-width: 1200px;
+  max-width: 1420px;
   margin: 0 auto;
-  padding: 24px;
+  padding: 16px 20px 28px 20px;
 }
 </style>

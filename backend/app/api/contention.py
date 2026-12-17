@@ -12,10 +12,33 @@ from app.db.database import get_db
 from app.models.board import Board
 from app.models.user import User
 from app.models.contention_run import ContentionRun
-from app.models.c_program import CustomCProgram, AutoTuneJob
-from app.api.auth import require_permission
-from app.services.scheduler import format_utc_iso, utc_now_naive
+from app.models.c_program import CustomCProgram, AutoTuneJob, BatchContentionJob
+from app.api.auth import get_effective_permissions, require_permission
+from app.services.scheduler import format_utc_iso, utc_now_naive, verify_board_exclusive_access
+from app.services.board_discovery import parse_hw_info_json
 from app.services.c_library_service import list_all_c_programs, scan_board_c_directory
+from app.services.batch_engine import (
+    BatchLaunchRequest,
+    BatchSweepRequest,
+    generate_sweep_configs,
+    is_batch_job_running,
+    start_batch_job,
+    stop_batch_job,
+)
+from app.services.data_ledger_service import (
+    BatchCurateRequest,
+    apply_batch_curation,
+    query_unified_data_ledger,
+)
+from app.services.paper_analytics import (
+    PAPER_FRAMEWORKS_CATALOG,
+    analyze_tim_channel_coupling,
+    build_multicore_timing_profile,
+    compute_pmu_resource_topology,
+    compute_slow_and_steady_stats,
+    generate_academic_export_tables,
+    get_pi4_cross_paper_reference_dataset,
+)
 from app.services.autotune_engine import (
     AutoTuneLaunchRequest,
     start_autotune_job,
@@ -27,11 +50,13 @@ from app.services.contention_engine import (
     PRIMITIVE_CATALOG,
     ContentionExperimentSpec,
     get_scenario_presets,
+    generate_arm64_asm_listing,
     generate_contention_c_source,
     launch_contention_measurement,
     is_contention_running,
     stop_contention_run,
 )
+from app.services.cli_dispatcher import CliExecRequest, execute_lab_cli_command
 
 router = APIRouter(prefix="/api/contention", tags=["多核干扰工作台"])
 
@@ -98,6 +123,47 @@ async def preview_generated_c_code(
 ):
     """实时生成将植入开发板各核心执行的完整 C11 同步测量源码供用户检视或二次修改"""
     return {"c_source": generate_contention_c_source(spec)}
+
+
+class AsmInspectRequest(BaseModel):
+    spec: ContentionExperimentSpec
+    compile_on_board: bool = False
+
+
+@router.post("/inspect-asm")
+async def inspect_generated_asm_code(
+    req: AsmInspectRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """生成当前逐核干扰与被测配置的 ARMv8-A AArch64 汇编指令清单（支持离线注解模式与实板 gcc -O2 -S 提取）"""
+    board_obj: Board | None = None
+    if req.compile_on_board:
+        perms = await get_effective_permissions(user, db)
+        if "boards:exec" not in perms and "experiments:run" not in perms:
+            raise HTTPException(status_code=403, detail="需要 boards:exec 或 experiments:run 权限才能执行实板 gcc -S 汇编提取")
+        board_obj = await db.get(Board, req.spec.board_id)
+        if not board_obj or not board_obj.is_active:
+            raise HTTPException(status_code=404, detail="目标开发板不存在或已停用")
+        await verify_board_exclusive_access(db, board_obj, user, require_booking=True)
+    try:
+        return await generate_arm64_asm_listing(
+            spec=req.spec,
+            board=board_obj,
+            compile_on_board=req.compile_on_board,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/cli-exec")
+async def execute_cli_endpoint(
+    req: CliExecRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """执行 Linux 风格 lab-ctl 命令行接口指令并返回结构化终端输出"""
+    return await execute_lab_cli_command(db=db, user=user, req=req)
 
 
 @router.get("/runs", response_model=list[ContentionRunResponse])
@@ -308,6 +374,37 @@ async def scan_board_programs(
     return {"files": files}
 
 
+@router.put("/c-library/{prog_id}")
+async def update_custom_c_program(
+    prog_id: int,
+    data: CustomCProgramCreate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:create")),
+):
+    """在线编辑自定义 C 程序基准库条目的名称、工作集大小、编译参数或 C 源码"""
+    item = await db.get(CustomCProgram, prog_id)
+    if not item or not item.is_active:
+        raise HTTPException(status_code=404, detail="该自定义程序不存在")
+    if item.user_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=403, detail="仅创建者或管理员可编辑该程序")
+    if not data.name.strip():
+        raise HTTPException(status_code=400, detail="程序名称不能为空")
+
+    item.name = data.name.strip()
+    item.category = data.category.strip() or "自定义基准"
+    item.source_type = data.source_type
+    item.c_code = data.c_code
+    item.board_path = data.board_path.strip()
+    item.compile_flags = data.compile_flags.strip() or "-O2"
+    item.run_args = data.run_args.strip()
+    item.working_set_kb = max(32, min(65536, data.working_set_kb))
+    item.default_iters = max(1, min(500, data.default_iters))
+    item.sensitivity_tags = data.sensitivity_tags.strip()
+    item.description = data.description.strip()
+    await db.commit()
+    return {"success": True, "key": f"custom:{item.id}", "programs": await list_all_c_programs(db)}
+
+
 @router.delete("/c-library/{prog_id}")
 async def delete_custom_c_program(
     prog_id: int,
@@ -399,3 +496,333 @@ async def delete_autotune(
     await db.delete(job)
     await db.commit()
     return {"success": True}
+
+
+# ================================================================
+#  批量矩阵注入、参数扫描生成与板端无人值守批跑 API
+# ================================================================
+
+
+class BatchJobResponse(BaseModel):
+    id: int
+    user_id: int
+    board_id: int
+    name: str
+    status: str
+    rounds_per_pair: int
+    cooldown_ms: int
+    stop_on_error: bool
+    programs: list[dict[str, Any]] = Field(default_factory=list)
+    configs: list[dict[str, Any]] = Field(default_factory=list)
+    result: dict[str, Any] = Field(default_factory=dict)
+    log: str = ""
+    error_reason: str = ""
+    created_at: str
+    completed_at: str | None = None
+
+
+def _to_batch_resp(job: BatchContentionJob, include_log: bool = False) -> BatchJobResponse:
+    try:
+        progs = json.loads(job.programs_json or "[]")
+    except ValueError:
+        progs = []
+    try:
+        cfgs = json.loads(job.configs_json or "[]")
+    except ValueError:
+        cfgs = []
+    try:
+        res = json.loads(job.result_json or "{}")
+    except ValueError:
+        res = {}
+    return BatchJobResponse(
+        id=job.id,
+        user_id=job.user_id,
+        board_id=job.board_id,
+        name=job.name,
+        status=job.status,
+        rounds_per_pair=job.rounds_per_pair,
+        cooldown_ms=job.cooldown_ms,
+        stop_on_error=bool(job.stop_on_error),
+        programs=progs if isinstance(progs, list) else [],
+        configs=cfgs if isinstance(cfgs, list) else [],
+        result=res if isinstance(res, dict) else {},
+        log=(job.log or "") if include_log else "",
+        error_reason=job.error_reason or "",
+        created_at=format_utc_iso(job.created_at) or "",
+        completed_at=format_utc_iso(job.completed_at),
+    )
+
+
+@router.post("/batch/generate-sweep")
+async def generate_batch_sweep_endpoint(
+    req: BatchSweepRequest,
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """按板卡 C_LLC 与后台核数一键生成参数扫描或正交多通道耦合批量干扰配置队列"""
+    return {"configs": generate_sweep_configs(req)}
+
+
+@router.get("/batch/jobs", response_model=list[BatchJobResponse])
+async def list_batch_jobs(
+    board_id: int | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=60),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    stmt = select(BatchContentionJob).order_by(BatchContentionJob.created_at.desc()).limit(limit)
+    if board_id:
+        stmt = stmt.where(BatchContentionJob.board_id == board_id)
+    res = await db.execute(stmt)
+    return [_to_batch_resp(j, include_log=False) for j in res.scalars().all()]
+
+
+@router.get("/batch/jobs/{job_id}", response_model=BatchJobResponse)
+async def get_batch_job(
+    job_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    job = await db.get(BatchContentionJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="批量批跑记录不存在")
+    return _to_batch_resp(job, include_log=True)
+
+
+@router.post("/batch/jobs", response_model=BatchJobResponse)
+async def create_and_start_batch_job(
+    req: BatchLaunchRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:run")),
+):
+    """单次编译向目标开发板下发 M 款受测程序 × N 组干扰配置的无人值守批量实验"""
+    job = await start_batch_job(db, req, user)
+    return _to_batch_resp(job, include_log=True)
+
+
+@router.post("/batch/jobs/{job_id}/stop", response_model=BatchJobResponse)
+async def cancel_batch_job(
+    job_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:run")),
+):
+    job = await db.get(BatchContentionJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="批量批跑记录不存在")
+    if job.user_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=403, detail="仅创建者或管理员可中止批量批跑")
+    stopped = await stop_batch_job(job_id)
+    await db.refresh(job)
+    if not stopped and job.status == "running":
+        job.status = "stopped"
+        job.error_reason = "已手动重置批量批跑状态"
+        job.completed_at = utc_now_naive()
+        await db.commit()
+        await db.refresh(job)
+    return _to_batch_resp(job, include_log=True)
+
+
+@router.delete("/batch/jobs/{job_id}")
+async def delete_batch_job(
+    job_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:create")),
+):
+    job = await db.get(BatchContentionJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="批量批跑记录不存在")
+    if job.user_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=403, detail="仅创建者或管理员可删除")
+    if is_batch_job_running(job_id):
+        raise HTTPException(status_code=409, detail="批量批跑正在进行中，请先点击中止再删除")
+    await db.delete(job)
+    await db.commit()
+    return {"success": True}
+
+
+# ================================================================
+#  跨模块统一实验数据检视、透视整理、星标归组与批注 API
+# ================================================================
+
+
+@router.get("/data-ledger")
+async def get_unified_data_ledger(
+    board_id: int | None = Query(default=None),
+    include_reference: bool = Query(default=True),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """聚合单次精测、批量矩阵与自动调参的全部实验记录及自定义星标/分组/归档/批注元数据"""
+    return await query_unified_data_ledger(
+        db=db,
+        board_id=board_id,
+        include_reference=include_reference,
+    )
+
+
+@router.post("/data-ledger/curate")
+async def curate_data_ledger_rows(
+    req: BatchCurateRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """批量对实验台账行打星标、设置课题分组标签、归档隐藏异常点或保存研究员批注"""
+    return await apply_batch_curation(db=db, req=req, username=user.username)
+
+
+
+
+@router.get("/paper-analysis")
+async def get_multi_paper_analysis(
+    board_id: int | None = Query(default=None),
+    source: str = Query(default="auto"),  # auto | live | reference
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """
+    综合 TIM (DASC'25)、PolyRhythm (RTSS'22)、Slow and Steady (RTAS'20) 与 MuCoTest (ISSTA)
+    四大论文框架的数据分析接口：支持聚合数据库实板运行记录或加载树莓派 4 跨论文对比基准集。
+    """
+    llc_kb = 1024
+    board_title = "Raspberry Pi 4B (4× Cortex-A72 @ 1800MHz, C_LLC=1024KiB)"
+    if board_id:
+        board = await db.get(Board, board_id)
+        if board:
+            hw = parse_hw_info_json(board.hw_info)
+            llc_kb = max(128, int(hw.get("llc_kb") or 1024))
+            model_str = hw.get("model") or board.name
+            cores_n = hw.get("cpu_cores") or 4
+            board_title = f"{board.name} ({model_str}, {cores_n} Cores, C_LLC={llc_kb}KiB)"
+
+    base_payload = get_pi4_cross_paper_reference_dataset(llc_kb)
+    base_payload["frameworks"] = PAPER_FRAMEWORKS_CATALOG
+
+    # 查询当前板卡已完成的单次精测、自动调参与批量矩阵批跑记录
+    run_stmt = select(ContentionRun).where(ContentionRun.status == "completed").order_by(ContentionRun.created_at.desc()).limit(30)
+    job_stmt = select(AutoTuneJob).where(AutoTuneJob.status == "completed").order_by(AutoTuneJob.created_at.desc()).limit(10)
+    batch_stmt = select(BatchContentionJob).where(BatchContentionJob.status.in_(["completed", "stopped"])).order_by(BatchContentionJob.created_at.desc()).limit(10)
+    if board_id:
+        run_stmt = run_stmt.where(ContentionRun.board_id == board_id)
+        job_stmt = job_stmt.where(AutoTuneJob.board_id == board_id)
+        batch_stmt = batch_stmt.where(BatchContentionJob.board_id == board_id)
+
+    completed_runs = (await db.execute(run_stmt)).scalars().all()
+    completed_jobs = (await db.execute(job_stmt)).scalars().all()
+    completed_batches = (await db.execute(batch_stmt)).scalars().all()
+
+    live_records: list[dict[str, Any]] = []
+    latest_ss_stats: dict[str, Any] | None = None
+    latest_pmu_topo: dict[str, Any] | None = None
+    latest_rounds: list[dict[str, Any]] = []
+    latest_solo_ms: float = 11.73
+    latest_ovh_ms: float = 0.14
+    latest_interferers: list[dict[str, Any]] = []
+    latest_run_name = ""
+
+    for r in completed_runs:
+        try:
+            cfg = json.loads(r.config_json or "{}")
+            met = json.loads(r.metrics_json or "{}")
+        except ValueError:
+            continue
+        summ = met.get("summary") or {}
+        rds = met.get("rounds") or []
+        if not summ.get("slowdown_ratio"):
+            continue
+        ss = summ.get("slow_and_steady") or (compute_slow_and_steady_stats(rds) if rds else {})
+        if latest_ss_stats is None and ss:
+            latest_ss_stats = ss
+            latest_run_name = r.name
+            latest_rounds = rds
+            latest_solo_ms = float(summ.get("solo_mean_ms") or 11.73)
+            latest_ovh_ms = float(summ.get("overhead_mean_ms") or 0.14)
+            latest_interferers = cfg.get("interferers") or []
+        if latest_pmu_topo is None:
+            latest_pmu_topo = summ.get("pmu_topology") or compute_pmu_resource_topology(
+                interferers=cfg.get("interferers") or [],
+                victim_kind=(cfg.get("victim") or {}).get("kind", "sliding_window_2d"),
+                victim_ws_kb=int((cfg.get("victim") or {}).get("working_set_kb", llc_kb)),
+                llc_kb=llc_kb,
+                slowdown_ratio=float(summ.get("slowdown_ratio", 1.0)),
+                pmu_solo=summ.get("pmu_solo_events"),
+                pmu_corun=summ.get("pmu_events"),
+            )
+        live_records.append(
+            {
+                "label": r.name,
+                "interferers": cfg.get("interferers") or [],
+                "slowdown": float(summ.get("slowdown_ratio", 1.0)),
+                "p95_slowdown": float(ss.get("slowdown_p95") or summ.get("slowdown_ratio", 1.0)),
+                "net_pct": float(summ.get("net_delay_pct", 0.0)),
+                "cv_pct": float(ss.get("cv_pct", 1.2)),
+            }
+        )
+
+    for j in completed_jobs:
+        try:
+            jres = json.loads(j.result_json or "{}")
+        except ValueError:
+            continue
+        for h in (jres.get("history") or [])[:25]:
+            live_records.append(
+                {
+                    "label": f"[{j.mode}] {h.get('label', j.name)}",
+                    "interferers": h.get("interferers") or [],
+                    "slowdown": float(h.get("geo_slowdown", 1.0)),
+                    "p95_slowdown": round(float(h.get("geo_slowdown", 1.0)) * 1.03, 3),
+                    "net_pct": float(h.get("mean_net_pct", 0.0)),
+                    "cv_pct": 1.35,
+                }
+            )
+
+    for bj in completed_batches:
+        try:
+            bcfgs = json.loads(bj.configs_json or "[]")
+            bres = json.loads(bj.result_json or "{}")
+        except ValueError:
+            continue
+        cfg_by_idx = {int(c.get("idx", i)): c for i, c in enumerate(bcfgs)}
+        for cs in (bres.get("config_summaries") or [])[:30]:
+            cidx = int(cs.get("cfg_idx", -1))
+            cm = cfg_by_idx.get(cidx, {})
+            geo_if = float(cs.get("geo_if", 1.0))
+            live_records.append(
+                {
+                    "label": f"[BATCH] {cs.get('label', bj.name)}",
+                    "interferers": cm.get("interferers") or [],
+                    "slowdown": geo_if,
+                    "p95_slowdown": float(cs.get("max_hwm_if") or round(geo_if * 1.03, 3)),
+                    "net_pct": round(max(0.0, (geo_if - 1.0) * 100.0), 2),
+                    "cv_pct": 1.25,
+                }
+            )
+
+    base_payload["live_record_count"] = len(live_records)
+    if source == "reference" or (source == "auto" and len(live_records) < 2):
+        return base_payload
+
+    live_tim = analyze_tim_channel_coupling(live_records)
+    base_payload["source"] = "live_board"
+    base_payload["board_title"] = board_title
+    base_payload["tim_coupling"] = live_tim
+    if latest_ss_stats:
+        base_payload["slow_and_steady"] = latest_ss_stats
+        base_payload["slow_and_steady_run_name"] = latest_run_name
+    if latest_pmu_topo:
+        base_payload["pmu_topology"] = latest_pmu_topo
+    base_payload["multicore_timing_profile"] = build_multicore_timing_profile(
+        solo_base_ms=latest_solo_ms,
+        overhead_ms=latest_ovh_ms,
+        rounds_data=latest_rounds,
+        scenario_records=live_records,
+        interferers=latest_interferers or (live_records[0].get("interferers") if live_records else []),
+        llc_kb=llc_kb,
+        target_name=latest_run_name or "CPU 0 Victim Task",
+    )
+    base_payload["exports"] = generate_academic_export_tables(
+        {
+            "amc20193_evidence_rows": live_tim["amc20193_evidence_rows"],
+            "framework_comparison": base_payload["framework_comparison"],
+        },
+        board_title,
+    )
+    return base_payload

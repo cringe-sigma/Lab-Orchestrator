@@ -53,3 +53,47 @@ class AutoTuneJob(Base):
 
     created_at = Column(DateTime, default=datetime.utcnow)
     completed_at = Column(DateTime, nullable=True)
+
+
+class BatchContentionJob(Base):
+    """M 款被测程序 × N 组多核干扰配置/参数扫描的板端无人值守批量批跑任务"""
+    __tablename__ = "batch_contention_jobs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, index=True, nullable=False)
+    board_id = Column(Integer, index=True, nullable=False)
+    name = Column(String(200), nullable=False)
+    status = Column(String(20), default="running")  # running | completed | failed | stopped
+
+    rounds_per_pair = Column(Integer, default=6)
+    cooldown_ms = Column(Integer, default=200)
+    stop_on_error = Column(Boolean, default=False)
+
+    # M 款受测程序元数据 JSON
+    programs_json = Column(Text, default="[]")
+    # N 组排队干扰配置清单 JSON
+    configs_json = Column(Text, default="[]")
+    # 实时批跑进度、M×N 二维结果矩阵与扁平化 HWM/P95/ΔT 汇总行 JSON
+    result_json = Column(Text, default="{}")
+    log = Column(Text, default="")
+    error_reason = Column(Text, default="")
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    completed_at = Column(DateTime, nullable=True)
+
+
+class ExperimentCuration(Base):
+    """实验数据统一整理元数据（星标精选、课题实验分组标签、异常废片归档与研究员批注）"""
+    __tablename__ = "experiment_curations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    # 归一化数据行唯一键，如 single:12 / batch:5:p0:c2 / autotune:3:e4:p1 / ref:2
+    row_uid = Column(String(160), unique=True, index=True, nullable=False)
+    starred = Column(Boolean, default=False)
+    archived = Column(Boolean, default=False)
+    dataset_group = Column(String(120), default="")
+    note = Column(Text, default="")
+    updated_by = Column(String(80), default="")
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+

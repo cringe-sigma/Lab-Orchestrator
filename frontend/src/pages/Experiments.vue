@@ -321,21 +321,36 @@ function boardNameOf(boardId: number): string {
 
 <template>
   <div class="experiments-page">
-    <div class="page-header">
+    <!-- 结构化多核争用矩阵批跑快捷直达栏 -->
+    <div class="batch-redirect-card card">
       <div>
-        <h2>🧪 实验管理（支持后台长任务与实时步骤监控）</h2>
-        <p class="sub-hint">实验启动后在服务端后台异步运行并自动锁定目标板卡（单步支持最长 10 分钟，不受浏览器 60s 请求限制）</p>
+        <div class="inst-eyebrow">STRUCTURED MULTICORE CONTENTION BATCH MATRIX</div>
+        <h3>需要开展「M 款受测 C 程序 × N 组多核干扰负载 / 参数梯度扫描」批量实验？</h3>
+        <p>
+          多核共享存储争用矩阵批跑台支持单次 <code>/dev/shm</code> 编译、按 <code>C_LLC</code> 自动生成核数梯度 / 工作集扫描 / 占空比步进 / 正交多通道耦合队列，自动统计去极值 <code>IF</code>、<code>P95</code> 与观测高水位 <code>HWM</code> 并导出全量 CSV。
+        </p>
+      </div>
+      <router-link :to="{ path: '/contention', query: { tab: 'batch' } }" class="btn-goto-batch">
+        进入多核批量干扰批跑台 →
+      </router-link>
+    </div>
+
+    <div class="page-header card">
+      <div>
+        <div class="inst-eyebrow">GENERAL BOARD SHELL &amp; FIRMWARE PIPELINE</div>
+        <h2>通用板端命令与脚本批处理流水线</h2>
+        <p class="sub-hint">用于多步自定义编译、环境预检或固件脚本在服务端后台顺序执行（自动独占锁定目标板卡并暂停后台 SSH 巡检）</p>
       </div>
       <div class="header-btns">
-        <button class="btn-sm" @click="loadAll">🔄 刷新</button>
+        <button class="btn-sm" @click="loadAll">刷新状态</button>
         <button class="btn-primary" @click="showForm = !showForm">
-          {{ showForm ? '收起表单' : '+ 新建实验' }}
+          {{ showForm ? '收起流水线表单' : '+ 新建脚本流水线' }}
         </button>
       </div>
     </div>
 
     <div v-if="pageError" class="top-err-banner">
-      <span>❌ {{ pageError }}</span>
+      <span>[ERROR] {{ pageError }}</span>
       <button class="btn-close-err" @click="pageError = ''">✕</button>
     </div>
 
@@ -343,26 +358,26 @@ function boardNameOf(boardId: number): string {
     <div v-if="showForm" class="exp-form card">
       <div class="form-row-3">
         <div class="form-group">
-          <label>目标板子 *</label>
+          <label>目标硬件节点 *</label>
           <select v-model.number="form.board_id">
-            <option :value="0" disabled>选择板子</option>
+            <option :value="0" disabled>选择开发板</option>
             <option v-for="b in boards" :key="b.id" :value="b.id">
-              {{ b.name }} ({{ b.status }}{{ b.locked_by_name ? ' · 🔒' + b.locked_by_name : '' }})
+              {{ b.name }} ({{ b.status }}{{ b.locked_by_name ? ' · 锁定:' + b.locked_by_name : '' }})
             </option>
           </select>
         </div>
         <div class="form-group">
           <label>从预置模板快速填充（选填）</label>
           <select v-model="selectedTemplateKey" @change="applyTemplate">
-            <option value="">— 自定义空白实验 —</option>
+            <option value="">— 自定义空白流水线 —</option>
             <option v-for="t in templates" :key="t.key" :value="t.key">
-              {{ t.name }} {{ t.risk_level === 'high' ? '⚠️高危' : '' }}
+              {{ t.name }} {{ t.risk_level === 'high' ? '[高危操作]' : '' }}
             </option>
           </select>
         </div>
         <div class="form-group">
-          <label>实验名称 *</label>
-          <input v-model="form.name" placeholder="如: RPi4 定频与争用基准测量" />
+          <label>流水线任务名称 *</label>
+          <input v-model="form.name" placeholder="如: RPi4 定频环境预检与基准编译" />
         </div>
       </div>
 
@@ -434,8 +449,8 @@ function boardNameOf(boardId: number): string {
             <span class="exp-name">{{ exp.name }}</span>
             <span class="exp-board">{{ boardNameOf(exp.board_id) }}</span>
             <span class="step-count-tag">{{ parseSteps(exp.steps).length }} 步</span>
-            <span v-if="exp.is_ai_driven" class="ai-tag">🤖 AI 生成</span>
-            <span v-if="exp.has_dangerous_steps" class="danger-tag">⚠️ 含高危步骤</span>
+            <span v-if="exp.is_ai_driven" class="ai-tag">AI 编排</span>
+            <span v-if="exp.has_dangerous_steps" class="danger-tag">高危步骤</span>
           </div>
           <span class="exp-status" :class="exp.status">
             {{ statusMap[exp.status] || exp.status }}
@@ -443,14 +458,14 @@ function boardNameOf(boardId: number): string {
         </div>
         <div class="exp-desc" v-if="exp.description">{{ exp.description }}</div>
         <div class="exp-summary" v-if="exp.result_summary">
-          📌 {{ exp.result_summary }}
+          [STATUS] {{ exp.result_summary }}
         </div>
         <div class="exp-actions">
           <span class="exp-time">创建于 {{ new Date(exp.created_at).toLocaleString() }}</span>
           <div class="exp-btns">
-            <button class="btn-sm" @click="viewDetail(exp)">📋 实时输出与步骤</button>
+            <button class="btn-sm" @click="viewDetail(exp)">实时输出与步骤</button>
             <button class="btn-sm" @click="cloneIntoForm(exp)" title="复制步骤修改为新实验">
-              📑 复制修改
+              复制修改
             </button>
 
             <button
@@ -459,7 +474,7 @@ function boardNameOf(boardId: number): string {
               :disabled="stoppingId === exp.id"
               @click="handleStopExperiment(exp)"
             >
-              {{ stoppingId === exp.id ? '停止中...' : '⏹ 停止运行' }}
+              {{ stoppingId === exp.id ? '停止中...' : '中止运行' }}
             </button>
             <button
               v-else-if="canEditOrRun(exp)"
@@ -467,7 +482,7 @@ function boardNameOf(boardId: number): string {
               :disabled="startingId === exp.id"
               @click="requestRunExperiment(exp)"
             >
-              {{ startingId === exp.id ? '启动中...' : exp.status === 'pending' ? '▶ 运行' : '↻ 重新运行' }}
+              {{ startingId === exp.id ? '启动中...' : exp.status === 'pending' ? '执行流水线' : '重新执行' }}
             </button>
 
             <button
@@ -476,7 +491,7 @@ function boardNameOf(boardId: number): string {
               @click="handleDeleteExperiment(exp)"
               title="删除该实验记录"
             >
-              🗑
+              删除
             </button>
           </div>
         </div>
@@ -486,7 +501,7 @@ function boardNameOf(boardId: number): string {
     <!-- 高危操作双重确认弹窗 -->
     <div v-if="confirmExp" class="modal-overlay" @click.self="confirmExp = null">
       <div class="modal danger-modal">
-        <h3>⚠️ 高危实验操作双重确认</h3>
+        <h3>[HIGH-RISK] 高危实验操作双重确认</h3>
         <p>实验 <strong>{{ confirmExp.name }}</strong> 包含以下高危步骤：</p>
         <ul class="warn-list">
           <li v-for="(w, i) in confirmExp.dangerous_warnings" :key="i">{{ w }}</li>
@@ -548,11 +563,11 @@ function boardNameOf(boardId: number): string {
               <span class="step-badge" :class="s.status || 'pending'">
                 {{
                   s.status === 'done'
-                    ? '✅ 完成'
+                    ? '[DONE] 完成'
                     : s.status === 'running'
-                      ? '⏳ 正在板端执行...'
+                      ? '[RUNNING] 正在板端执行...'
                       : s.status === 'failed'
-                        ? '❌ 失败'
+                        ? '[FAILED] 失败'
                         : '待执行'
                 }}
               </span>
@@ -571,7 +586,7 @@ function boardNameOf(boardId: number): string {
             :disabled="stoppingId === detailExp.id"
             @click="handleStopExperiment(detailExp)"
           >
-            {{ stoppingId === detailExp.id ? '正在停止...' : '⏹ 立即停止运行' }}
+            {{ stoppingId === detailExp.id ? '正在中止...' : '立即中止运行' }}
           </button>
           <button class="btn-primary" @click="detailExp = null">关闭窗口（后台继续运行）</button>
         </div>
@@ -581,86 +596,97 @@ function boardNameOf(boardId: number): string {
 </template>
 
 <style scoped>
-.page-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
-.sub-hint { font-size: 12px; color: #718096; margin-top: 4px; }
-.header-btns { display: flex; gap: 10px; }
-.card { background: #fff; border-radius: 10px; padding: 20px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06); margin-bottom: 16px; }
+.inst-eyebrow { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.7px; color: #64748b; margin-bottom: 3px; }
+.batch-redirect-card { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; border-top: 3px solid #1e3a5f !important; background: #f8fafc !important; }
+.batch-redirect-card h3 { font-size: 14.5px; color: #0f172a; margin-bottom: 4px; }
+.batch-redirect-card p { font-size: 12.5px; color: #475569; max-width: 820px; line-height: 1.5; }
+.batch-redirect-card code { background: #ffffff; border: 1px solid #cbd5e1; padding: 0 5px; border-radius: 2px; font-family: 'Consolas', monospace; color: #0f172a; }
+.btn-goto-batch { background: #1e3a5f; color: #ffffff; text-decoration: none; padding: 8px 16px; border-radius: 3px; font-size: 12.5px; font-weight: 700; white-space: nowrap; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.btn-goto-batch:hover { background: #0f172a; }
 
-.top-err-banner { background: #fdecea; color: #b71c1c; border: 1px solid #f5c6cb; padding: 10px 14px; border-radius: 8px; font-size: 13px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.btn-close-err { background: none; border: none; color: #b71c1c; cursor: pointer; font-size: 15px; }
+.page-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.page-header h2 { font-size: 16.5px; color: #0f172a; }
+.sub-hint { font-size: 12px; color: #64748b; margin-top: 3px; }
+.header-btns { display: flex; gap: 8px; }
+.card { background: #ffffff; border-radius: 4px; padding: 14px 16px; box-shadow: none; border: 1px solid #cfd7e3; margin-bottom: 12px; }
 
-.exp-form { display: flex; flex-direction: column; gap: 14px; }
-.form-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+.top-err-banner { background: #fef2f2; color: #991b1b; border: 1px solid #fca5a5; padding: 8px 12px; border-radius: 3px; font-size: 12.5px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.btn-close-err { background: none; border: none; color: #991b1b; cursor: pointer; font-size: 14px; }
+
+.exp-form { display: flex; flex-direction: column; gap: 12px; }
+.form-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
 .form-group { display: flex; flex-direction: column; gap: 4px; }
-.form-group label { font-size: 13px; color: #666; }
-.form-group input, .form-group select { padding: 8px 10px; border: 1px solid #ddd; border-radius: 6px; font-size: 14px; }
+.form-group label { font-size: 12px; font-weight: 600; color: #334155; }
+.form-group input, .form-group select { padding: 6px 9px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 12.5px; }
 
-.steps-editor { background: #f8f9fb; padding: 14px; border-radius: 8px; border: 1px solid #eee; display: flex; flex-direction: column; gap: 8px; }
-.steps-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
-.steps-header label { font-size: 13px; font-weight: 600; color: #444; }
+.steps-editor { background: #f8fafc; padding: 12px; border-radius: 3px; border: 1px solid #cbd5e1; display: flex; flex-direction: column; gap: 8px; }
+.steps-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px; }
+.steps-header label { font-size: 12px; font-weight: 700; color: #1e293b; }
 .step-edit-row { display: flex; gap: 8px; align-items: center; }
-.step-idx { font-size: 12px; font-weight: 600; color: #666; width: 24px; }
-.action-select { padding: 7px 8px; border: 1px solid #ddd; border-radius: 6px; font-size: 13px; width: 140px; }
-.cmd-input { flex: 2; padding: 7px 10px; border: 1px solid #ddd; border-radius: 6px; font-family: 'Consolas', monospace; font-size: 13px; }
-.note-input { flex: 1; padding: 7px 10px; border: 1px solid #ddd; border-radius: 6px; font-size: 13px; }
-.btn-remove { background: #fff; border: 1px solid #ddd; color: #999; width: 28px; height: 28px; border-radius: 4px; cursor: pointer; }
-.btn-remove:hover:not(:disabled) { color: #e74c3c; border-color: #e74c3c; }
+.step-idx { font-size: 12px; font-weight: 700; color: #475569; width: 24px; font-family: 'Consolas', monospace; }
+.action-select { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 12.5px; width: 140px; background: #fff; }
+.cmd-input { flex: 2; padding: 6px 9px; border: 1px solid #cbd5e1; border-radius: 3px; font-family: 'Consolas', monospace; font-size: 12.5px; }
+.note-input { flex: 1; padding: 6px 9px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 12.5px; }
+.btn-remove { background: #fff; border: 1px solid #cbd5e1; color: #64748b; width: 28px; height: 28px; border-radius: 3px; cursor: pointer; }
+.btn-remove:hover:not(:disabled) { color: #991b1b; border-color: #991b1b; }
 
-.exp-list { display: flex; flex-direction: column; gap: 12px; }
+.exp-list { display: flex; flex-direction: column; gap: 10px; }
 .exp-header { display: flex; justify-content: space-between; align-items: center; }
 .exp-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.exp-name { font-weight: 600; font-size: 15px; }
-.exp-board { font-size: 12px; color: #666; background: #f0f2f5; padding: 2px 8px; border-radius: 4px; }
-.step-count-tag { font-size: 11px; color: #1967d2; background: #e8f0fe; padding: 2px 8px; border-radius: 10px; }
-.ai-tag { font-size: 11px; color: #6a1b9a; background: #f3e5f5; padding: 2px 8px; border-radius: 10px; }
-.danger-tag { font-size: 11px; color: #c0392b; background: #fdecea; padding: 2px 8px; border-radius: 10px; font-weight: 600; }
+.exp-name { font-weight: 700; font-size: 14px; color: #0f172a; }
+.exp-board { font-size: 11.5px; color: #334155; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 1px 7px; border-radius: 2px; font-family: 'Consolas', monospace; }
+.step-count-tag { font-size: 11px; color: #1e3a8a; background: #dbeafe; padding: 1px 7px; border-radius: 2px; font-family: 'Consolas', monospace; font-weight: 700; }
+.ai-tag { font-size: 11px; color: #4c1d95; background: #ede9fe; padding: 1px 7px; border-radius: 2px; font-weight: 700; }
+.danger-tag { font-size: 11px; color: #991b1b; background: #fee2e2; padding: 1px 7px; border-radius: 2px; font-weight: 700; }
 
-.exp-status { font-size: 12px; padding: 2px 10px; border-radius: 10px; font-weight: 600; }
-.exp-status.pending { background: #fff3cd; color: #856404; }
-.exp-status.running { background: #cce5ff; color: #004085; }
-.exp-status.completed { background: #d4edda; color: #155724; }
-.exp-status.failed { background: #f8d7da; color: #721c24; }
+.exp-status { font-size: 11.5px; padding: 2px 8px; border-radius: 2px; font-weight: 700; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.exp-status.pending { background: #fef3c7; color: #92400e; }
+.exp-status.running { background: #dbeafe; color: #1e40af; }
+.exp-status.completed { background: #dcfce7; color: #166534; }
+.exp-status.failed { background: #fee2e2; color: #991b1b; }
 
-.exp-desc { font-size: 13px; color: #777; margin-top: 6px; }
-.exp-summary { font-size: 12px; color: #2c5282; background: #f0f7ff; padding: 5px 10px; border-radius: 6px; margin-top: 8px; }
-.exp-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; flex-wrap: wrap; gap: 8px; }
-.exp-time { font-size: 12px; color: #aaa; }
-.exp-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.exp-desc { font-size: 12.5px; color: #475569; margin-top: 5px; }
+.exp-summary { font-size: 12px; color: #1e3a8a; background: #f8fafc; border: 1px solid #dbeafe; padding: 4px 9px; border-radius: 3px; margin-top: 7px; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.exp-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 9px; flex-wrap: wrap; gap: 8px; }
+.exp-time { font-size: 11.5px; color: #64748b; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.exp-btns { display: flex; gap: 6px; flex-wrap: wrap; }
 
-.btn-sm { background: #f0f2f5; border: 1px solid #ddd; padding: 5px 12px; border-radius: 4px; font-size: 13px; cursor: pointer; }
-.btn-run { background: #1a1a2e; color: #fff; border: none; }
-.btn-run:disabled { background: #999; cursor: wait; }
-.btn-stop { background: #c0392b; color: #fff; border: none; font-weight: 600; }
-.btn-del { color: #e74c3c; border-color: #f5b7b1; background: #fff; }
-.btn-primary { background: #1a1a2e; color: #fff; border: none; padding: 8px 18px; border-radius: 6px; cursor: pointer; font-size: 14px; }
-.btn-primary:disabled { background: #aaa; cursor: not-allowed; }
-.btn-danger { background: #c0392b; color: #fff; border: none; padding: 8px 18px; border-radius: 6px; cursor: pointer; font-weight: 600; }
-.btn-danger:disabled { background: #f5b7b1; cursor: not-allowed; }
+.btn-sm { background: #f8fafc; border: 1px solid #cbd5e1; color: #1e293b; padding: 4px 10px; border-radius: 3px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.btn-sm:hover { background: #eef2f6; border-color: #94a3b8; }
+.btn-run { background: #1e3a5f; color: #fff; border-color: #1e3a5f; }
+.btn-run:disabled { background: #94a3b8; cursor: wait; }
+.btn-stop { background: #991b1b; color: #fff; border-color: #991b1b; font-weight: 700; }
+.btn-del { color: #991b1b; border-color: #fca5a5; background: #fff5f5; }
+.btn-primary { background: #1e3a5f; color: #fff; border: 1px solid #1e3a5f; padding: 6px 14px; border-radius: 3px; cursor: pointer; font-size: 12.5px; font-weight: 700; }
+.btn-primary:disabled { background: #94a3b8; border-color: #94a3b8; cursor: not-allowed; }
+.btn-danger { background: #991b1b; color: #fff; border: 1px solid #991b1b; padding: 6px 14px; border-radius: 3px; cursor: pointer; font-weight: 700; font-size: 12.5px; }
+.btn-danger:disabled { background: #fca5a5; cursor: not-allowed; }
 
-.modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; justify-content: center; align-items: center; z-index: 300; }
-.modal { background: #fff; padding: 24px; border-radius: 12px; width: 720px; max-width: 94vw; max-height: 84vh; overflow-y: auto; }
-.danger-modal { border-top: 4px solid #c0392b; }
+.modal-overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); display: flex; justify-content: center; align-items: center; z-index: 300; }
+.modal { background: #fff; padding: 18px 20px; border-radius: 4px; border: 1px solid #94a3b8; border-top: 3px solid #1e3a5f; width: 720px; max-width: 94vw; max-height: 84vh; overflow-y: auto; }
+.danger-modal { border-top-color: #991b1b; }
 .detail-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-.modal-desc { color: #888; font-size: 13px; margin-bottom: 12px; }
-.modal-section { margin-bottom: 14px; font-size: 14px; }
-.summary-bar { background: #f5f9ff; border: 1px solid #d0e3ff; padding: 8px 12px; border-radius: 6px; font-size: 13px; color: #0d47a1; }
+.modal-desc { color: #64748b; font-size: 12.5px; margin-bottom: 12px; }
+.modal-section { margin-bottom: 14px; font-size: 13px; }
+.summary-bar { background: #f8fafc; border: 1px solid #cbd5e1; padding: 7px 10px; border-radius: 3px; font-size: 12.5px; color: #1e3a8a; }
 
-.step-detail-card { border: 1px solid #eee; border-radius: 8px; padding: 10px 12px; margin-top: 8px; background: #fafafa; }
-.step-detail-card.running-card { border-color: #64b5f6; background: #f0f8ff; }
-.step-detail-card.failed-card { border-color: #ef9a9a; background: #fff8f8; }
-.step-detail-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
-.step-badge.running { color: #1565c0; font-weight: 700; }
-.step-badge.done { color: #2e7d32; font-weight: 600; }
-.step-badge.failed { color: #c62828; font-weight: 600; }
-.step-cmd code { font-family: 'Consolas', monospace; font-size: 12px; color: #333; }
-.output-line { background: #1a1a2e; color: #a8ffbf; padding: 8px 12px; border-radius: 6px; font-size: 12px; margin-top: 6px; white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow-y: auto; }
+.step-detail-card { border: 1px solid #e2e8f0; border-radius: 3px; padding: 9px 11px; margin-top: 8px; background: #f8fafc; }
+.step-detail-card.running-card { border-color: #38bdf8; background: #f0f9ff; }
+.step-detail-card.failed-card { border-color: #fca5a5; background: #fef2f2; }
+.step-detail-head { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 4px; }
+.step-badge { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 11.5px; }
+.step-badge.running { color: #0369a1; font-weight: 700; }
+.step-badge.done { color: #166534; font-weight: 700; }
+.step-badge.failed { color: #991b1b; font-weight: 700; }
+.step-cmd code { font-family: 'Consolas', monospace; font-size: 12px; color: #0f172a; }
+.output-line { background: #0f172a; color: #e2e8f0; padding: 8px 10px; border-radius: 3px; font-size: 11.5px; font-family: 'Consolas', monospace; margin-top: 6px; white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow-y: auto; }
 
-.warn-list { margin: 10px 0; padding-left: 20px; color: #c0392b; font-size: 13px; }
-.plan-preview { background: #f8f9fa; padding: 10px 12px; border-radius: 6px; font-size: 12px; margin-bottom: 12px; }
+.warn-list { margin: 10px 0; padding-left: 20px; color: #991b1b; font-size: 12.5px; }
+.plan-preview { background: #f8fafc; border: 1px solid #e2e8f0; padding: 8px 10px; border-radius: 3px; font-size: 12px; margin-bottom: 10px; }
 .preview-step { margin-bottom: 4px; }
-.confirm-prompt { font-size: 13px; color: #333; margin-bottom: 8px; }
-.confirm-input { width: 100%; padding: 9px 12px; border: 1px solid #e74c3c; border-radius: 6px; font-size: 14px; margin-bottom: 8px; }
-.modal-footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; }
-.error-msg { color: #e74c3c; font-size: 13px; }
-.loading, .empty { text-align: center; padding: 50px; color: #888; }
+.confirm-prompt { font-size: 12.5px; color: #1e293b; margin-bottom: 8px; }
+.confirm-input { width: 100%; padding: 7px 10px; border: 1px solid #dc2626; border-radius: 3px; font-size: 13px; margin-bottom: 8px; }
+.modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.error-msg { color: #991b1b; font-size: 12.5px; }
+.loading, .empty { text-align: center; padding: 40px; color: #64748b; font-size: 13px; }
 </style>

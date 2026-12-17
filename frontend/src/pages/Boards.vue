@@ -444,10 +444,10 @@ function formatHeartbeatAgo(isoStr: string | null): string {
     <div class="top-hero card">
       <div class="hero-main">
         <div>
-          <h2>📟 SSH 开发板自动维护中心</h2>
+          <h2>受测硬件节点与 SSH 遥测控制台</h2>
           <p class="hero-sub">
             <span class="pulse-dot" :class="{ paused: !liveRefresh }"></span>
-            服务端每 20s 自动同步本机 <code>~/.ssh/config</code> 并采集板端硬件/温度/定频遥测；板卡独占锁定期自动静默防干扰
+            服务端每 20s 同步本机 <code>~/.ssh/config</code> 并采集板端架构/温度/定频遥测；节点独占测量期自动静默防干扰
           </p>
         </div>
         <div class="header-buttons">
@@ -456,39 +456,39 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             实时刷新
           </label>
           <button class="btn-sync" :disabled="syncingSsh" @click="handleSyncSsh">
-            {{ syncingSsh ? '⏳ 正在同步探测...' : '🔄 同步 ~/.ssh/config' }}
+            {{ syncingSsh ? '正在同步探测...' : '同步 ~/.ssh/config' }}
           </button>
-          <button class="btn-scan" @click="openLanScanner">📡 扫描直连网段</button>
+          <button class="btn-scan" @click="openLanScanner">网段扫描 (TCP/22)</button>
           <button class="btn-outline" @click="showAddForm = !showAddForm">
             {{ showAddForm ? '收起表单' : '+ 手动接入' }}
           </button>
-          <router-link to="/board-setup" class="btn-outline link-btn">🔌 接线向导</router-link>
+          <router-link to="/board-setup" class="btn-outline link-btn">接线配置说明</router-link>
         </div>
       </div>
 
-      <!-- 集群态势概览胶囊 -->
+      <!-- 集群态势概览栏 -->
       <div class="cluster-metrics">
         <div class="cm-item">
           <span class="cm-val">{{ stats.total }}</span>
-          <span class="cm-lbl">已纳管设备 ({{ stats.sshAuto }} 台来自 SSH Config)</span>
+          <span class="cm-lbl">纳管硬件节点 ({{ stats.sshAuto }} 台自 SSH Config)</span>
         </div>
         <div class="cm-item ok">
           <span class="cm-val">{{ stats.online }}</span>
-          <span class="cm-lbl">🟢 SSH 在线连通</span>
+          <span class="cm-lbl">ONLINE · SSH 在线连通</span>
         </div>
         <div class="cm-item perf">
           <span class="cm-val">{{ stats.perfReady }}</span>
-          <span class="cm-lbl">⚡ 定频 performance 就绪</span>
+          <span class="cm-lbl">FREQ-LOCKED · performance 定频就绪</span>
         </div>
         <div class="cm-item busy">
           <span class="cm-val">{{ stats.locked }}</span>
-          <span class="cm-lbl">🔒 独占实验中 (遥测已静默)</span>
+          <span class="cm-lbl">LOCKED · 独占实验中 (遥测已静默)</span>
         </div>
       </div>
 
-      <div v-if="syncBanner" class="sync-banner">✅ {{ syncBanner }}</div>
+      <div v-if="syncBanner" class="sync-banner">[OK] {{ syncBanner }}</div>
       <div v-if="apiErrorBanner" class="error-banner">
-        <span>❌ {{ apiErrorBanner }}</span>
+        <span>[ERR] {{ apiErrorBanner }}</span>
         <button class="btn-retry-once" @click="retryBackendConnection">单次重刷列表</button>
       </div>
     </div>
@@ -630,10 +630,10 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             <span class="board-status" :class="getStatusClass(board.status)">
               {{
                 {
-                  online: '🟢 在线',
-                  offline: '🔴 离线',
-                  busy: '🔒 独占中',
-                  error: '⚠️ 异常',
+                  online: 'ONLINE · 在线',
+                  offline: 'OFFLINE · 离线',
+                  busy: 'LOCKED · 独占中',
+                  error: 'ERROR · 异常',
                 }[board.status] || board.status
               }}
             </span>
@@ -655,7 +655,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             <code class="ssh-target">UART {{ board.serial_port }} @ {{ board.serial_baud }}bps</code>
           </template>
           <template v-else>
-            <code class="ssh-target">🌐 远程 HTTP 桥接</code>
+            <code class="ssh-target">HTTP Bridge</code>
           </template>
         </div>
 
@@ -676,7 +676,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
               LLC {{ board.hw_info.llc_kb }} KiB
             </span>
             <span v-if="board.hw_info.is_rt_kernel" class="chip chip-rt" :title="board.hw_info.kernel">
-              ⚡ PREEMPT_RT
+              PREEMPT_RT
             </span>
             <span v-else-if="board.hw_info.kernel" class="chip">
               Linux {{ board.hw_info.kernel }}
@@ -688,7 +688,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
         <!-- 多核争用实验核心三项实时遥测仪表 -->
         <div v-if="board.conn_type === 'ssh'" class="telemetry-grid">
           <div class="tele-cell" :class="tempStatusClass(board.hw_info?.temp_c)">
-            <span class="tele-label">🌡️ 芯片温度 (&lt;65°C)</span>
+            <span class="tele-label">SoC 温度 (&lt;65°C)</span>
             <span class="tele-val">
               {{ board.hw_info?.temp_c !== undefined ? `${board.hw_info.temp_c} °C` : '—' }}
             </span>
@@ -703,13 +703,13 @@ function formatHeartbeatAgo(isoStr: string | null): string {
                   : ''
             "
           >
-            <span class="tele-label">🎛️ 调频策略 (Governor)</span>
+            <span class="tele-label">CPUFreq Governor</span>
             <span class="tele-val">
               {{ board.hw_info?.governor || '—' }}
             </span>
           </div>
           <div class="tele-cell">
-            <span class="tele-label">💾 /dev/shm · 可用内存</span>
+            <span class="tele-label">/dev/shm · 可用内存</span>
             <span class="tele-val">
               <template v-if="board.hw_info?.shm_avail_mb !== undefined">
                 {{ board.hw_info.shm_avail_mb }}M / {{ board.hw_info.mem_avail_mb ?? '?' }}M
@@ -724,9 +724,9 @@ function formatHeartbeatAgo(isoStr: string | null): string {
           v-if="board.hw_info?.last_error && (board.status === 'offline' || board.status === 'error')"
           class="conn-error-box"
         >
-          <div class="ce-main">❌ 连接失败原因：{{ board.hw_info.last_error }}</div>
+          <div class="ce-main">[CONN-FAIL] 连接失败原因：{{ board.hw_info.last_error }}</div>
           <div class="ce-sub">
-            🛑 已自动停止后台重复重试 · 请确认板卡上电/网线/代理规则后点击下方「🔍 探测」执行单次重测
+            [CIRCUIT-BREAK] 已停止后台重复重试 · 确认硬件/路由/代理规则后点击下方「探测」执行单次重测
           </div>
         </div>
 
@@ -734,29 +734,29 @@ function formatHeartbeatAgo(isoStr: string | null): string {
         <div class="guard-strip" :class="{ locked: !!board.locked_by, halted: !!board.hw_info?.retry_halted }">
           <div class="guard-left">
             <span v-if="isLockedByMe(board)" class="lock-text me">
-              🔒 你正在独占锁定 · 后台 SSH 巡检已自动静默（防实验计时抖动）
+              [LOCKED] 当前用户独占锁定 · 后台 SSH 巡检已静默（防计时抖动）
             </span>
             <span v-else-if="isLockedByOther(board)" class="lock-text other">
-              🔒 {{ board.locked_by_name || '队友' }} 正在独占实验 · 后台遥测已静默保护
+              [LOCKED] {{ board.locked_by_name || '成员' }} 正在独占实验 · 后台遥测已静默保护
             </span>
             <span v-else-if="board.hw_info?.retry_halted" class="lock-text halted">
-              🛑 连接失败已熔断 · 后台不再自动重试（点击「🔍 探测」手动恢复）
+              [HALTED] 连接失败已熔断 · 后台暂停自动重试（点击「探测」手动恢复）
             </span>
             <span v-else-if="!board.auto_maintain" class="lock-text paused">
-              ⏸️ 已暂停后台自动巡检
+              [PAUSED] 已暂停后台自动巡检
             </span>
             <span v-else class="lock-text free">
-              🔓 空闲就绪 · 后台每 20s 自动巡检维护中
-              <template v-if="board.hw_info?.load_avg"> (Load: {{ board.hw_info.load_avg }})</template>
+              [READY] 空闲就绪 · 后台 20s 周期巡检中
+              <template v-if="board.hw_info?.load_avg"> | LoadAvg: {{ board.hw_info.load_avg }}</template>
             </span>
           </div>
           <span
             v-if="userStore.isAdmin || activeBookings.has(board.id)"
             class="booking-pill ok"
           >
-            {{ userStore.isAdmin && !activeBookings.has(board.id) ? '管理员免预约' : '已生效预约' }}
+            {{ userStore.isAdmin && !activeBookings.has(board.id) ? 'ADMIN 直连' : '预约生效中' }}
           </span>
-          <router-link v-else to="/calendar" class="booking-pill warn">去预约时段 →</router-link>
+          <router-link v-else to="/calendar" class="booking-pill warn">预约时段 →</router-link>
         </div>
 
         <!-- 按钮操作栏 -->
@@ -768,21 +768,21 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             @click="handleLock(board)"
             title="锁定后禁止他人操作，并自动暂停后台 SSH 轮询以确保零噪声计时"
           >
-            🔒 锁定独占
+            锁定独占
           </button>
           <button
             v-else-if="isLockedByMe(board)"
             class="btn-sm btn-unlock"
             @click="handleUnlock(board, false)"
           >
-            🔓 释放锁并恢复遥测
+            释放锁并恢复遥测
           </button>
           <button
             v-else-if="userStore.isAdmin"
             class="btn-sm btn-force-unlock"
             @click="handleUnlock(board, true)"
           >
-            ⚠️ 强制解锁
+            强制解锁
           </button>
 
           <!-- 终端与命令入口（队友锁定时隐藏防误触） -->
@@ -792,27 +792,27 @@ function formatHeartbeatAgo(isoStr: string | null): string {
               :to="'/ssh-terminal/' + board.id"
               class="btn-sm btn-terminal"
             >
-              💻 SSH 终端
+              SSH 终端
             </router-link>
             <router-link
               v-else-if="board.conn_type === 'serial'"
               :to="'/terminal/' + board.id"
               class="btn-sm btn-terminal"
             >
-              🖥️ 串口终端
+              串口终端
             </router-link>
             <router-link
               v-else-if="board.conn_type === 'remote'"
               :to="'/bridge-terminal/' + board.id"
               class="btn-sm btn-terminal"
             >
-              🌐 远程终端
+              远程终端
             </router-link>
             <button
               class="btn-sm"
               @click="execBoardId = execBoardId === board.id ? null : board.id; execHistory = []"
             >
-              ⌨️ 快捷命令
+              快捷命令
             </button>
           </template>
 
@@ -822,7 +822,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             @click="checkSingleBoard(board.id)"
             :title="board.locked_by ? '锁定期内禁止探测以免干扰实验' : '立即探测刷新硬件与温度遥测'"
           >
-            {{ probingId === board.id ? '探测中...' : '🔍 探测' }}
+            {{ probingId === board.id ? '探测中...' : '探测' }}
           </button>
 
           <button
@@ -832,7 +832,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             @click="handleToggleMaintain(board)"
             title="开启或暂停后台定时 SSH 心跳遥测"
           >
-            {{ board.auto_maintain ? '⏱ 自动巡检:开' : '⏸ 自动巡检:关' }}
+            {{ board.auto_maintain ? '巡检:开' : '巡检:关' }}
           </button>
 
           <button
@@ -841,7 +841,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             @click="openEditModal(board)"
             title="修改 IP、SSH 账号密码或连接方式"
           >
-            ✏️ 编辑
+            编辑
           </button>
 
           <button
@@ -850,7 +850,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             @click="deleteTarget = board; deletePassword = ''; deleteError = ''"
             title="移除该板卡"
           >
-            🗑
+            移除
           </button>
         </div>
 
@@ -936,10 +936,10 @@ function formatHeartbeatAgo(isoStr: string | null): string {
       <div class="scan-modal">
         <div class="scan-head">
           <div>
-            <h3>✏️ 编辑板卡配置 — #{{ editTarget.id }} {{ editTarget.name }}</h3>
-            <p>修改保存后将自动断开旧缓存会话并执行单次连通探测（密码留空则保留原密码）</p>
+            <h3>编辑节点连接配置 — #{{ editTarget.id }} {{ editTarget.name }}</h3>
+            <p>修改保存后自动断开旧缓存会话并执行单次连通探测（密码留空则保留原配置）</p>
           </div>
-          <button class="btn-sm" @click="editTarget = null">✕</button>
+          <button class="btn-sm" @click="editTarget = null">关闭</button>
         </div>
 
         <div class="form-row">
@@ -1065,40 +1065,38 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 </template>
 
 <style scoped>
-.card { background: #fff; border-radius: 12px; padding: 20px; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.06); margin-bottom: 16px; border: 1px solid #eef0f4; }
+.card { background: #fff; border-radius: 4px; padding: 16px 18px; box-shadow: none; margin-bottom: 14px; border: 1px solid #cfd7e3; }
 
 /* 顶部自动维护控制台 */
-.top-hero { background: linear-gradient(135deg, #ffffff 0%, #f7f9fc 100%); }
+.top-hero { background: #ffffff; border-top: 3px solid #1e3a5f; }
 .hero-main { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
-.hero-main h2 { font-size: 20px; color: #1a1a2e; margin-bottom: 6px; }
-.hero-sub { font-size: 13px; color: #5c6470; display: flex; align-items: center; gap: 8px; }
-.hero-sub code { background: #eef2f7; padding: 1px 6px; border-radius: 4px; font-size: 12px; color: #1a1a2e; }
+.hero-main h2 { font-size: 17px; color: #0f172a; margin-bottom: 5px; font-weight: 700; }
+.hero-sub { font-size: 12.5px; color: #475569; display: flex; align-items: center; gap: 8px; }
+.hero-sub code { background: #f1f5f9; border: 1px solid #cbd5e1; padding: 1px 5px; border-radius: 2px; font-size: 11.5px; color: #0f172a; font-family: 'Consolas', monospace; }
 
-.pulse-dot { width: 9px; height: 9px; border-radius: 50%; background: #27ae60; box-shadow: 0 0 0 0 rgba(39, 174, 96, 0.6); animation: pulse 2s infinite; flex-shrink: 0; }
-.pulse-dot.paused { background: #95a5a6; animation: none; }
-@keyframes pulse {
-  0% { box-shadow: 0 0 0 0 rgba(39, 174, 96, 0.5); }
-  70% { box-shadow: 0 0 0 7px rgba(39, 174, 96, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(39, 174, 96, 0); }
-}
+.pulse-dot { width: 8px; height: 8px; border-radius: 2px; background: #15803d; flex-shrink: 0; }
+.pulse-dot.paused { background: #94a3b8; }
 
-.header-buttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.auto-refresh-toggle { font-size: 12px; color: #555; display: flex; align-items: center; gap: 5px; cursor: pointer; margin-right: 4px; user-select: none; }
-.btn-sync { background: #1a1a2e; color: #fff; border: none; padding: 8px 15px; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer; }
-.btn-sync:hover:not(:disabled) { background: #2a2a4a; }
+.header-buttons { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.auto-refresh-toggle { font-size: 12px; color: #334155; display: flex; align-items: center; gap: 5px; cursor: pointer; margin-right: 4px; user-select: none; }
+.btn-sync { background: #1e3a5f; color: #fff; border: 1px solid #1e3a5f; padding: 6px 13px; border-radius: 3px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.btn-sync:hover:not(:disabled) { background: #162c49; }
 .btn-sync:disabled { opacity: 0.65; cursor: wait; }
-.btn-scan { background: #eef6ff; color: #1565c0; border: 1px solid #90caf9; padding: 8px 14px; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer; }
-.btn-scan:hover { background: #dcebfb; }
-.btn-outline { background: #fff; color: #444; border: 1px solid #d0d7de; padding: 8px 14px; border-radius: 7px; font-size: 13px; cursor: pointer; }
+.btn-scan { background: #f8fafc; color: #1e3a5f; border: 1px solid #94a3b8; padding: 6px 12px; border-radius: 3px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.btn-scan:hover { background: #eef2f6; }
+.btn-outline { background: #fff; color: #334155; border: 1px solid #cbd5e1; padding: 6px 12px; border-radius: 3px; font-size: 12.5px; cursor: pointer; }
 .link-btn { text-decoration: none; display: inline-flex; align-items: center; }
 
-.cluster-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f5; }
-.cm-item { background: #fff; border: 1px solid #eef0f4; border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; }
-.cm-val { font-size: 22px; font-weight: 700; color: #1a1a2e; line-height: 1.2; }
-.cm-item.ok .cm-val { color: #27ae60; }
-.cm-item.perf .cm-val { color: #1565c0; }
-.cm-item.busy .cm-val { color: #e67e22; }
-.cm-lbl { font-size: 12px; color: #6c757d; margin-top: 2px; }
+.cluster-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #e2e8f0; }
+.cm-item { background: #f8fafc; border: 1px solid #d5dbe3; border-left: 3px solid #64748b; border-radius: 3px; padding: 8px 12px; display: flex; flex-direction: column; }
+.cm-item.ok { border-left-color: #15803d; }
+.cm-item.perf { border-left-color: #1d4ed8; }
+.cm-item.busy { border-left-color: #b45309; }
+.cm-val { font-size: 20px; font-weight: 700; color: #0f172a; line-height: 1.2; font-family: 'Consolas', monospace; }
+.cm-item.ok .cm-val { color: #15803d; }
+.cm-item.perf .cm-val { color: #1e3a8a; }
+.cm-item.busy .cm-val { color: #b45309; }
+.cm-lbl { font-size: 11.5px; color: #475569; margin-top: 2px; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
 
 .sync-banner { margin-top: 12px; background: #e8f5e9; color: #1b5e20; padding: 8px 14px; border-radius: 6px; font-size: 13px; border: 1px solid #c8e6c9; }
 .error-banner { margin-top: 12px; background: #fdecea; color: #b71c1c; padding: 9px 14px; border-radius: 6px; font-size: 13px; border: 1px solid #f5c6cb; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }

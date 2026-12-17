@@ -45,7 +45,12 @@ async def init_db() -> None:
         from app.models.audit_log import BoardAuditLog  # noqa: F401
         from app.models.llm_config import LLMProviderConfig  # noqa: F401
         from app.models.contention_run import ContentionRun  # noqa: F401
-        from app.models.c_program import CustomCProgram, AutoTuneJob  # noqa: F401
+        from app.models.c_program import (  # noqa: F401
+            CustomCProgram,
+            AutoTuneJob,
+            BatchContentionJob,
+            ExperimentCuration,
+        )
 
         await conn.run_sync(Base.metadata.create_all)
         await _ensure_board_columns(conn)
