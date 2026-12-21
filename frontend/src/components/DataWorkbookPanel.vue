@@ -17,9 +17,9 @@ const emit = defineEmits<{
   (e: 'enqueue-batch', payload: { interferers: CoreInterfererSpec[]; label: string }): void
 }>()
 
-// ===== 数据源与原始台账 =====
+// ===== 数据源与原始台账（默认仅展示开发板真实测量数据，不混入内置示例集） =====
 const loading = ref(false)
-const includeReference = ref(true)
+const includeReference = ref(false)
 const serverRows = ref<DataLedgerRow[]>([])
 const importedRows = ref<DataLedgerRow[]>([])
 const liveCount = ref(0)
@@ -62,11 +62,11 @@ const sortDir = ref<'asc' | 'desc'>('desc')
 
 const colGroups = ref({
   baseTime: true,
-  quantilesHwm: true,
+  quantilesHwm: false,
   netSlowdown: true,
-  stabilityTemp: true,
-  coreSummary: true,
-  curationNote: true,
+  stabilityTemp: false,
+  coreSummary: false,
+  curationNote: false,
 })
 
 const selectedUids = ref<string[]>([])
@@ -98,17 +98,26 @@ const exportScope = ref<'filtered' | 'starred' | 'selected' | 'pivot'>('filtered
 const exportFormat = ref<'csv' | 'latex' | 'markdown' | 'python' | 'json'>('latex')
 
 const channelLabels: Record<string, string> = {
-  hetero: '跨核异构复合',
-  cache: 'Cache 写驱逐',
-  memory: 'Memory 带宽流',
-  row_buffer: 'DRAM 跨行冲突',
-  tlb: 'TLB 页表遍历',
-  ss_ptr_chase: '反预取指针追踪',
-  bus_coherency: '一致性总线锁',
-  tim_duty_mixer: '占空比混合器',
-  asm_micro: 'ARM64 内联汇编直驱',
-  custom_c: '自定义 C 循环',
+  hetero: '多核异构组合',
+  cache: 'Cache 缓存写替换',
+  memory: 'Memory 内存带宽流',
+  row_buffer: 'DRAM 行缓冲冲突',
+  tlb: 'TLB 跨页访问',
+  ss_ptr_chase: '随机指针追逐',
+  bus_coherency: '一致性原子锁',
+  tim_duty_mixer: '按占空比混合访存',
+  asm_micro: 'ARM64 缓存刷新汇编',
+  custom_c: '自定义 C 代码',
   idle: '无后台干扰',
+}
+
+function sourceKindLabel(kind: string): string {
+  if (kind === 'SINGLE') return '实板单测'
+  if (kind === 'BATCH') return '实板批跑'
+  if (kind === 'AUTOTUNE') return '实板调参'
+  if (kind === 'IMPORT') return '外部导入'
+  if (kind === 'REF') return '内置示例'
+  return kind
 }
 
 const numericAxisMeta: Record<NumericFieldKey, string> = {
@@ -924,37 +933,31 @@ function downloadExportFile() {
 
 <template>
   <div class="wb-root">
-    <!-- 顶部暗色仪器级数据总库遥测读数带 -->
+    <!-- 顶部简洁数据概览带 -->
     <div class="wb-telemetry-bar">
       <div class="wt-cell">
-        <span class="wt-lbl">FILTERED RECORDS // 当前筛选命中</span>
-        <strong class="wt-val">{{ workbookSummary.count }} <small>/ {{ allRows.length }} 条</small></strong>
-        <span class="wt-sub">实板记录 {{ liveCount }} 条 · 本地导入 {{ importedRows.length }} 条</span>
-      </div>
-      <div class="wt-cell star">
-        <span class="wt-lbl">PAPER CURATED SET // ★ 论文精选集</span>
-        <strong class="wt-val">{{ workbookSummary.starredTotal }} <small>条精选</small></strong>
-        <span class="wt-sub">支持一键独立导出三线表与绘图脚本</span>
+        <span class="wt-lbl">实板真实测量记录</span>
+        <strong class="wt-val">{{ liveCount }} <small>条</small></strong>
       </div>
       <div class="wt-cell">
-        <span class="wt-lbl">FILTERED GEOMEAN IF // 几何平均减速</span>
-        <strong class="wt-val">{{ workbookSummary.geoIf.toFixed(3) }}×</strong>
-        <span class="wt-sub">当前筛选集跨程序去极值几何均值</span>
+        <span class="wt-lbl">当前表格显示</span>
+        <strong class="wt-val">{{ workbookSummary.count }} <small>条{{ includeReference ? ' (含示例)' : ' (纯实板)' }}</small></strong>
+      </div>
+      <div class="wt-cell">
+        <span class="wt-lbl">平均变慢倍数</span>
+        <strong class="wt-val">{{ workbookSummary.geoIf.toFixed(2) }} <small>倍</small></strong>
       </div>
       <div class="wt-cell hwm">
-        <span class="wt-lbl">MAX OBSERVED HWM // 最高水位极值</span>
-        <strong class="wt-val">{{ workbookSummary.maxHwmIf.toFixed(3) }}×</strong>
-        <span class="wt-sub">当前筛选子集最坏单轮上界 IF<sub>max</sub></span>
+        <span class="wt-lbl">最慢单轮倍数</span>
+        <strong class="wt-val">{{ workbookSummary.maxHwmIf.toFixed(2) }} <small>倍</small></strong>
+      </div>
+      <div class="wt-cell star">
+        <span class="wt-lbl">★ 星标收藏</span>
+        <strong class="wt-val">{{ workbookSummary.starredTotal }} <small>条</small></strong>
       </div>
       <div class="wt-cell">
-        <span class="wt-lbl">SIGNIFICANT RATE // 显著争用占比</span>
-        <strong class="wt-val">{{ workbookSummary.sigRate }}%</strong>
-        <span class="wt-sub">满足净延迟增幅 ΔT ≥ 3.0% 的比例</span>
-      </div>
-      <div class="wt-cell">
-        <span class="wt-lbl">CURATED GROUPS // 已整理课题分组</span>
-        <strong class="wt-val">{{ workbookSummary.groupCount }} <small>个实验组</small></strong>
-        <span class="wt-sub">对比篮已装载 {{ compareUids.length }}/6 条</span>
+        <span class="wt-lbl">已加入并排对比</span>
+        <strong class="wt-val">{{ compareUids.length }} <small>/ 6 条</small></strong>
       </div>
     </div>
 
@@ -967,21 +970,30 @@ function downloadExportFile() {
       <button type="button" @click="okToast = ''">✕</button>
     </div>
 
-    <!-- 多维分面组合筛选器与外部数据导入栏 -->
+    <!-- 简洁单行检索栏 + 按需展开的高级分面筛选 -->
     <div class="facet-panel card">
-      <div class="fp-top">
-        <div class="fp-title">
-          <span class="eyebrow">UNIFIED MULTICORE EXPERIMENT DATA LEDGER &amp; CURATION FILTERS</span>
-          <h3>多维分面筛选与数据整理控制器（聚合单次精测 · 批量矩阵 · 自动调参 · 离线导入）</h3>
-        </div>
-        <div class="fp-actions">
-          <label class="ref-chk">
-            <input type="checkbox" v-model="includeReference" />
-            包含 Cortex-A72 标准参考集 (24条)
-          </label>
-          <button type="button" class="btn-xs" @click="triggerImportFile">
-            导入离线 CSV / JSON 数据
-          </button>
+      <div class="fp-quick-row">
+        <input
+          v-model="searchKeyword"
+          class="fp-search-inp"
+          placeholder="搜索受测程序 / 干扰原语 / 分组 / 批注..."
+        />
+        <select v-model="filterProgram" class="fp-sel">
+          <option value="ALL">全部受测程序 ({{ facetPrograms.length }})</option>
+          <option v-for="pn in facetPrograms" :key="pn" :value="pn">{{ pn }}</option>
+        </select>
+        <select v-model="filterChannel" class="fp-sel">
+          <option value="ALL">全部干扰通道</option>
+          <option v-for="ch in facetChannels" :key="ch" :value="ch">
+            {{ channelLabels[ch] || ch }}
+          </option>
+        </select>
+        <label class="ref-chk" title="默认仅显示开发板真实跑出的实验记录；勾选后可临时载入 24 条内置示例数据用于预览多图表">
+          <input type="checkbox" v-model="includeReference" />
+          叠加内置示例数据 (24条)
+        </label>
+        <div class="fp-actions" style="margin-left: auto">
+          <button type="button" class="btn-xs" @click="triggerImportFile">导入 CSV/JSON</button>
           <input
             ref="importInputRef"
             type="file"
@@ -989,101 +1001,88 @@ function downloadExportFile() {
             style="display: none"
             @change="handleImportFile"
           />
-          <button type="button" class="btn-xs" @click="resetFilters">重置全部筛选</button>
+          <button type="button" class="btn-xs" @click="resetFilters">重置</button>
           <button type="button" class="btn-xs primary" @click="loadLedger">
-            {{ loading ? '同步中...' : '刷新台账' }}
+            {{ loading ? '同步中...' : '刷新' }}
           </button>
         </div>
       </div>
 
-      <div class="facet-grid">
-        <label>
-          <span>1. 记录来源</span>
-          <select v-model="filterSource">
-            <option value="ALL">全部来源</option>
-            <option value="SINGLE">SINGLE (单组精测)</option>
-            <option value="BATCH">BATCH (批量矩阵)</option>
-            <option value="AUTOTUNE">AUTOTUNE (自动调参)</option>
-            <option value="IMPORT">IMPORT (本地文件导入)</option>
-            <option value="REF">REF (标准参考基准)</option>
-          </select>
-        </label>
-        <label>
-          <span>2. 受测程序 (CPU 0)</span>
-          <select v-model="filterProgram">
-            <option value="ALL">全部受测程序 ({{ facetPrograms.length }})</option>
-            <option v-for="pn in facetPrograms" :key="pn" :value="pn">{{ pn }}</option>
-          </select>
-        </label>
-        <label>
-          <span>3. 主导干扰通道</span>
-          <select v-model="filterChannel">
-            <option value="ALL">全部干扰通道</option>
-            <option v-for="ch in facetChannels" :key="ch" :value="ch">
-              {{ channelLabels[ch] || ch }} ({{ ch }})
-            </option>
-          </select>
-        </label>
-        <label>
-          <span>4. 激活干扰核数</span>
-          <select v-model="filterCores">
-            <option value="ALL">全部核数</option>
-            <option value="1">1 核激活 (1C)</option>
-            <option value="2">2 核激活 (2C)</option>
-            <option value="3+">3 核及以上 (3C+)</option>
-          </select>
-        </label>
-        <label>
-          <span>5. 减速强度分档</span>
-          <select v-model="filterIfBand">
-            <option value="ALL">全部强度区间</option>
-            <option value="MILD">&lt; 1.40× (轻度局部争用)</option>
-            <option value="UNSAT">1.40~2.20× (未饱和区)</option>
-            <option value="SWEET">2.20~3.20× (多通道诊断区)</option>
-            <option value="HIGH">&ge; 3.20× (高压近饱和区)</option>
-          </select>
-        </label>
-        <label>
-          <span>6. 课题实验分组</span>
-          <select v-model="filterGroup">
-            <option value="ALL">全部实验组</option>
-            <option value="__UNGROUPED__">(未归组记录)</option>
-            <option v-for="gp in facetGroups" :key="gp" :value="gp">{{ gp }}</option>
-          </select>
-        </label>
-        <label>
-          <span>7. 整理与显著状态</span>
-          <select v-model="filterCuration">
-            <option value="NORMAL">正常记录 (隐藏归档废片)</option>
-            <option value="STARRED">★ 仅显示论文精选集</option>
-            <option value="SIG_ONLY">仅显著争用 (ΔT ≥ 3.0%)</option>
-            <option value="MASKED_ONLY">仅饱和掩蔽项 (ΔT &lt; 3.0%)</option>
-            <option value="ARCHIVED">已归档异常/废片回收站</option>
-          </select>
-        </label>
-        <label>
-          <span>8. 关键字全文检索</span>
-          <input v-model="searchKeyword" placeholder="搜程序 / 原语参数 / 分组 / 批注..." />
-        </label>
-      </div>
+      <details class="rvs-fold" style="margin-top: 8px">
+        <summary>
+          <span class="rvs-fold-title">更多高级筛选条件（记录来源 · 激活核数 · 减速分档 · 课题分组 · 显著状态）</span>
+        </summary>
+        <div class="rvs-fold-body">
+          <div class="facet-grid five-cols">
+            <label>
+              <span>记录来源</span>
+              <select v-model="filterSource">
+                <option value="ALL">全部来源</option>
+                <option value="SINGLE">单组精测</option>
+                <option value="BATCH">批量矩阵</option>
+                <option value="AUTOTUNE">自动调参</option>
+                <option value="IMPORT">本地导入</option>
+                <option value="REF">标准参考集</option>
+              </select>
+            </label>
+            <label>
+              <span>激活干扰核数</span>
+              <select v-model="filterCores">
+                <option value="ALL">全部核数</option>
+                <option value="1">1 核 (1C)</option>
+                <option value="2">2 核 (2C)</option>
+                <option value="3+">3 核及以上 (3C+)</option>
+              </select>
+            </label>
+            <label>
+              <span>减速强度分档</span>
+              <select v-model="filterIfBand">
+                <option value="ALL">全部强度区间</option>
+                <option value="MILD">&lt; 1.40× (轻度)</option>
+                <option value="UNSAT">1.40~2.20× (未饱和)</option>
+                <option value="SWEET">2.20~3.20× (诊断区)</option>
+                <option value="HIGH">&ge; 3.20× (高压区)</option>
+              </select>
+            </label>
+            <label>
+              <span>课题实验分组</span>
+              <select v-model="filterGroup">
+                <option value="ALL">全部实验组</option>
+                <option value="__UNGROUPED__">(未归组)</option>
+                <option v-for="gp in facetGroups" :key="gp" :value="gp">{{ gp }}</option>
+              </select>
+            </label>
+            <label>
+              <span>整理与显著状态</span>
+              <select v-model="filterCuration">
+                <option value="NORMAL">正常记录</option>
+                <option value="STARRED">★ 论文精选集</option>
+                <option value="SIG_ONLY">显著争用 (ΔT ≥ 3%)</option>
+                <option value="MASKED_ONLY">饱和掩蔽 (ΔT &lt; 3%)</option>
+                <option value="ARCHIVED">已归档回收站</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </details>
     </div>
 
     <!-- 五大工作簿子模块切换栏 -->
     <div class="wb-subtabs">
       <button type="button" :class="{ active: wbView === 'grid' }" @click="wbView = 'grid'">
-        [01] 全量可定制台账与批量归组 ({{ filteredRows.length }})
+        实验数据记录表 ({{ filteredRows.length }})
       </button>
       <button type="button" :class="{ active: wbView === 'charts' }" @click="wbView = 'charts'">
-        [02] 多图表可视化画廊 (9种布局 · SVG/PNG 导出)
+        多维统计图表
       </button>
       <button type="button" :class="{ active: wbView === 'pivot' }" @click="wbView = 'pivot'">
-        [03] 多维分组透视与二维交叉汇总表 (Pivot)
+        分组汇总表
       </button>
       <button type="button" :class="{ active: wbView === 'diff' }" @click="wbView = 'diff'">
-        [04] 多记录并排 A/B 差分与净延迟增量 δI 对比 ({{ comparedRows.length }})
+        多方案并排对比 ({{ comparedRows.length }})
       </button>
       <button type="button" :class="{ active: wbView === 'explorer' }" @click="wbView = 'explorer'">
-        [05] 双轴散点探索与五格式出版导出 (CSV / LaTeX / Python)
+        散点图与数据导出
       </button>
     </div>
 
@@ -1097,34 +1096,45 @@ function downloadExportFile() {
     />
 
     <!-- ========================================================== -->
-    <!-- SUB-VIEW 01: 全量可定制度量列台账与批量归组/星标/批注整理 -->
+    <!-- SUB-VIEW 01: 实板实验数据表（默认精简核心列 + 顶部直白字段说明） -->
     <!-- ========================================================== -->
     <div v-else-if="wbView === 'grid'" class="card">
-      <!-- 列显示定制与批量数据整理工具条 -->
-      <div class="grid-ctrl-bar">
-        <div class="col-toggles">
-          <span class="ct-lbl">显示度量列组：</span>
-          <label><input type="checkbox" v-model="colGroups.baseTime" />基础时间(T<sub>solo</sub>/O/Mean)</label>
-          <label><input type="checkbox" v-model="colGroups.quantilesHwm" />分位与高水位(P50/P95/HWM)</label>
-          <label><input type="checkbox" v-model="colGroups.netSlowdown" />净争用与IF(ΔT/IF)</label>
-          <label><input type="checkbox" v-model="colGroups.stabilityTemp" />抖动与温度(CV%/°C)</label>
-          <label><input type="checkbox" v-model="colGroups.coreSummary" />逐核参数摘要</label>
-          <label><input type="checkbox" v-model="colGroups.curationNote" />课题组与批注</label>
-        </div>
-        <div class="quick-sel-btns">
-          <button type="button" class="btn-xs" @click="toggleSelectAllFiltered">
-            {{ allFilteredSelected ? '取消全选当前页' : `全选当前筛选 (${filteredRows.length})` }}
-          </button>
-          <button
-            v-if="selectedUids.length > 0"
-            type="button"
-            class="btn-xs"
-            @click="selectedUids = []"
-          >
-            清空已勾选 ({{ selectedUids.length }})
-          </button>
-        </div>
+      <div class="wb-plain-guide">
+        <strong>如何读懂这张表：</strong>
+        <span><strong>① 单核单独跑</strong> = 仅 CPU 0 运行被测程序的时间；</span>
+        <span><strong>② 多核同时跑</strong> = 开启后台核内存干扰后的运行时间；</span>
+        <span><strong>③ 因干扰多花时间</strong> = 多核比单核净增加的毫秒数；</span>
+        <span><strong>④ 变慢倍数</strong> = 多核耗时 ÷ 单核耗时（<code>1.00 倍</code> 代表无影响，倍数越大受干扰越严重）。</span>
       </div>
+
+      <!-- 列显示定制与批量选择折叠抽屉（默认收起，保持主表清爽） -->
+      <details class="rvs-fold" style="margin-bottom: 8px">
+        <summary>
+          <span class="rvs-fold-title">更多统计列开关（P95 分位数 · 波动率 CV% · 芯片温度 · 批注分组）与批量操作</span>
+          <span class="rvs-fold-meta">已勾选 {{ selectedUids.length }} / {{ filteredRows.length }} 条</span>
+        </summary>
+        <div class="rvs-fold-body">
+          <div class="grid-ctrl-bar" style="margin-bottom: 0; padding-bottom: 0; border-bottom: none">
+            <div class="col-toggles">
+              <span class="ct-lbl">显示度量列组：</span>
+              <label><input type="checkbox" v-model="colGroups.baseTime" />基础时间(T<sub>solo</sub>/Mean)</label>
+              <label><input type="checkbox" v-model="colGroups.quantilesHwm" />分位与高水位(P95/HWM)</label>
+              <label><input type="checkbox" v-model="colGroups.netSlowdown" />净争用与IF(ΔT/IF)</label>
+              <label><input type="checkbox" v-model="colGroups.stabilityTemp" />抖动与温度(CV%/°C)</label>
+              <label><input type="checkbox" v-model="colGroups.coreSummary" />逐核参数摘要</label>
+              <label><input type="checkbox" v-model="colGroups.curationNote" />课题组与批注</label>
+            </div>
+            <div class="quick-sel-btns">
+              <button type="button" class="btn-xs" @click="toggleSelectAllFiltered">
+                {{ allFilteredSelected ? '取消全选' : `全选当前 (${filteredRows.length})` }}
+              </button>
+              <button v-if="selectedUids.length > 0" type="button" class="btn-xs" @click="selectedUids = []">
+                清空 ({{ selectedUids.length }})
+              </button>
+            </div>
+          </div>
+        </div>
+      </details>
 
       <!-- 勾选行激活的批量数据整理栏 -->
       <div v-if="selectedUids.length > 0" class="batch-curate-bar">
@@ -1198,8 +1208,16 @@ function downloadExportFile() {
         </button>
       </div>
 
-      <!-- 主实验台账表 -->
-      <div class="ledger-table-wrap">
+      <div v-if="filteredRows.length === 0" class="wb-empty-box">
+        <strong>当前没有匹配的实板测量数据（已默认隐藏内置示例数据，避免与真机结果混淆）。</strong>
+        <p>您可以前往「逐核干扰实测」或「批量矩阵批跑」在开发板上运行实验，或临时开启示例数据体验多维图表：</p>
+        <button type="button" class="btn-xs primary" @click="includeReference = true">
+          临时显示 24 条内置示例数据
+        </button>
+      </div>
+
+      <!-- 主实验数据表 -->
+      <div v-else class="ledger-table-wrap">
         <table class="ledger-tbl">
           <thead>
             <tr>
@@ -1207,49 +1225,46 @@ function downloadExportFile() {
                 <input type="checkbox" :checked="allFilteredSelected" @change="toggleSelectAllFiltered" />
               </th>
               <th class="w-star">★</th>
-              <th>来源</th>
+              <th>数据来源</th>
               <th class="sortable" @click="toggleSort('program_name')">
-                受测程序 (CPU 0) {{ sortBy === 'program_name' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                被测程序 (CPU 0) {{ sortBy === 'program_name' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
               </th>
               <th class="sortable" @click="toggleSort('config_label')">
-                干扰方案标识 {{ sortBy === 'config_label' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
-              </th>
-              <th class="sortable num" @click="toggleSort('active_cores')">
-                核数 {{ sortBy === 'active_cores' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                实验名称与后台核干扰配置 {{ sortBy === 'config_label' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
               </th>
               <template v-if="colGroups.baseTime">
                 <th class="sortable num" @click="toggleSort('solo_ms')">
-                  T<sub>solo</sub> {{ sortBy === 'solo_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  ① 单核单独跑 (ms) {{ sortBy === 'solo_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
                 <th class="sortable num" @click="toggleSort('mean_ms')">
-                  Mean {{ sortBy === 'mean_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  ② 多核同时跑 (ms) {{ sortBy === 'mean_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
               </template>
               <template v-if="colGroups.quantilesHwm">
                 <th class="sortable num" @click="toggleSort('p95_ms')">
-                  P95 {{ sortBy === 'p95_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  P95 分位耗时 (ms) {{ sortBy === 'p95_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
                 <th class="sortable num" @click="toggleSort('hwm_if')">
-                  HWM (ms / IF<sub>max</sub>) {{ sortBy === 'hwm_if' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  最慢单轮耗时 (ms) {{ sortBy === 'hwm_if' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
               </template>
               <template v-if="colGroups.netSlowdown">
                 <th class="sortable num" @click="toggleSort('net_pct')">
-                  净争用 ΔT {{ sortBy === 'net_pct' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  ③ 因干扰多花时间 {{ sortBy === 'net_pct' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
                 <th class="sortable num" @click="toggleSort('if_trim')">
-                  去极值 IF {{ sortBy === 'if_trim' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  ④ 变慢倍数 (平均 / 最慢) {{ sortBy === 'if_trim' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
               </template>
               <template v-if="colGroups.stabilityTemp">
                 <th class="sortable num" @click="toggleSort('cv_pct')">
-                  CV% {{ sortBy === 'cv_pct' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  波动率 CV% {{ sortBy === 'cv_pct' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
                 <th class="sortable num" @click="toggleSort('temp_c')">
                   温度 {{ sortBy === 'temp_c' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
               </template>
-              <th v-if="colGroups.coreSummary">逐核参数摘要</th>
+              <th v-if="colGroups.coreSummary">完整核参数</th>
               <th v-if="colGroups.curationNote">课题分组 / 批注</th>
               <th>操作</th>
             </tr>
@@ -1272,30 +1287,42 @@ function downloadExportFile() {
                   type="button"
                   class="star-btn"
                   :class="{ on: r.starred }"
-                  title="切换论文精选星标"
-                  @click="applyCurationPatch([r.uid], { starred: !r.starred }, r.starred ? '已取消星标' : '已加入 ★ 论文精选集')"
+                  title="切换星标收藏"
+                  @click="applyCurationPatch([r.uid], { starred: !r.starred }, r.starred ? '已取消星标' : '已加入星标收藏')"
                 >
                   {{ r.starred ? '★' : '☆' }}
                 </button>
               </td>
-              <td><span class="src-chip" :class="r.source_kind">{{ r.source_kind }}</span></td>
-              <td><strong>{{ r.program_name }}</strong></td>
               <td>
-                <span class="ch-chip">{{ r.dominant_channel }}</span>
-                {{ r.config_label }}
+                <span class="src-chip" :class="r.source_kind">{{ sourceKindLabel(r.source_kind) }}</span>
               </td>
-              <td class="num">{{ r.active_cores }}C</td>
+              <td>
+                <strong>{{ r.program_name }}</strong>
+                <div style="font-size: 11px; color: #64748b">{{ r.board_name }} · {{ r.rounds_n }} 轮</div>
+              </td>
+              <td>
+                <div>
+                  <strong>{{ r.config_label }}</strong>
+                  <span class="ch-chip" style="margin-left: 6px">{{ channelLabels[r.dominant_channel] || r.dominant_channel }}</span>
+                </div>
+                <div style="font-size: 11px; color: #526071; margin-top: 2px">
+                  {{ r.active_cores }} 个干扰核：{{ r.core_summary }}
+                </div>
+              </td>
               <template v-if="colGroups.baseTime">
-                <td class="num">{{ r.solo_ms.toFixed(2) }}</td>
-                <td class="num">{{ r.mean_ms.toFixed(2) }}</td>
+                <td class="num">{{ r.solo_ms.toFixed(2) }} ms</td>
+                <td class="num"><strong>{{ r.mean_ms.toFixed(2) }} ms</strong></td>
               </template>
               <template v-if="colGroups.quantilesHwm">
-                <td class="num">{{ r.p95_ms.toFixed(2) }}</td>
-                <td class="num hwm-td">{{ r.hwm_ms.toFixed(2) }} ({{ r.hwm_if.toFixed(2) }}×)</td>
+                <td class="num">{{ r.p95_ms.toFixed(2) }} ms</td>
+                <td class="num hwm-td">{{ r.hwm_ms.toFixed(2) }} ms</td>
               </template>
               <template v-if="colGroups.netSlowdown">
-                <td class="num delta-td">+{{ r.net_delay_ms.toFixed(2) }} (+{{ r.net_pct.toFixed(1) }}%)</td>
-                <td class="num"><strong>{{ r.if_trim.toFixed(2) }}×</strong></td>
+                <td class="num delta-td">+{{ r.net_delay_ms.toFixed(2) }} ms (+{{ r.net_pct.toFixed(1) }}%)</td>
+                <td class="num">
+                  <strong>{{ r.if_trim.toFixed(2) }} 倍</strong>
+                  <span style="font-size: 11px; color: #7f2d2a; display: block">单轮最慢 {{ r.hwm_if.toFixed(2) }}×</span>
+                </td>
               </template>
               <template v-if="colGroups.stabilityTemp">
                 <td class="num">{{ r.cv_pct.toFixed(2) }}%</td>
@@ -1315,10 +1342,18 @@ function downloadExportFile() {
                 <button
                   type="button"
                   class="btn-xs"
+                  title="查看完整逐核参数与编辑分组/批注"
+                  @click="openRowInspector(r)"
+                >
+                  详情
+                </button>
+                <button
+                  type="button"
+                  class="btn-xs"
                   :class="{ active: compareUids.includes(r.uid) }"
                   @click="toggleCompareItem(r.uid)"
                 >
-                  {{ compareUids.includes(r.uid) ? '已在对比' : '+对比' }}
+                  {{ compareUids.includes(r.uid) ? '已对比' : '+对比' }}
                 </button>
                 <button
                   v-if="r.interferers?.length"
@@ -1343,8 +1378,7 @@ function downloadExportFile() {
       <div class="card">
         <div class="pv-head">
           <div>
-            <span class="eyebrow">1D GROUP-BY STATISTICAL AGGREGATION</span>
-            <h3>一维分组统计汇总表（基于当前筛选命中的 {{ filteredRows.length }} 条记录实时聚合）</h3>
+            <h3>一维分组统计汇总表（{{ filteredRows.length }} 条记录）</h3>
           </div>
           <div class="pv-controls">
             <span>按维度聚合：</span>
@@ -1421,13 +1455,17 @@ function downloadExportFile() {
         </div>
       </div>
 
-      <!-- 二维交叉透视矩阵 -->
-      <div class="card">
-        <div class="pv-head">
-          <div>
-            <span class="eyebrow">2D CROSS-TABULATION PIVOT MATRIX</span>
-            <h3>二维交叉数据透视矩阵（行维度 × 列维度 × 聚合统计量）</h3>
-          </div>
+      <!-- 二维交叉透视矩阵（默认折叠，按需展开） -->
+      <details class="rvs-fold">
+        <summary>
+          <span class="rvs-fold-title">展开二维交叉数据透视矩阵（行维度 × 列维度 × 聚合统计量）</span>
+          <span class="rvs-fold-meta">{{ crossPivotTable.rowKeys.length }} × {{ crossPivotTable.colKeys.length }} 矩阵</span>
+        </summary>
+        <div class="rvs-fold-body">
+          <div class="pv-head">
+            <div>
+              <h3>二维交叉数据透视矩阵</h3>
+            </div>
           <div class="pv-controls">
             <label>
               行维度：
@@ -1482,7 +1520,8 @@ function downloadExportFile() {
             </tbody>
           </table>
         </div>
-      </div>
+        </div>
+      </details>
     </div>
 
     <!-- ========================================================== -->
@@ -1490,9 +1529,9 @@ function downloadExportFile() {
     <!-- ========================================================== -->
     <div v-else-if="wbView === 'diff'" class="card">
       <div class="pv-head">
-        <div>
-          <span class="eyebrow">SIDE-BY-SIDE CONFIGURATION &amp; NET INTERFERENCE DELTA (δI) COMPARATOR</span>
-          <h3>多记录并排差分对比检视器（逐核参数对比 · 高水位偏移 · 净干扰延迟增量差 δI = ΔT<sub>cand</sub> - ΔT<sub>base</sub>）</h3>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <h3>多记录并排差分对比检视器</h3>
+          <span class="rvs-info-dot" data-hover-tip="并排对比逐核植入参数、高水位偏移与净干扰延迟增量差 δI = ΔT_cand - ΔT_base。">计算说明</span>
         </div>
         <div class="pv-controls" v-if="comparedRows.length > 0">
           <label>
@@ -1639,10 +1678,7 @@ function downloadExportFile() {
       <!-- 左：自定义 X×Y 双轴指标散点关联图 -->
       <div class="card">
         <div class="pv-head">
-          <div>
-            <span class="eyebrow">CUSTOM X × Y METRIC CORRELATION EXPLORER</span>
-            <h3>自定义双轴指标散点关联探索（Pearson r = {{ scatterSvg?.pearsonR ?? 0 }}）</h3>
-          </div>
+          <h3>双轴指标散点关联探索（Pearson r = {{ scatterSvg?.pearsonR ?? 0 }}）</h3>
         </div>
 
         <div class="xy-selectors">
@@ -1710,10 +1746,7 @@ function downloadExportFile() {
       <!-- 右：五格式科研数据与 Python 绘图复现脚本导出器 -->
       <div class="card">
         <div class="pv-head">
-          <div>
-            <span class="eyebrow">MULTI-FORMAT RESEARCH DATA &amp; PLOTTING SCRIPT EXPORTER</span>
-            <h3>五格式科研数据与论文图表复现导出器</h3>
-          </div>
+          <h3>五格式科研数据与图表复现导出器</h3>
           <div class="pv-controls">
             <button type="button" class="btn-xs" @click="copyExportContent">复制到剪贴板</button>
             <button type="button" class="btn-xs primary" @click="downloadExportFile">
@@ -1790,48 +1823,50 @@ function downloadExportFile() {
 
 <style scoped>
 .wb-root { display: flex; flex-direction: column; gap: 10px; }
-.card { background: #ffffff; border: 1px solid #c5cfdc; border-top: 2px solid #1e3a5f; border-radius: 3px; padding: 12px 14px; }
-.eyebrow { font-family: 'Consolas', monospace; font-size: 9.8px; font-weight: 700; color: #64748b; letter-spacing: 0.5px; display: block; margin-bottom: 2px; }
+.card { background: #fbfcfd; border: 1px solid #cfd6e0; border-top: 2px solid #2b4c7e; border-radius: 2px; padding: 12px 14px; }
+.eyebrow { font-family: 'Consolas', monospace; font-size: 9.5px; font-weight: 700; color: #64748b; letter-spacing: 0.5px; display: block; margin-bottom: 2px; }
 
-/* 顶部暗色仪器遥测栏 */
+/* 顶部低眩光灰蓝遥测栏 */
 .wb-telemetry-bar {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
-  background: #121b26;
-  border: 1px solid #263649;
-  border-top: 3px solid #38bdf8;
-  border-radius: 3px;
-  color: #f1f5f9;
+  background: #f2f5f9;
+  border: 1px solid #c8d1dd;
+  border-top: 2px solid #2b4c7e;
+  border-radius: 2px;
+  color: #1f2937;
 }
 @media (max-width: 1160px) { .wb-telemetry-bar { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 680px) { .wb-telemetry-bar { grid-template-columns: 1fr; } }
-.wt-cell { padding: 9px 11px; border-right: 1px solid #243346; display: flex; flex-direction: column; gap: 2px; }
+.wt-cell { padding: 8px 11px; border-right: 1px solid #d5dde7; display: flex; flex-direction: column; gap: 2px; }
 .wt-cell:last-child { border-right: none; }
-.wt-lbl { font-family: 'Consolas', monospace; font-size: 9.8px; font-weight: 700; color: #8da2be; }
-.wt-val { font-family: 'Consolas', monospace; font-size: 18px; font-weight: 700; color: #f8fafc; font-variant-numeric: tabular-nums; }
-.wt-val small { font-size: 11px; color: #94a3b8; }
-.wt-sub { font-size: 10.5px; color: #94a3b8; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.wt-cell.star .wt-val { color: #fcd34d; }
-.wt-cell.hwm .wt-val { color: #fca5a5; }
+.wt-lbl { font-family: 'Consolas', monospace; font-size: 9.5px; font-weight: 700; color: #526071; }
+.wt-val { font-family: 'Consolas', monospace; font-size: 17px; font-weight: 700; color: #1f2937; font-variant-numeric: tabular-nums; }
+.wt-val small { font-size: 11px; color: #64748b; }
+.wt-sub { font-size: 10px; color: #64748b; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.wt-cell.star .wt-val { color: #7a5c2e; }
+.wt-cell.hwm .wt-val { color: #7f2d2a; }
 
 .wb-err { background: #fef2f2; border: 1px solid #fca5a5; color: #991b1b; padding: 7px 12px; border-radius: 3px; font-size: 12px; display: flex; justify-content: space-between; }
 .wb-ok { background: #f0fdf4; border: 1px solid #86efac; color: #166534; padding: 7px 12px; border-radius: 3px; font-size: 12px; display: flex; justify-content: space-between; }
 .wb-err button, .wb-ok button { background: none; border: none; cursor: pointer; color: inherit; }
 
-/* 多维分面筛选器 */
-.fp-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; }
-.fp-title h3 { font-size: 13.5px; color: #0f172a; font-weight: 700; }
+/* 简洁单行筛选与高级分面筛选器 */
+.fp-quick-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fp-search-inp { flex: 1; min-width: 220px; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 2px; font-size: 12.5px; color: #0f172a; background: #ffffff; }
+.fp-sel { padding: 5px 9px; border: 1px solid #cbd5e1; border-radius: 2px; font-size: 12px; color: #0f172a; background: #ffffff; }
 .fp-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.ref-chk { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: #334155; cursor: pointer; margin-right: 4px; }
+.ref-chk { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: #334155; cursor: pointer; }
 
 .facet-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-@media (max-width: 1080px) { .facet-grid { grid-template-columns: repeat(2, 1fr); } }
+.facet-grid.five-cols { grid-template-columns: repeat(5, 1fr); }
+@media (max-width: 1080px) { .facet-grid, .facet-grid.five-cols { grid-template-columns: repeat(2, 1fr); } }
 .facet-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; font-weight: 700; color: #475569; }
 .facet-grid select, .facet-grid input { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 2px; font-size: 12px; color: #0f172a; background: #fbfdff; }
 
 .wb-subtabs { display: flex; gap: 5px; flex-wrap: wrap; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 5px 8px; border-radius: 3px; }
 .wb-subtabs button { background: #ffffff; border: 1px solid #cbd5e1; color: #1e293b; padding: 5px 11px; border-radius: 2px; font-size: 12px; font-weight: 700; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; cursor: pointer; }
-.wb-subtabs button.active { background: #162231; border-color: #162231; color: #ffffff; }
+.wb-subtabs button.active { background: #2b4c7e; border-color: #2b4c7e; color: #ffffff; }
 
 .btn-xs { background: #f8fafc; border: 1px solid #cbd5e1; color: #1e293b; padding: 3px 9px; border-radius: 2px; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .btn-xs:hover { background: #eef2f6; border-color: #64748b; }
@@ -1862,11 +1897,42 @@ function downloadExportFile() {
 
 .star-btn { background: none; border: none; cursor: pointer; font-size: 14px; color: #94a3b8; padding: 0 2px; }
 .star-btn.on { color: #d97706; }
-.src-chip { font-family: 'Consolas', monospace; font-size: 9.8px; font-weight: 700; padding: 1px 5px; border-radius: 2px; background: #e2e8f0; color: #1e293b; }
-.src-chip.SINGLE { background: #dbeafe; color: #1e3a8a; }
-.src-chip.BATCH { background: #dcfce7; color: #166534; }
-.src-chip.AUTOTUNE { background: #fef3c7; color: #92400e; }
-.src-chip.IMPORT { background: #ede9fe; color: #5b21b6; }
+.src-chip { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 2px; background: #e8ecf2; color: #374151; white-space: nowrap; }
+.src-chip.SINGLE { background: #e6f2ef; color: #1f5c52; border: 1px solid #a7d0c8; }
+.src-chip.BATCH { background: #ebf3f1; color: #2d5e56; border: 1px solid #a7d0c8; }
+.src-chip.AUTOTUNE { background: #eaeff6; color: #2b4c7e; border: 1px solid #b8c9e0; }
+.src-chip.IMPORT { background: #ececf4; color: #4e4c73; }
+.src-chip.REF { background: #f5efe4; color: #7c5829; border: 1px solid #d9c5a0; }
+.wb-plain-guide {
+  background: #f1f5f9;
+  border: 1px solid #d5dde8;
+  border-left: 3px solid #2b4c7e;
+  border-radius: 2px;
+  padding: 8px 12px;
+  margin-bottom: 9px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #1f2937;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.wb-empty-box {
+  padding: 26px 18px;
+  text-align: center;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 2px;
+}
+.wb-empty-box strong {
+  font-size: 13.5px;
+  color: #1f2937;
+}
+.wb-empty-box p {
+  margin: 8px 0 12px;
+  font-size: 12px;
+  color: #526071;
+}
 .ch-chip { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; background: #f1f5f9; border: 1px solid #cbd5e1; color: #334155; padding: 0 4px; border-radius: 2px; margin-right: 4px; }
 .hwm-td, .hwm-txt { color: #991b1b; font-weight: 700; }
 .ok-txt { color: #166534; font-weight: 700; }
@@ -1915,8 +1981,8 @@ function downloadExportFile() {
 .exp-options select { margin-left: 4px; padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 2px; font-size: 12px; }
 .fmt-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
 .fmt-tabs button { background: #f8fafc; border: 1px solid #cbd5e1; color: #1e293b; padding: 4px 9px; border-radius: 2px; font-size: 11.5px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.fmt-tabs button.active { background: #162231; border-color: #162231; color: #ffffff; }
-.exp-preview { background: #0f172a; color: #e2e8f0; padding: 10px 12px; border-radius: 2px; font-family: 'Consolas', monospace; font-size: 11px; line-height: 1.5; max-height: 255px; overflow: auto; white-space: pre; }
+.fmt-tabs button.active { background: #2b4c7e; border-color: #2b4c7e; color: #ffffff; }
+.exp-preview { background: #232830; color: #d5dce4; padding: 10px 12px; border-radius: 2px; font-family: 'Consolas', monospace; font-size: 11px; line-height: 1.5; max-height: 255px; overflow: auto; white-space: pre; }
 
 .modal-mask { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.48); display: flex; align-items: center; justify-content: center; z-index: 1000; }
 .modal-box { background: #ffffff; border: 1px solid #94a3b8; border-top: 3px solid #1e3a5f; border-radius: 3px; width: 560px; max-width: 94vw; padding: 15px 17px; display: flex; flex-direction: column; gap: 10px; }

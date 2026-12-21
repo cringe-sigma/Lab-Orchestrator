@@ -375,20 +375,182 @@ export const bookingApi = {
 export interface CoreInterfererSpec {
   core_id: number
   enabled: boolean
+  source_mode?: 'synthetic' | 'real' | string
   primitive: string
   working_set_kb: number
   stride_bytes: number
   access_mode: string
   duty_pct?: number
   custom_c_code: string
+  real_prog_key?: string
+  real_prog_label?: string
+  shell_command?: string
+  tag_params?: Record<string, number | string>
 }
 
 export interface VictimWorkloadSpec {
+  core_id?: number
+  source_mode?: 'real' | 'synthetic' | string
   kind: string
+  prog_key?: string
+  prog_label?: string
   working_set_kb: number
   iterations: number
+  stride_bytes?: number
+  access_mode?: string
+  duty_pct?: number
   custom_c_code: string
   shell_command: string
+  compile_flags?: string
+  tag_params?: Record<string, number | string>
+}
+
+export interface GccOptTargetStats {
+  total_insns: number
+  mem_loads: number
+  mem_stores: number
+  stack_spills: number
+  simd_insns: number
+  pair_bursts: number
+  branches: number
+  code_bytes: number
+  mlp_level: string
+}
+
+export interface GccOptSidePayload {
+  label?: string
+  flags: string
+  source_c?: string
+  target_code: string
+  line_to_c?: Record<string, number>
+  stats: GccOptTargetStats
+}
+
+export interface GccOptInspectResponse {
+  mode: 'offline_model' | 'board_gcc_live' | string
+  output_format: 'objdump' | 'asm' | string
+  same_source?: boolean
+  c_unit: string
+  opt_a: GccOptSidePayload
+  opt_b: GccOptSidePayload
+  behavior_shift_notes: string[]
+}
+
+export interface GccOptBenchmarkRow {
+  label?: string
+  flags: string
+  code_bytes: number
+  total_insns: number
+  simd_insns: number
+  stack_spills: number
+  solo_ms: number
+  corun_ms: number
+  net_ms: number
+  if_ratio: number
+  checksum: string
+  checksum_match: boolean
+  solo_speedup_vs_first: number
+  behavior_tag: string
+}
+
+export interface GccOptAbDelta {
+  delta_solo_ms: number
+  delta_corun_ms: number
+  delta_interference_ms: number
+  solo_cancellation_pct: number
+  verdict: string
+}
+
+export interface GccOptBenchmarkResponse {
+  mode: 'board_live_run' | 'offline_estimate' | string
+  board_name?: string
+  rounds?: number
+  rows: GccOptBenchmarkRow[]
+  ab_delta?: GccOptAbDelta | null
+}
+
+export interface MultiBoardStageSpec {
+  stage_id: string
+  title: string
+  role_code: string
+  criticality: string
+  rate_hz: number
+  board_id?: number | null
+  prog_key: string
+  compile_flags: string
+  working_set_kb: number
+  iterations: number
+  bg_profile: string
+  bg_intensity_pct: number
+  stage_budget_ms: number
+  ref_solo_ms: number
+  ref_corun_ms: number
+  ref_hwm_ms: number
+}
+
+export interface MultiBoardLinkSpec {
+  from_stage: string
+  to_stage: string
+  protocol: string
+  payload_kb: number
+  ipc_ms: number
+}
+
+export interface MultiBoardScenarioTemplate {
+  key: string
+  name: string
+  domain_tag: string
+  topology_kind: 'pipeline' | 'fork_join' | string
+  dataset_source: string
+  dataset_url: string
+  e2e_deadline_ms: number
+  stages: MultiBoardStageSpec[]
+  links: MultiBoardLinkSpec[]
+}
+
+export interface PublicDatasetMeta {
+  id: string
+  name: string
+  org: string
+  domain: string
+  metrics: string
+  url: string
+}
+
+export interface MultiBoardStageResult extends MultiBoardStageSpec {
+  exec_source: 'live_board' | 'public_dataset_twin' | string
+  board_name: string
+  solo_ms: number
+  corun_ms: number
+  hwm_ms: number
+  net_delay_ms: number
+  if_ratio: number
+  jitter_ms: number
+  budget_met: boolean
+  ipc_in_ms: number
+  start_solo_ms: number
+  end_solo_ms: number
+  start_corun_ms: number
+  end_corun_ms: number
+  start_hwm_ms: number
+  end_hwm_ms: number
+}
+
+export interface MultiBoardRunResponse {
+  scenario_key: string
+  topology_kind: string
+  exec_mode_label: string
+  e2e_deadline_ms: number
+  e2e_solo_ms: number
+  e2e_corun_ms: number
+  e2e_hwm_ms: number
+  e2e_net_inflation_ms: number
+  e2e_if_ratio: number
+  e2e_slack_ms: number
+  deadline_met: boolean
+  bottleneck_stage_id: string
+  stages: MultiBoardStageResult[]
+  links: MultiBoardLinkSpec[]
 }
 
 export interface ContentionExperimentPayload {
@@ -447,7 +609,7 @@ export interface PmuResourceNode {
   visitors: string[]
   is_contended: boolean
   is_first_bottleneck: boolean
-  severity: 'acceptable' | 'tolerable' | 'unacceptable'
+  severity: 'acceptable' | 'tolerable' | 'moderate' | 'unacceptable' | 'critical' | string
   severity_label: string
   metric_summary: string
 }
@@ -533,22 +695,103 @@ export interface ContentionPreset {
   interferers: CoreInterfererSpec[]
 }
 
+export interface CProgramParamTagMeta {
+  name: string
+  kind: 'int' | 'float' | 'enum'
+  default: number | string
+  min?: number | null
+  max?: number | null
+  step?: number
+  options?: Array<number | string>
+  unit: string
+  label: string
+  desc: string
+  recommended: number | string
+  line: number
+}
+
+export interface CProgramCompatIssue {
+  code: string
+  severity: 'blocker' | 'caution' | 'info'
+  short_tag: string
+  category: string
+  why: string
+  fix: string
+}
+
+export interface CProgramBoardCompat {
+  board_id: number | null
+  board_name: string
+  os_label: string
+  run_status: 'verified' | 'unverified' | 'failed'
+  run_count: number
+  run_badge: string
+  last_solo_ms: number | null
+  last_peak_if: number | null
+  verify_source_label: string
+  verified_at: string | null
+  risk_level: 'clean' | 'caution' | 'blocker'
+  tier: 'recommended' | 'verified_ready' | 'check_notes' | 'unverified' | 'incompatible'
+  tier_label: string
+  fit_score: number
+  llc_ratio: number
+  llc_fit_tag: string
+  goal_buckets: string[]
+  issues: CProgramCompatIssue[]
+}
+
+export interface BoardCompatEnvSummary {
+  board_id: number | null
+  board_name: string
+  board_type: string
+  status: string
+  arch: string
+  kernel: string
+  os_label: string
+  llc_kb: number
+  cores: number
+  page_size_b: number
+  aslr_mode: number
+  thp_mode: string
+  mem_avail_mb: number
+  shm_avail_mb: number
+  memlock_kb: string
+  gcc_ver: string
+  is_rt_kernel: boolean
+}
+
+export interface BoardCompatSummary {
+  total: number
+  verified_count: number
+  recommended_count: number
+  caution_count: number
+  blocker_count: number
+}
+
 export interface CProgramLibraryItem {
   key: string
   id: number | null
   name: string
+  author?: string
+  prog_type?: string
   category: string
   source_type: string
   working_set_kb: number
   default_iters: number
   recommended_train: boolean
+  shared_resources?: string[]
+  extra_tags?: string[]
   sensitivity_tags: string
   description: string
   board_path: string
   compile_flags?: string
   run_args: string
   c_code: string
+  param_tags?: CProgramParamTagMeta[]
+  param_count?: number
+  is_favorite?: boolean
   is_builtin: boolean
+  compat?: CProgramBoardCompat
 }
 
 export interface AutoTuneCandidateItem {
@@ -623,7 +866,14 @@ export interface AutoTuneJobData {
 export const contentionApi = {
   catalog: (llcKb = 1024, totalCores = 4) =>
     api.get<{
-      primitives: Array<{ key: string; label: string; color: string; target_hw: string; desc: string }>
+      primitives: Array<{
+        key: string
+        label: string
+        color: string
+        target_hw: string
+        desc: string
+        param_ranges?: Record<string, any>
+      }>
       victim_templates: Array<{
         key: string
         label: string
@@ -640,6 +890,54 @@ export const contentionApi = {
       '/contention/inspect-asm',
       { spec, compile_on_board: compileOnBoard },
     ),
+  inspectGccOpt: (data: {
+    board_id?: number | null
+    program_name?: string
+    c_code?: string
+    c_code_a?: string
+    c_code_b?: string
+    label_a?: string
+    label_b?: string
+    tag_params?: Record<string, number | string>
+    tag_params_a?: Record<string, number | string>
+    tag_params_b?: Record<string, number | string>
+    working_set_kb?: number
+    iterations?: number
+    opt_a: string
+    opt_b: string
+    output_format?: 'objdump' | 'asm'
+    compile_on_board?: boolean
+  }) => api.post<GccOptInspectResponse>('/contention/inspect-gcc-opt', data),
+  benchmarkGccOpts: (data: {
+    board_id?: number | null
+    program_name?: string
+    c_code?: string
+    tag_params?: Record<string, number | string>
+    working_set_kb?: number
+    iterations?: number
+    opt_levels?: string[]
+    variants?: Array<{
+      label: string
+      flags: string
+      c_code: string
+      tag_params?: Record<string, number | string>
+    }>
+    rounds?: number
+    run_on_board?: boolean
+  }) => api.post<GccOptBenchmarkResponse>('/contention/benchmark-gcc-opts', data),
+  getMultiBoardCatalog: () =>
+    api.get<{ scenarios: MultiBoardScenarioTemplate[]; public_datasets: PublicDatasetMeta[] }>(
+      '/contention/multiboard/catalog',
+    ),
+  runMultiBoardScenario: (data: {
+    scenario_key: string
+    scenario_name?: string
+    topology_kind: string
+    e2e_deadline_ms: number
+    rounds?: number
+    stages: MultiBoardStageSpec[]
+    links: MultiBoardLinkSpec[]
+  }) => api.post<MultiBoardRunResponse>('/contention/multiboard/run', data),
   execCli: (command: string, boardId?: number | null) =>
     api.post<{
       command: string
@@ -661,9 +959,40 @@ export const contentionApi = {
   stopRun: (id: number) => api.post<ContentionRunData>(`/contention/runs/${id}/stop`),
   deleteRun: (id: number) => api.delete(`/contention/runs/${id}`),
   // C Program Library & Auto-Tuning
-  listCLibrary: () => api.get<{ programs: CProgramLibraryItem[] }>('/contention/c-library'),
+  listCLibrary: (boardId?: number | null) =>
+    api.get<{
+      programs: CProgramLibraryItem[]
+      board_env?: BoardCompatEnvSummary
+      compat_summary?: BoardCompatSummary
+    }>('/contention/c-library', {
+      params: boardId ? { board_id: boardId } : {},
+    }),
+  preflightBoardPrograms: (boardId: number, progKeys?: string[]) =>
+    api.post<{
+      preflight: {
+        board_id: number
+        board_name: string
+        probed_count: number
+        verified_count: number
+        failed_count: number
+        env: BoardCompatEnvSummary
+      }
+      programs: CProgramLibraryItem[]
+      board_env: BoardCompatEnvSummary
+      compat_summary: BoardCompatSummary
+    }>('/contention/c-library/preflight-board', {
+      board_id: boardId,
+      prog_keys: progKeys || [],
+    }),
+  toggleCProgramFavorite: (progKey: string, favorite?: boolean) =>
+    api.post<{ prog_key: string; is_favorite: boolean; favorite_keys: string[] }>(
+      '/contention/c-library/favorite',
+      { prog_key: progKey, ...(favorite !== undefined ? { favorite } : {}) },
+    ),
   addCProgram: (data: {
     name: string
+    author?: string
+    prog_type?: string
     category?: string
     source_type: string
     c_code?: string
@@ -672,6 +1001,8 @@ export const contentionApi = {
     run_args?: string
     working_set_kb?: number
     default_iters?: number
+    shared_resources?: string[] | string
+    extra_tags?: string[] | string
     sensitivity_tags?: string
     description?: string
   }) => api.post<{ success: boolean; key: string; programs: CProgramLibraryItem[] }>('/contention/c-library', data),
@@ -685,6 +1016,8 @@ export const contentionApi = {
     id: number,
     data: {
       name: string
+      author?: string
+      prog_type?: string
       category?: string
       source_type: string
       c_code?: string
@@ -693,6 +1026,8 @@ export const contentionApi = {
       run_args?: string
       working_set_kb?: number
       default_iters?: number
+      shared_resources?: string[] | string
+      extra_tags?: string[] | string
       sensitivity_tags?: string
       description?: string
     },
@@ -710,6 +1045,7 @@ export const contentionApi = {
     budget: number
     suite_size_k: number
     rounds_per_eval: number
+    program_tag_overrides?: Record<string, Record<string, number | string>>
   }) => api.post<AutoTuneJobData>('/contention/autotune', data),
   stopAutoTune: (id: number) => api.post<AutoTuneJobData>(`/contention/autotune/${id}/stop`),
   deleteAutoTune: (id: number) => api.delete(`/contention/autotune/${id}`),
@@ -720,6 +1056,7 @@ export const contentionApi = {
       | 'ws_llc_sweep'
       | 'duty_sweep'
       | 'stride_sweep'
+      | 'mode_sweep'
       | 'orthogonal_channels'
     llc_kb: number
     total_cores: number
@@ -745,10 +1082,11 @@ export const contentionApi = {
     rounds_per_pair: number
     cooldown_ms: number
     stop_on_error?: boolean
+    program_tag_overrides?: Record<string, Record<string, number | string>>
   }) => api.post<BatchJobData>('/contention/batch/jobs', data),
   stopBatchJob: (id: number) => api.post<BatchJobData>(`/contention/batch/jobs/${id}/stop`),
   deleteBatchJob: (id: number) => api.delete(`/contention/batch/jobs/${id}`),
-  getDataLedger: (boardId?: number, includeReference = true) =>
+  getDataLedger: (boardId?: number, includeReference = false) =>
     api.get<DataLedgerPayload>('/contention/data-ledger', {
       params: {
         ...(boardId ? { board_id: boardId } : {}),
@@ -762,10 +1100,29 @@ export const contentionApi = {
     dataset_group?: string
     note?: string
   }) => api.post<{ updated: number }>('/contention/data-ledger/curate', data),
-  getPaperAnalysis: (boardId?: number, source: 'auto' | 'live' | 'reference' = 'auto') =>
+  getPaperAnalysis: (boardId?: number, source: 'auto' | 'live' | 'reference' = 'live') =>
     api.get<PaperAnalysisPayload>('/contention/paper-analysis', {
       params: { ...(boardId ? { board_id: boardId } : {}), source },
     }),
+  // 自定义争用方案保存、定向分享与全平台发布
+  listSchemes: (scope: 'all' | 'mine' | 'shared_to_me' | 'platform' = 'all') =>
+    api.get<{
+      counts: { all: number; mine: number; shared_to_me: number; platform: number }
+      schemes: ContentionSchemeItem[]
+    }>('/contention/schemes', { params: { scope } }),
+  createScheme: (data: ContentionSchemeUpsertPayload) =>
+    api.post<ContentionSchemeItem>('/contention/schemes', data),
+  updateScheme: (id: number, data: ContentionSchemeUpsertPayload) =>
+    api.put<ContentionSchemeItem>(`/contention/schemes/${id}`, data),
+  shareScheme: (
+    id: number,
+    data: { visibility: 'private' | 'shared' | 'platform'; shared_user_ids: number[] },
+  ) => api.post<ContentionSchemeItem>(`/contention/schemes/${id}/share`, data),
+  cloneScheme: (id: number, name = '') =>
+    api.post<ContentionSchemeItem>(`/contention/schemes/${id}/clone`, { name }),
+  markSchemeUsed: (id: number) =>
+    api.post<{ success: boolean; use_count: number }>(`/contention/schemes/${id}/use`),
+  deleteScheme: (id: number) => api.delete(`/contention/schemes/${id}`),
 }
 
 export interface DataLedgerRow {
@@ -824,6 +1181,73 @@ export interface BatchQueuedConfig {
   source_tag: string
   summary?: string
   interferers: CoreInterfererSpec[]
+}
+
+export type SchemeVisibility = 'private' | 'shared' | 'platform'
+export type SchemeKind = 'single' | 'suite'
+
+export interface ContentionSchemeUpsertPayload {
+  name: string
+  description?: string
+  tags?: string
+  scheme_type: SchemeKind
+  ref_llc_kb?: number
+  ref_cores?: number
+  rounds?: number
+  collect_pmu?: boolean
+  payload: {
+    victim?: VictimWorkloadSpec
+    interferers?: CoreInterfererSpec[]
+    override_full_c_source?: string
+    configs?: Array<{
+      id?: string
+      label: string
+      source_tag?: string
+      interferers: CoreInterfererSpec[]
+    }>
+  }
+  visibility: SchemeVisibility
+  shared_user_ids: number[]
+}
+
+export interface ContentionSchemeItem {
+  id: number
+  owner_id: number
+  owner_name: string
+  owner_username: string
+  is_owner: boolean
+  can_manage: boolean
+  name: string
+  description: string
+  tags: string[]
+  scheme_type: SchemeKind
+  ref_llc_kb: number
+  ref_cores: number
+  rounds: number
+  collect_pmu: boolean
+  visibility: SchemeVisibility
+  shared_user_ids: number[]
+  shared_users: Array<{ id: number; username: string; display_name: string; role: string }>
+  use_count: number
+  forked_from_id: number | null
+  config_count: number
+  active_cores: number
+  channels: string[]
+  summary_line: string
+  detail_lines: string[]
+  payload: {
+    victim?: VictimWorkloadSpec
+    interferers?: CoreInterfererSpec[]
+    override_full_c_source?: string
+    configs?: Array<{
+      id?: string
+      label: string
+      source_tag?: string
+      interferers: CoreInterfererSpec[]
+    }>
+  }
+  created_at: string
+  updated_at: string
 }
 
 export interface BatchMatrixCell {
@@ -934,7 +1358,7 @@ export interface PaperFrameworkMeta {
 }
 
 export interface PaperAnalysisPayload {
-  source: 'live_board' | 'reference_pi4'
+  source: 'live_board' | 'reference_pi4' | 'reference_dataset' | 'empty_live'
   live_record_count?: number
   board_title: string
   slow_and_steady_run_name?: string
@@ -1108,6 +1532,72 @@ export interface MulticoreTimingProfile {
       status: string
     }>
   }
+}
+
+// ===== System & Public Access Endpoints =====
+export interface PublicTunnelStatus {
+  enabled: boolean
+  mode: 'cloudflare_quick' | 'cloudflare_token' | 'localhost_run' | 'ssh_reverse' | string
+  state: 'running' | 'starting' | 'stopped' | 'error' | string
+  public_url: string
+  started_at: string | null
+  pid: number | null
+  cloudflared_installed: boolean
+  cloudflared_path: string
+  last_error: string
+  recent_logs: string[]
+  config: {
+    enabled: boolean
+    mode: string
+    custom_domain_url: string
+    has_cf_token: boolean
+    vps_host: string
+    vps_user: string
+    vps_ssh_port: number
+    vps_remote_port: number
+  }
+}
+
+export interface PublicTunnelConfigureInput {
+  enabled?: boolean
+  mode?: string
+  cf_token?: string
+  custom_domain_url?: string
+  vps_host?: string
+  vps_user?: string
+  vps_ssh_port?: number
+  vps_remote_port?: number
+}
+
+export interface PublicAccessInfo {
+  hostname: string
+  port: number
+  dual_stack: boolean
+  has_public_ipv6: boolean
+  primary_qr_url: string
+  tunnel?: PublicTunnelStatus | null
+  endpoints: Array<{
+    scope: string
+    badge: string
+    label: string
+    url: string
+    note: string
+  }>
+  tunnel_guides: Array<{
+    id: string
+    title: string
+    summary: string
+    commands: string[]
+  }>
+}
+
+export const systemApi = {
+  accessEndpoints: (port = 8088) =>
+    api.get<PublicAccessInfo>('/access-endpoints', { params: { port } }),
+  tunnelStatus: () => api.get<PublicTunnelStatus>('/public-tunnel'),
+  configureTunnel: (data: PublicTunnelConfigureInput) =>
+    api.post<PublicTunnelStatus>('/public-tunnel/configure', data),
+  restartTunnel: () => api.post<PublicTunnelStatus>('/public-tunnel/restart'),
 }
 
 // ===== Health =====

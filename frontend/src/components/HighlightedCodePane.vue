@@ -59,7 +59,7 @@ const lineItems = computed(() => {
   return lines.map((ln, idx) => {
     const changed = cmpLines ? ln !== (cmpLines[idx] ?? '') : false
     const hasParam =
-      /\b(?:vbuf|vlen|buf|len|stride|stride_bytes|step_b|step_sz|row_step|page_stride|working_set_kb|duty|duty_pct|pause_spins|iters|iterations|rounds|phase_flag|g_phase|checksum)\b|\[PARAM\]/.test(
+      /@param\b|\b(?:vbuf|vlen|buf|len|stride|stride_bytes|step_b|step_sz|row_step|page_stride|working_set_kb|duty|duty_pct|pause_spins|iters|iterations|rounds|phase_flag|g_phase|checksum)\b|\[PARAM\]/.test(
         ln,
       )
     return {
@@ -213,59 +213,59 @@ function onKeydown(e: KeyboardEvent) {
 </template>
 
 <style>
-/* 全局共享词法高亮配色（供 HighlightedCodePane / InterferenceCodeVisualizer / LinuxCliConsole 共用） */
+/* 全局共享低眩光工业词法高亮配色（供 HighlightedCodePane / InterferenceCodeVisualizer / LinuxCliConsole 共用） */
 .hl-code-surface .hl-kw {
-  color: #60a5fa;
+  color: #85a8d0;
   font-weight: 700;
 }
 .hl-code-surface .hl-type {
-  color: #38bdf8;
+  color: #8ab3bf;
 }
 .hl-code-surface .hl-prep {
-  color: #c084fc;
+  color: #a89cc8;
   font-weight: 600;
 }
 .hl-code-surface .hl-asm-op {
-  color: #f472b6;
+  color: #c29d93;
   font-weight: 700;
 }
 .hl-code-surface .hl-asm-str {
-  color: #f9a8d4;
-  background: rgba(244, 114, 182, 0.12);
-  border-bottom: 1px dashed rgba(244, 114, 182, 0.45);
+  color: #cfb0a7;
+  background: rgba(194, 157, 147, 0.13);
+  border-bottom: 1px dashed rgba(194, 157, 147, 0.45);
 }
 .hl-code-surface .hl-reg {
-  color: #34d399;
+  color: #8fb3a5;
   font-weight: 600;
 }
 .hl-code-surface .hl-label {
-  color: #93c5fd;
+  color: #9cb5d4;
   font-weight: 700;
 }
 .hl-code-surface .hl-str {
-  color: #86efac;
+  color: #9ab89d;
 }
 .hl-code-surface .hl-num {
-  color: #cbd5e1;
+  color: #c8d0db;
 }
 .hl-code-surface .hl-cmt {
-  color: #64748b;
+  color: #768291;
   font-style: italic;
 }
 .hl-code-surface .hl-param {
-  color: #fbbf24;
-  background: rgba(245, 158, 11, 0.16);
-  border-bottom: 1px solid rgba(251, 191, 36, 0.65);
+  color: #d6be8d;
+  background: rgba(214, 190, 141, 0.14);
+  border-bottom: 1px solid rgba(214, 190, 141, 0.55);
   border-radius: 2px;
   font-weight: 700;
 }
 .hl-code-surface .hl-param-val {
-  color: #fde68a;
-  background: rgba(217, 119, 6, 0.28);
-  border-bottom: 1px solid #f59e0b;
+  color: #e2cfa6;
+  background: rgba(180, 148, 92, 0.24);
+  border-bottom: 1px solid #b89860;
 }
 .hl-code-surface .hl-param-inline {
-  color: #fcd34d;
+  color: #d6be8d;
   font-style: normal;
   font-weight: 700;
 }
@@ -273,46 +273,46 @@ function onKeydown(e: KeyboardEvent) {
 /* 浅色蓝图模式覆盖 */
 .theme-light .hl-code-surface .hl-kw,
 .hl-light-surface .hl-kw {
-  color: #1d4ed8;
+  color: #2b4c7e;
   font-weight: 700;
 }
 .theme-light .hl-code-surface .hl-type,
 .hl-light-surface .hl-type {
-  color: #0369a1;
+  color: #365f73;
   font-weight: 600;
 }
 .theme-light .hl-code-surface .hl-prep,
 .hl-light-surface .hl-prep {
-  color: #7e22ce;
+  color: #554c78;
   font-weight: 700;
 }
 .theme-light .hl-code-surface .hl-asm-op,
 .hl-light-surface .hl-asm-op {
-  color: #be185d;
+  color: #7a443e;
   font-weight: 700;
 }
 .theme-light .hl-code-surface .hl-asm-str,
 .hl-light-surface .hl-asm-str {
-  color: #9d174d;
-  background: #fce7f3;
+  color: #7a443e;
+  background: #f3eae8;
 }
 .theme-light .hl-code-surface .hl-reg,
 .hl-light-surface .hl-reg {
-  color: #047857;
+  color: #2f5e58;
   font-weight: 700;
 }
 .theme-light .hl-code-surface .hl-label,
 .hl-light-surface .hl-label {
-  color: #1e40af;
+  color: #2b4c7e;
   font-weight: 700;
 }
 .theme-light .hl-code-surface .hl-str,
 .hl-light-surface .hl-str {
-  color: #15803d;
+  color: #356343;
 }
 .theme-light .hl-code-surface .hl-num,
 .hl-light-surface .hl-num {
-  color: #334155;
+  color: #374151;
 }
 .theme-light .hl-code-surface .hl-cmt,
 .hl-light-surface .hl-cmt {
@@ -320,16 +320,16 @@ function onKeydown(e: KeyboardEvent) {
 }
 .theme-light .hl-code-surface .hl-param,
 .hl-light-surface .hl-param {
-  color: #92400e;
-  background: #fef3c7;
-  border-bottom: 1.5px solid #d97706;
+  color: #6b5028;
+  background: #f3ede0;
+  border-bottom: 1.5px solid #a88854;
   border-radius: 2px;
   font-weight: 700;
 }
 .theme-light .hl-code-surface .hl-param-inline,
 .hl-light-surface .hl-param-inline {
-  color: #b45309;
-  background: #fef3c7;
+  color: #6b5028;
+  background: #f3ede0;
   padding: 0 2px;
   font-style: normal;
 }
@@ -337,24 +337,24 @@ function onKeydown(e: KeyboardEvent) {
 /* 参数位置强化聚焦开关 */
 .emphasize-params .hl-code-surface .hl-param,
 .emphasize-params .hl-code-surface .hl-param-inline {
-  outline: 1.5px solid #f59e0b;
-  background: rgba(245, 158, 11, 0.34);
-  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.35);
+  outline: 1.5px solid #c2a56d;
+  background: rgba(194, 165, 109, 0.28);
+  box-shadow: none;
 }
 </style>
 
 <style scoped>
 .hcp-wrap {
-  border: 1px solid #1e293b;
+  border: 1px solid #38414f;
   border-radius: 2px;
   overflow: hidden;
-  background: #0d1520;
+  background: #232830;
   font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
 }
 
 .hcp-wrap.theme-light {
-  border-color: #cbd5e1;
-  background: #f8fafc;
+  border-color: #c8d1dd;
+  background: #f6f8fb;
 }
 
 .hcp-toolbar {
@@ -363,14 +363,14 @@ function onKeydown(e: KeyboardEvent) {
   justify-content: space-between;
   gap: 6px;
   padding: 4px 8px;
-  background: #131e2d;
-  border-bottom: 1px solid #1e293b;
+  background: #2b313b;
+  border-bottom: 1px solid #38414f;
   font-size: 10.5px;
 }
 
 .theme-light .hcp-toolbar {
-  background: #eef2f6;
-  border-bottom-color: #cbd5e1;
+  background: #eaeff5;
+  border-bottom-color: #c8d1dd;
 }
 
 .hcp-toolbar-left {
@@ -384,24 +384,24 @@ function onKeydown(e: KeyboardEvent) {
   font-size: 9.5px;
   font-weight: 800;
   letter-spacing: 0.04em;
-  color: #e2e8f0;
-  background: #1e293b;
-  border: 1px solid #334155;
+  color: #d5dce4;
+  background: #353d49;
+  border: 1px solid #495362;
   padding: 1px 5px;
   border-radius: 2px;
 }
 
 .theme-light .hcp-lang-tag {
-  color: #0f172a;
-  background: #e2e8f0;
-  border-color: #94a3b8;
+  color: #1f2937;
+  background: #dfe6ef;
+  border-color: #b8c2cf;
 }
 
 .hcp-token-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: #94a3b8;
+  color: #a3afbf;
   font-size: 10px;
 }
 
@@ -416,37 +416,37 @@ function onKeydown(e: KeyboardEvent) {
   border-radius: 1px;
 }
 .kw-dot {
-  background: #60a5fa;
+  background: #85a8d0;
 }
 .param-dot {
-  background: #f59e0b;
+  background: #cbb07c;
 }
 .asm-dot {
-  background: #f472b6;
+  background: #c29d93;
 }
 
 .hcp-focus-btn {
   font-family: inherit;
   font-size: 10px;
   font-weight: 700;
-  color: #fbbf24;
-  background: rgba(245, 158, 11, 0.1);
-  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #d6be8d;
+  background: rgba(214, 190, 141, 0.12);
+  border: 1px solid rgba(214, 190, 141, 0.38);
   border-radius: 2px;
   padding: 1px 6px;
   cursor: pointer;
 }
 
 .hcp-focus-btn.active {
-  background: #d97706;
-  color: #0f172a;
-  border-color: #fbbf24;
+  background: #9e8352;
+  color: #ffffff;
+  border-color: #c7ab76;
 }
 
 .theme-light .hcp-focus-btn {
-  color: #92400e;
-  background: #fef3c7;
-  border-color: #d97706;
+  color: #6b5028;
+  background: #f3ede0;
+  border-color: #bfa577;
 }
 
 /* 可编辑双层同步容器 */
@@ -461,14 +461,14 @@ function onKeydown(e: KeyboardEvent) {
   flex-shrink: 0;
   overflow: hidden;
   padding: 8px 0;
-  background: #0a1019;
-  border-right: 1px solid #1e293b;
+  background: #1f242c;
+  border-right: 1px solid #343c48;
   user-select: none;
 }
 
 .theme-light .hcp-edit-gutter {
-  background: #f1f5f9;
-  border-right-color: #cbd5e1;
+  background: #eef2f6;
+  border-right-color: #c8d1dd;
 }
 
 .hcp-gutter-ln {
@@ -478,17 +478,17 @@ function onKeydown(e: KeyboardEvent) {
   display: flex;
   justify-content: space-between;
   font-size: 10px;
-  color: #475569;
+  color: #6c7888;
 }
 
 .hcp-gutter-ln.is-param-ln {
-  color: #fbbf24;
-  background: rgba(245, 158, 11, 0.08);
+  color: #d6be8d;
+  background: rgba(214, 190, 141, 0.08);
 }
 
 .hcp-gutter-ln.is-diff {
-  color: #38bdf8;
-  background: rgba(56, 189, 248, 0.12);
+  color: #8eb4d9;
+  background: rgba(142, 180, 217, 0.12);
 }
 
 .g-marker {
@@ -525,27 +525,27 @@ function onKeydown(e: KeyboardEvent) {
 
 .hcp-layer-pre {
   pointer-events: none;
-  color: #e2e8f0;
+  color: #d5dce4;
   background: transparent;
 }
 
 .theme-light .hcp-layer-pre {
-  color: #0f172a;
+  color: #1f2937;
 }
 
 .hcp-layer-ta {
   color: transparent;
-  caret-color: #fbbf24;
+  caret-color: #d6be8d;
   background: transparent;
   resize: none;
 }
 
 .theme-light .hcp-layer-ta {
-  caret-color: #0f172a;
+  caret-color: #1f2937;
 }
 
 .hcp-layer-ta::selection {
-  background: rgba(56, 189, 248, 0.28);
+  background: rgba(133, 168, 208, 0.25);
   color: transparent;
 }
 
@@ -561,23 +561,23 @@ function onKeydown(e: KeyboardEvent) {
   min-width: max-content;
   line-height: 18px;
   font-size: 11.5px;
-  color: #e2e8f0;
+  color: #d5dce4;
 }
 
 .theme-light .hcp-ro-line {
-  color: #0f172a;
+  color: #1f2937;
 }
 
 .hcp-ro-line.is-param-ln {
-  background: rgba(245, 158, 11, 0.05);
+  background: rgba(214, 190, 141, 0.05);
 }
 
 .hcp-ro-line.is-diff {
-  background: rgba(56, 189, 248, 0.1);
+  background: rgba(133, 168, 208, 0.10);
 }
 
 .theme-light .hcp-ro-line.is-diff {
-  background: #fef9c3;
+  background: #f3efe4;
 }
 
 .hcp-ro-no {
@@ -586,24 +586,24 @@ function onKeydown(e: KeyboardEvent) {
   text-align: right;
   padding-right: 7px;
   margin-right: 8px;
-  color: #475569;
-  border-right: 1px solid #1e293b;
+  color: #6c7888;
+  border-right: 1px solid #343c48;
   font-size: 10px;
   user-select: none;
 }
 
 .theme-light .hcp-ro-no {
-  border-right-color: #cbd5e1;
+  border-right-color: #c8d1dd;
   color: #64748b;
 }
 
 .diff-flag {
-  color: #38bdf8;
+  color: #85a8d0;
   margin-right: 2px;
 }
 
 .param-flag {
-  color: #f59e0b;
+  color: #d6be8d;
   margin-right: 2px;
 }
 

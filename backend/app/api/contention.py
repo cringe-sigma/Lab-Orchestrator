@@ -16,7 +16,13 @@ from app.models.c_program import CustomCProgram, AutoTuneJob, BatchContentionJob
 from app.api.auth import get_effective_permissions, require_permission
 from app.services.scheduler import format_utc_iso, utc_now_naive, verify_board_exclusive_access
 from app.services.board_discovery import parse_hw_info_json
-from app.services.c_library_service import list_all_c_programs, scan_board_c_directory
+from app.services.board_compat_service import run_board_preflight_probe
+from app.services.c_library_service import (
+    get_c_library_with_board_compat,
+    list_all_c_programs,
+    scan_board_c_directory,
+    toggle_favorite_c_program,
+)
 from app.services.batch_engine import (
     BatchLaunchRequest,
     BatchSweepRequest,
@@ -57,6 +63,31 @@ from app.services.contention_engine import (
     stop_contention_run,
 )
 from app.services.cli_dispatcher import CliExecRequest, execute_lab_cli_command
+from app.services.gcc_opt_inspector import (
+    GccOptBenchmarkRequest,
+    GccOptInspectRequest,
+    benchmark_gcc_opt_levels,
+    inspect_gcc_optimization_pair,
+    sanitize_gcc_flags,
+)
+from app.services.multiboard_orchestrator import (
+    PUBLIC_DATASETS_META,
+    PUBLIC_MULTIBOARD_SCENARIOS,
+    MultiBoardRunRequest,
+    run_multiboard_scenario,
+)
+from app.services.scheme_service import (
+    SchemeCloneRequest,
+    SchemeShareRequest,
+    SchemeUpsertRequest,
+    clone_visible_scheme,
+    create_scheme,
+    delete_scheme,
+    list_visible_schemes,
+    record_scheme_usage,
+    update_scheme,
+    update_scheme_sharing,
+)
 
 router = APIRouter(prefix="/api/contention", tags=["多核干扰工作台"])
 
@@ -152,6 +183,90 @@ async def inspect_generated_asm_code(
             board=board_obj,
             compile_on_board=req.compile_on_board,
         )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/inspect-gcc-opt")
+async def inspect_gcc_opt_endpoint(
+    req: GccOptInspectRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """对比受测 C 代码在两个不同 GCC 优化等级下的目标码 (ELF objdump -d / gcc -S)、指令分布与微架构行为偏移"""
+    board_obj: Board | None = None
+    if req.compile_on_board:
+        perms = await get_effective_permissions(user, db)
+        if "boards:exec" not in perms and "experiments:run" not in perms:
+            raise HTTPException(status_code=403, detail="需要 boards:exec 或 experiments:run 权限才能执行板端 GCC 目标码提取")
+        if not req.board_id:
+            raise HTTPException(status_code=400, detail="实板 GCC 提取需先选择目标开发板")
+        board_obj = await db.get(Board, req.board_id)
+        if not board_obj or not board_obj.is_active:
+            raise HTTPException(status_code=404, detail="目标开发板不存在或已停用")
+        await verify_board_exclusive_access(db, board_obj, user, require_booking=True)
+    try:
+        return await inspect_gcc_optimization_pair(req=req, board=board_obj)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/benchmark-gcc-opts")
+async def benchmark_gcc_opts_endpoint(
+    req: GccOptBenchmarkRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """按多个 GCC 优化等级 (-O0/-O1/-O2/-O3/-Os) 独立编译目标码 (.o)，在恒定后台争用压力下对比单核耗时与多核争用减速比"""
+    board_obj: Board | None = None
+    if req.run_on_board:
+        perms = await get_effective_permissions(user, db)
+        if "experiments:run" not in perms and "boards:exec" not in perms:
+            raise HTTPException(status_code=403, detail="需要 experiments:run 权限才能执行实板多优化等级行为实测")
+        if not req.board_id:
+            raise HTTPException(status_code=400, detail="实板多优化等级实测需先选择在线开发板")
+        board_obj = await db.get(Board, req.board_id)
+        if not board_obj or not board_obj.is_active:
+            raise HTTPException(status_code=404, detail="目标开发板不存在或已停用")
+        await verify_board_exclusive_access(db, board_obj, user, require_booking=True)
+    try:
+        return await benchmark_gcc_opt_levels(req=req, board=board_obj)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.get("/multiboard/catalog")
+async def get_multiboard_scenarios_catalog(
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """获取多板协同调度场景模板（Autoware SLAM / Bosch WATERS 舱驾一体 / EuRoC 协同 VIO）及公开数据集目录"""
+    return {
+        "scenarios": PUBLIC_MULTIBOARD_SCENARIOS,
+        "public_datasets": PUBLIC_DATASETS_META,
+    }
+
+
+@router.post("/multiboard/run")
+async def execute_multiboard_scenario_endpoint(
+    req: MultiBoardRunRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """执行跨板并行 / 分时硬件在环 (HIL) / 公开基准混合数字孪生的多节点因果链调度评估"""
+    requested_board_ids = sorted({st.board_id for st in req.stages if st.board_id})
+    boards_by_id: dict[int, Board] = {}
+    if requested_board_ids:
+        perms = await get_effective_permissions(user, db)
+        if "experiments:run" not in perms and "boards:exec" not in perms:
+            raise HTTPException(status_code=403, detail="需要 experiments:run 权限才能在物理板卡上执行多板协同实测")
+        for bid in requested_board_ids:
+            b_obj = await db.get(Board, bid)
+            if not b_obj or not b_obj.is_active:
+                raise HTTPException(status_code=404, detail=f"开发板 #{bid} 不存在或已停用")
+            await verify_board_exclusive_access(db, b_obj, user, require_booking=True)
+            boards_by_id[bid] = b_obj
+    try:
+        return await run_multiboard_scenario(req=req, boards_by_id=boards_by_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -252,6 +367,8 @@ async def delete_contention_run(
 
 class CustomCProgramCreate(BaseModel):
     name: str
+    author: str = ""
+    prog_type: str = ""
     category: str = "自定义基准"
     source_type: str = "c_snippet"  # c_snippet | full_c_file | board_binary
     c_code: str = ""
@@ -260,8 +377,23 @@ class CustomCProgramCreate(BaseModel):
     run_args: str = ""
     working_set_kb: int = 1024
     default_iters: int = 4
+    shared_resources: list[str] | str = Field(default_factory=list)
+    extra_tags: list[str] | str = Field(default_factory=list)
     sensitivity_tags: str = "自定义访存程序"
     description: str = ""
+
+
+class CProgramFavoriteRequest(BaseModel):
+    prog_key: str
+    favorite: bool | None = None
+
+
+def _norm_csv_tags(val: list[str] | str | None) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, list):
+        return ",".join(str(x).strip() for x in val if str(x).strip())
+    return ",".join(x.strip() for x in str(val).replace("，", ",").split(",") if x.strip())
 
 
 class BoardDirScanRequest(BaseModel):
@@ -315,13 +447,58 @@ def _to_autotune_resp(job: AutoTuneJob, include_log: bool = False) -> AutoTuneJo
     )
 
 
+class BoardPreflightRequest(BaseModel):
+    board_id: int
+    prog_keys: list[str] = Field(default_factory=list)
+
+
 @router.get("/c-library")
 async def get_c_program_library(
+    board_id: int | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("experiments:read")),
 ):
-    """获取完整 C 程序基准库（内置 10 款跨领域嵌入式 C 基准 + 团队自定义/扫描导入程序）"""
-    return {"programs": await list_all_c_programs(db)}
+    """获取完整 C 程序基准库（含多维标签、个人收藏以及针对当前开发板/OS 的实测留痕与适配风险诊断）"""
+    return await get_c_library_with_board_compat(db, current_user_id=user.id, board_id=board_id)
+
+
+@router.post("/c-library/preflight-board")
+async def preflight_c_library_on_board(
+    req: BoardPreflightRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """在当前选定开发板上执行一键 OS/页表/内存分配环境探测与受测程序库 /dev/shm 信号保护编译试跑预检"""
+    perms = await get_effective_permissions(user, db)
+    if "boards:exec" not in perms and "experiments:run" not in perms:
+        raise HTTPException(status_code=403, detail="需要 boards:exec 或 experiments:run 权限才能执行实板适配预检")
+    board = await db.get(Board, req.board_id)
+    if not board or not board.is_active:
+        raise HTTPException(status_code=404, detail="目标开发板不存在或已停用")
+    await verify_board_exclusive_access(db, board, user, require_booking=True)
+
+    raw_progs = await list_all_c_programs(db, current_user_id=user.id, board_id=board.id)
+    pf_summary = await run_board_preflight_probe(
+        db=db,
+        board=board,
+        programs=raw_progs,
+        target_keys=req.prog_keys or None,
+    )
+    refreshed = await get_c_library_with_board_compat(db, current_user_id=user.id, board_id=board.id)
+    return {
+        "preflight": pf_summary,
+        **refreshed,
+    }
+
+
+@router.post("/c-library/favorite")
+async def toggle_c_program_favorite(
+    req: CProgramFavoriteRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """收藏或取消收藏常用受测程序（按当前登录用户持久化至 SQLite）"""
+    return await toggle_favorite_c_program(db, user_id=user.id, prog_key=req.prog_key, favorite=req.favorite)
 
 
 @router.post("/c-library")
@@ -338,18 +515,25 @@ async def add_custom_c_program(
     if data.source_type in ("full_c_file", "board_binary") and not data.board_path.strip():
         raise HTTPException(status_code=400, detail="请填写板端文件路径")
 
+    shared_res_csv = _norm_csv_tags(data.shared_resources)
+    sens_txt = data.sensitivity_tags.strip() or shared_res_csv.replace(",", " · ") or "自定义访存程序"
+
     item = CustomCProgram(
         user_id=user.id,
         name=data.name.strip(),
+        author=data.author.strip() or (user.display_name or user.username),
+        prog_type=data.prog_type.strip(),
         category=data.category.strip() or "自定义基准",
         source_type=data.source_type,
         c_code=data.c_code,
         board_path=data.board_path.strip(),
-        compile_flags=data.compile_flags.strip() or "-O2",
+        compile_flags=sanitize_gcc_flags(data.compile_flags, "-O2"),
         run_args=data.run_args.strip(),
         working_set_kb=max(32, min(65536, data.working_set_kb)),
         default_iters=max(1, min(500, data.default_iters)),
-        sensitivity_tags=data.sensitivity_tags.strip(),
+        shared_resources=shared_res_csv,
+        extra_tags=_norm_csv_tags(data.extra_tags),
+        sensitivity_tags=sens_txt,
         description=data.description.strip(),
         is_active=True,
         created_at=utc_now_naive(),
@@ -357,7 +541,11 @@ async def add_custom_c_program(
     db.add(item)
     await db.commit()
     await db.refresh(item)
-    return {"success": True, "key": f"custom:{item.id}", "programs": await list_all_c_programs(db)}
+    return {
+        "success": True,
+        "key": f"custom:{item.id}",
+        "programs": await list_all_c_programs(db, current_user_id=user.id),
+    }
 
 
 @router.post("/c-library/scan-board")
@@ -381,7 +569,7 @@ async def update_custom_c_program(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("experiments:create")),
 ):
-    """在线编辑自定义 C 程序基准库条目的名称、工作集大小、编译参数或 C 源码"""
+    """在线编辑自定义 C 程序基准库条目的名称、标签、工作集大小、编译参数或 C 源码"""
     item = await db.get(CustomCProgram, prog_id)
     if not item or not item.is_active:
         raise HTTPException(status_code=404, detail="该自定义程序不存在")
@@ -390,19 +578,29 @@ async def update_custom_c_program(
     if not data.name.strip():
         raise HTTPException(status_code=400, detail="程序名称不能为空")
 
+    shared_res_csv = _norm_csv_tags(data.shared_resources)
     item.name = data.name.strip()
+    if data.author.strip():
+        item.author = data.author.strip()
+    item.prog_type = data.prog_type.strip()
     item.category = data.category.strip() or "自定义基准"
     item.source_type = data.source_type
     item.c_code = data.c_code
     item.board_path = data.board_path.strip()
-    item.compile_flags = data.compile_flags.strip() or "-O2"
+    item.compile_flags = sanitize_gcc_flags(data.compile_flags, "-O2")
     item.run_args = data.run_args.strip()
     item.working_set_kb = max(32, min(65536, data.working_set_kb))
     item.default_iters = max(1, min(500, data.default_iters))
-    item.sensitivity_tags = data.sensitivity_tags.strip()
+    item.shared_resources = shared_res_csv
+    item.extra_tags = _norm_csv_tags(data.extra_tags)
+    item.sensitivity_tags = data.sensitivity_tags.strip() or shared_res_csv.replace(",", " · ") or "自定义访存程序"
     item.description = data.description.strip()
     await db.commit()
-    return {"success": True, "key": f"custom:{item.id}", "programs": await list_all_c_programs(db)}
+    return {
+        "success": True,
+        "key": f"custom:{item.id}",
+        "programs": await list_all_c_programs(db, current_user_id=user.id),
+    }
 
 
 @router.delete("/c-library/{prog_id}")
@@ -647,11 +845,11 @@ async def delete_batch_job(
 @router.get("/data-ledger")
 async def get_unified_data_ledger(
     board_id: int | None = Query(default=None),
-    include_reference: bool = Query(default=True),
+    include_reference: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("experiments:read")),
 ):
-    """聚合单次精测、批量矩阵与自动调参的全部实验记录及自定义星标/分组/归档/批注元数据"""
+    """聚合单次精测、批量矩阵与自动调参的全部实板实验记录（默认不含内置示例参考数据）"""
     return await query_unified_data_ledger(
         db=db,
         board_id=board_id,
@@ -669,12 +867,90 @@ async def curate_data_ledger_rows(
     return await apply_batch_curation(db=db, req=req, username=user.username)
 
 
+# ================================================================
+#  自定义争用方案（单组逐核配置 / 多组测试套件）保存、定向分享与全平台共享 API
+# ================================================================
+
+
+@router.get("/schemes")
+async def get_contention_schemes(
+    scope: str = Query(default="all"),  # all | mine | shared_to_me | platform
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """获取当前用户可见的争用方案库（我的私有方案 + 队友定向分享给我的方案 + 全平台公开方案）"""
+    return await list_visible_schemes(db=db, current_user=user, scope=scope)
+
+
+@router.post("/schemes")
+async def save_contention_scheme(
+    req: SchemeUpsertRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """保存自定义争用方案（支持仅本人保存、分享给指定用户或直接发布到全平台）"""
+    return await create_scheme(db=db, current_user=user, req=req)
+
+
+@router.put("/schemes/{scheme_id}")
+async def edit_contention_scheme(
+    scheme_id: int,
+    req: SchemeUpsertRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """更新本人（或管理员维护）的争用方案内容与分享设置"""
+    return await update_scheme(db=db, current_user=user, scheme_id=scheme_id, req=req)
+
+
+@router.post("/schemes/{scheme_id}/share")
+async def share_or_publish_contention_scheme(
+    scheme_id: int,
+    req: SchemeShareRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """变更争用方案可见范围：设为私有 (private) / 定向分享给指定团队成员 (shared) / 发布至全平台 (platform)"""
+    return await update_scheme_sharing(db=db, current_user=user, scheme_id=scheme_id, req=req)
+
+
+@router.post("/schemes/{scheme_id}/clone")
+async def clone_contention_scheme(
+    scheme_id: int,
+    req: SchemeCloneRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """将他人共享或全平台公开的争用方案克隆为本人名下副本，以便二次调参修改"""
+    return await clone_visible_scheme(db=db, current_user=user, scheme_id=scheme_id, custom_name=req.name)
+
+
+@router.post("/schemes/{scheme_id}/use")
+async def mark_contention_scheme_used(
+    scheme_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """记录争用方案被加载/复用次数"""
+    return await record_scheme_usage(db=db, current_user=user, scheme_id=scheme_id)
+
+
+@router.delete("/schemes/{scheme_id}")
+async def remove_contention_scheme(
+    scheme_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("experiments:read")),
+):
+    """删除本人或管理员管理的争用方案"""
+    return await delete_scheme(db=db, current_user=user, scheme_id=scheme_id)
+
+
 
 
 @router.get("/paper-analysis")
 async def get_multi_paper_analysis(
     board_id: int | None = Query(default=None),
-    source: str = Query(default="auto"),  # auto | live | reference
+    source: str = Query(default="live"),  # live | auto | reference
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("experiments:read")),
 ):
@@ -746,6 +1022,7 @@ async def get_multi_paper_analysis(
                 pmu_solo=summ.get("pmu_solo_events"),
                 pmu_corun=summ.get("pmu_events"),
             )
+        corun_vals = [float(pt.get("corun_ms", 0.0)) for pt in rds if pt.get("corun_ms") is not None]
         live_records.append(
             {
                 "label": r.name,
@@ -754,6 +1031,12 @@ async def get_multi_paper_analysis(
                 "p95_slowdown": float(ss.get("slowdown_p95") or summ.get("slowdown_ratio", 1.0)),
                 "net_pct": float(summ.get("net_delay_pct", 0.0)),
                 "cv_pct": float(ss.get("cv_pct", 1.2)),
+                "exact_solo_ms": float(summ.get("solo_mean_ms") or latest_solo_ms),
+                "exact_mean_ms": float(summ.get("corun_mean_ms") or 0.0),
+                "exact_min_ms": min(corun_vals) if corun_vals else 0.0,
+                "exact_p50_ms": float(ss.get("corun_p50_ms") or summ.get("corun_mean_ms") or 0.0),
+                "exact_p95_ms": float(ss.get("corun_p95_ms") or summ.get("corun_mean_ms") or 0.0),
+                "exact_max_ms": float(ss.get("corun_max_ms") or (max(corun_vals) if corun_vals else 0.0)),
             }
         )
 
@@ -797,7 +1080,26 @@ async def get_multi_paper_analysis(
             )
 
     base_payload["live_record_count"] = len(live_records)
-    if source == "reference" or (source == "auto" and len(live_records) < 2):
+    if source == "reference":
+        base_payload["source"] = "reference_dataset"
+        return base_payload
+    if len(live_records) == 0:
+        if source == "live":
+            return {
+                "source": "empty_live",
+                "board_title": board_title,
+                "llc_kb": llc_kb,
+                "live_record_count": 0,
+                "frameworks": PAPER_FRAMEWORKS_CATALOG,
+                "tim_coupling": {"single_channels": [], "combined_synergy": [], "amc20193_evidence_rows": []},
+                "slow_and_steady": None,
+                "pmu_topology": None,
+                "multicore_timing_profile": None,
+                "duty_response_curve": [],
+                "framework_comparison": [],
+                "exports": {"markdown": "", "latex": ""},
+            }
+        base_payload["source"] = "reference_dataset"
         return base_payload
 
     live_tim = analyze_tim_channel_coupling(live_records)

@@ -268,12 +268,16 @@ CHANNEL_LABELS: dict[str, str] = {
 
 
 def _classify_cast32a_severity(usage_pct: float) -> tuple[str, str]:
-    """按多核适航干扰严重度三级准则划分共享资源争用等级"""
-    if usage_pct >= 55.0:
-        return ("unacceptable", "高争用 · 需重点关注/缓解")
-    if usage_pct >= 24.0:
-        return ("tolerable", "中等争用 · 可容忍区间")
-    return ("acceptable", "低争用 · 可接受区间")
+    """按五级资源使用强度准则划分共享硬件组件负载与争用程度"""
+    if usage_pct >= 80.0:
+        return ("critical", "重度饱和 · 瓶颈阻塞区")
+    if usage_pct >= 60.0:
+        return ("unacceptable", "高度争用 · 需重点关注")
+    if usage_pct >= 35.0:
+        return ("moderate", "中度使用 · 明显耦合")
+    if usage_pct >= 15.0:
+        return ("tolerable", "轻度使用 · 可容忍区间")
+    return ("acceptable", "微弱负载 · 基本空闲")
 
 
 def compute_pmu_resource_topology(
@@ -284,6 +288,7 @@ def compute_pmu_resource_topology(
     slowdown_ratio: float = 1.65,
     pmu_solo: dict[str, int] | None = None,
     pmu_corun: dict[str, int] | None = None,
+    victim_core_id: int = 0,
 ) -> dict[str, Any]:
     """
     结合 PMU 性能计数器（Solo vs Co-Run）与主从事务路径模型（Initiator-Target & 截断共享事务树）：
@@ -294,40 +299,19 @@ def compute_pmu_resource_topology(
     """
     has_hw_pmu = bool(pmu_corun and pmu_corun.get("instructions", 0) > 0)
 
-    # 1. 构建各发起端 (SI / NSI) 及其事务路径序列 lg(tr)
+    # 1. 构建各发起端 (SI / NSI) 及其事务路径序列 lg(tr)（支持任意物理核作为被测主核，其余核支持真实程序或合成原语）
     initiators: list[dict[str, Any]] = []
     transactions: list[dict[str, Any]] = []
+    vcid = max(0, int(victim_core_id or 0))
 
-    # Core 0 (受测主核 Smart Initiator)
-    c0_nodes = ["bus1", "llc"]
-    if victim_kind in ("page_table_walk",):
-        c0_nodes = ["tlb", "bus1", "llc", "bus2", "mem1"]
-    elif victim_ws_kb > llc_kb or victim_kind in ("pointer_chase_lat", "stream_triad", "shell_cmd"):
-        c0_nodes = ["bus1", "llc", "bus2", "mem1"]
-    else:
-        c0_nodes = ["bus1", "llc", "bus2", "mem1"]
-
-    initiators.append(
-        {
-            "id": "cpu0",
-            "label": "CPU 0",
-            "sub": "受测主核 (Smart Initiator)",
-            "kind": "SI",
-            "active": True,
-            "workload": victim_kind,
-            "target_summary": c0_nodes[-1],
-        }
-    )
-    transactions.append(
-        {
-            "initiator": "cpu0",
-            "kind": "SI",
-            "nodes": c0_nodes,
-            "expr": f"cpu0.({'.'.join(c0_nodes)})",
-        }
-    )
+    vic_nodes = ["bus1", "llc", "bus2", "mem1"]
+    if victim_kind in ("page_table_walk", "tlb", "tim_duty_mixer"):
+        vic_nodes = ["tlb", "bus1", "llc", "bus2", "mem1"]
+    elif victim_kind == "bus_coherency" and victim_ws_kb <= llc_kb:
+        vic_nodes = ["bus1", "llc"]
 
     by_cid = {int(c.get("core_id", i + 1)): c for i, c in enumerate(interferers)}
+    max_cid = max([3, vcid, *by_cid.keys()])
     prim_short_cn = {
         "cache": "缓存驱逐",
         "memory": "主存带宽流",
@@ -338,17 +322,43 @@ def compute_pmu_resource_topology(
         "tim_duty_mixer": "占空比混合",
         "asm_micro": "ASM内联汇编",
         "custom_c": "自定义 C",
+        "real_prog": "真实基准共跑",
+        "shell_cmd": "板端真实进程",
     }
 
     prim_counts: dict[str, int] = {}
     beyond_llc_cores = 0
-    for cid in range(1, 4):
+    for cid in range(0, min(8, max_cid + 1)):
+        if cid == vcid:
+            initiators.append(
+                {
+                    "id": f"cpu{cid}",
+                    "label": f"CPU {cid}",
+                    "sub": "受测主核 (Victim SI)",
+                    "kind": "SI",
+                    "active": True,
+                    "workload": victim_kind,
+                    "target_summary": vic_nodes[-1],
+                }
+            )
+            transactions.append(
+                {
+                    "initiator": f"cpu{cid}",
+                    "kind": "SI",
+                    "nodes": vic_nodes,
+                    "expr": f"cpu{cid}.({'.'.join(vic_nodes)})",
+                }
+            )
+            continue
+
         c = by_cid.get(cid)
         en = bool(c and c.get("enabled"))
         pr = str(c.get("primitive", "cache")) if c else "idle"
+        rlabel = str(c.get("real_prog_label") or "") if c else ""
         wsk = int(c.get("working_set_kb", llc_kb)) if c else 0
         if en:
-            prim_counts[pr] = prim_counts.get(pr, 0) + 1
+            eff_pr = "cache" if pr in ("real_prog", "shell_cmd") and wsk <= llc_kb else ("memory" if pr in ("real_prog", "shell_cmd") else pr)
+            prim_counts[eff_pr] = prim_counts.get(eff_pr, 0) + 1
             if wsk > llc_kb:
                 beyond_llc_cores += 1
 
@@ -367,14 +377,21 @@ def compute_pmu_resource_topology(
             elif pr in ("memory", "ss_ptr_chase"):
                 target_mem = "mem2" if (cid % 2 == 0) else "mem1"
                 nodes = ["bus1", "llc", "bus2", target_mem]
+            elif pr in ("real_prog", "shell_cmd"):
+                nodes = ["tlb", "bus1", "llc", "bus2", "mem1"] if wsk > llc_kb else ["bus1", "llc", "bus2", "mem1"]
             else:
                 nodes = ["bus1", "llc", "bus2", "mem1"] if wsk > llc_kb else ["bus1", "llc"]
 
+        sub_title = (
+            f"{rlabel[:12] or prim_short_cn.get(pr, pr)} ({wsk}K)"
+            if en
+            else "空闲 (Idle)"
+        )
         initiators.append(
             {
                 "id": f"cpu{cid}",
                 "label": f"CPU {cid}",
-                "sub": f"{prim_short_cn.get(pr, pr)} ({wsk}K)" if en else "空闲 (Idle)",
+                "sub": sub_title,
                 "kind": "SI",
                 "active": en,
                 "workload": pr if en else "idle",
@@ -426,9 +443,116 @@ def compute_pmu_resource_topology(
     all_common = [nd for nd in node_order if len(node_visitors[nd]) == len(transactions) and len(transactions) >= 2]
     first_bottleneck = all_common[0] if all_common else (contended_nodes[0] if contended_nodes else "none")
 
-    # 3. 解析真实硬件 PMU 或由物理通道特征推导高精度等效 PMU 指标
-    active_bg = sum(1 for x in initiators if x["id"] != "cpu0" and x["kind"] == "SI" and x["active"])
+    # 3. 解析真实硬件 PMU 或由各核工作集、步长、读写模式与占空比推导差异化资源使用度
     net_factor = max(0.0, slowdown_ratio - 1.0)
+
+    # 逐核精细物理特征积分（考虑有效缓存行足迹 eff_kb = ws * 64 / stride 与跨页率）
+    tlb_score = 22.0 if victim_kind in ("page_table_walk", "tlb") else (11.0 if victim_kind == "tim_duty_mixer" else 4.5)
+    bus1_score = 24.0 if victim_kind in ("bus_coherency", "asm_micro") else 12.0
+    vic_stride = 4096 if victim_kind in ("page_table_walk", "tlb") else (8192 if victim_kind == "row_buffer" else 64)
+    vic_eff_kb = victim_ws_kb * min(1.0, 64.0 / max(64.0, float(vic_stride)))
+    llc_score = min(26.0, 6.0 + (vic_eff_kb / max(128.0, float(llc_kb))) * 14.0)
+    bus2_score = 18.0 if victim_ws_kb > llc_kb or victim_kind in ("stream_triad", "memory", "row_buffer") else 6.0
+    mem1_score = 22.0 if victim_kind in ("row_buffer", "pointer_chase_lat", "ss_ptr_chase") else (14.0 if victim_ws_kb > llc_kb else 5.0)
+    mem2_score = 24.0 if dma_active else (14.0 if victim_kind in ("page_table_walk", "tlb") else 4.0)
+
+    for cid_k, c in by_cid.items():
+        if cid_k == vcid or not c or not c.get("enabled"):
+            continue
+        pr = str(c.get("primitive", "cache"))
+        wsk = max(16.0, float(c.get("working_set_kb", llc_kb)))
+        st = max(8.0, float(c.get("stride_bytes", 64)))
+        md = str(c.get("access_mode", "write"))
+        duty = max(0.1, min(1.0, float(c.get("duty_pct", 100)) / 100.0))
+        rk = str(c.get("real_prog_key") or "")
+        w_boost = 1.16 if md in ("write", "read_write") else (1.06 if md == "random" else 0.86)
+        eff_kb = wsk * min(1.0, 64.0 / max(64.0, st))
+        ws_llc_ratio = wsk / max(128.0, float(llc_kb))
+        eff_llc_ratio = eff_kb / max(128.0, float(llc_kb))
+
+        if pr in ("real_prog", "shell_cmd") or c.get("source_mode") == "real":
+            if "hash_page" in rk or "wal_page" in rk:
+                tlb_score += 26.0 * duty
+                llc_score += 14.0 * duty
+                bus1_score += 15.0 * duty
+                bus2_score += 18.0 * duty
+                mem1_score += 16.0 * duty
+                mem2_score += 18.0 * duty
+            elif "bfs" in rk or "btree" in rk:
+                tlb_score += 12.0 * duty
+                llc_score += 19.0 * duty
+                bus1_score += 16.0 * duty
+                bus2_score += 22.0 * duty
+                mem1_score += 27.0 * duty
+            elif "packet" in rk or "kalman" in rk:
+                tlb_score += 4.0 * duty
+                llc_score += 20.0 * duty
+                bus1_score += 20.0 * duty
+                bus2_score += 26.0 * duty
+                mem1_score += 21.0 * duty
+            else:
+                tlb_score += 3.5 * duty
+                llc_score += min(27.0, 12.0 + eff_llc_ratio * 14.0) * duty
+                bus1_score += 19.0 * duty
+                bus2_score += (18.0 if ws_llc_ratio > 0.9 else 7.0) * duty
+                mem1_score += (16.0 if ws_llc_ratio > 0.9 else 5.5) * duty
+        elif pr == "tlb":
+            pages = (wsk * 1024.0) / max(4096.0, st)
+            tlb_score += min(34.0, 14.0 + (pages / 512.0) * 18.0) * duty
+            llc_score += 3.4 * duty
+            bus1_score += 6.5 * duty
+            bus2_score += 11.0 * duty
+            mem1_score += 6.5 * duty
+            mem2_score += 19.0 * duty
+        elif pr == "row_buffer":
+            tlb_score += 11.0 * duty
+            llc_score += 3.6 * duty
+            bus1_score += 11.5 * duty
+            bus2_score += 22.0 * duty
+            mem1_score += (31.0 if md == "random" else 25.0) * duty
+            mem2_score += 3.5 * duty
+        elif pr == "bus_coherency":
+            tlb_score += 0.8 * duty
+            llc_score += 7.0 * duty
+            bus1_score += 28.5 * duty
+            bus2_score += 2.2 * duty
+            mem1_score += 1.5 * duty
+        elif pr == "asm_micro":
+            tlb_score += (10.0 if st >= 4096 else 2.0) * duty
+            llc_score += 20.0 * duty
+            bus1_score += 26.5 * duty
+            bus2_score += 23.0 * duty
+            mem1_score += 18.0 * duty
+        elif pr == "memory":
+            tlb_score += (12.0 if st >= 4096 else 3.0) * duty
+            llc_score += min(24.0, 10.0 + eff_llc_ratio * 9.0) * duty
+            bus1_score += 18.0 * w_boost * duty
+            bus2_score += min(30.0, 14.0 + ws_llc_ratio * 8.0) * w_boost * duty
+            mem1_score += min(25.0, 11.0 + ws_llc_ratio * 6.5) * w_boost * duty
+            if cid_k % 2 == 0:
+                mem2_score += 15.0 * duty
+        elif pr == "ss_ptr_chase":
+            tlb_score += (9.0 if ws_llc_ratio >= 1.5 else 3.5) * duty
+            llc_score += min(26.0, 12.0 + eff_llc_ratio * 11.0) * duty
+            bus1_score += 15.0 * duty
+            bus2_score += (21.0 if ws_llc_ratio > 0.8 else 8.0) * duty
+            mem1_score += (25.0 if ws_llc_ratio > 0.8 else 9.0) * duty
+        elif pr == "tim_duty_mixer":
+            tlb_score += 15.0 * duty
+            llc_score += 17.0 * duty
+            bus1_score += 18.0 * duty
+            bus2_score += 19.0 * duty
+            mem1_score += 18.0 * duty
+            mem2_score += 12.0 * duty
+        else:  # cache / custom_c
+            tlb_score += (12.0 if st >= 4096 else 1.5) * duty
+            llc_score += min(28.5, 11.0 + min(1.5, eff_llc_ratio) * 14.0) * w_boost * duty
+            bus1_score += 19.5 * w_boost * duty
+            spill = max(0.0, eff_llc_ratio - 1.0)
+            bus2_score += (min(24.0, 6.0 + spill * 16.0) * w_boost if spill > 0.02 else 3.2) * duty
+            mem1_score += (min(21.0, 5.0 + spill * 14.0) * w_boost if spill > 0.02 else 2.6) * duty
+
+    scale_k = 0.85 + 0.15 * min(2.2, max(0.4, net_factor / 0.7))
 
     if has_hw_pmu and pmu_corun:
         ins_c = max(1, pmu_corun.get("instructions", 1))
@@ -455,48 +579,31 @@ def compute_pmu_resource_topology(
         corun_bus_ratio = round(min(99.0, (bcyc_c / max(1, cyc_c)) * 100.0), 1)
         solo_tlb_mpki = round((tlb_s / ins_s) * 1000.0, 2)
         corun_tlb_mpki = round((tlb_c / ins_c) * 1000.0, 2)
+
+        tlb_usage = round(min(97.0, max(4.0, (corun_tlb_mpki / 8.5) * 100.0)), 1)
+        bus1_usage = round(min(97.0, max(8.0, corun_bus_ratio)), 1)
+        llc_usage = round(min(98.0, max(8.0, corun_llc_miss_pct)), 1)
+        bus2_usage = round(min(97.0, max(6.0, (corun_llc_mpki / 26.0) * 100.0)), 1)
+        mem1_usage = round(min(97.0, max(6.0, mem1_score * scale_k)), 1)
+        mem2_usage = round(min(95.0, max(4.0, mem2_score * scale_k)), 1)
     else:
-        # 基于 Cortex-A72 实板标定系数的通道等效 PMU 推导（当未勾选 perf 或内核限制 PMU 时仍提供完整拓扑量化）
+        tlb_usage = round(min(96.0, max(4.0, tlb_score * scale_k)), 1)
+        bus1_usage = round(min(96.0, max(8.0, bus1_score * scale_k)), 1)
+        llc_usage = round(min(97.0, max(9.0, llc_score * scale_k)), 1)
+        bus2_usage = round(min(96.0, max(6.0, bus2_score * scale_k)), 1)
+        mem1_usage = round(min(97.0, max(5.0, mem1_score * scale_k)), 1)
+        mem2_usage = round(min(94.0, max(4.0, mem2_score * scale_k)), 1)
+
         solo_cpi = 0.82
         corun_cpi = round(solo_cpi * max(1.0, slowdown_ratio), 3)
-        cache_weight = (
-            prim_counts.get("cache", 0) * 1.0
-            + prim_counts.get("ss_ptr_chase", 0) * 1.25
-            + prim_counts.get("asm_micro", 0) * 1.15
-            + prim_counts.get("tim_duty_mixer", 0) * 0.8
-            + prim_counts.get("custom_c", 0) * 0.7
-        )
-        mem_weight = (
-            prim_counts.get("memory", 0) * 1.3
-            + prim_counts.get("row_buffer", 0) * 1.35
-            + prim_counts.get("ss_ptr_chase", 0) * 1.1
-            + prim_counts.get("asm_micro", 0) * 0.9
-            + beyond_llc_cores * 0.35
-        )
-        bus_weight = (
-            prim_counts.get("bus_coherency", 0) * 1.5
-            + prim_counts.get("asm_micro", 0) * 1.45
-            + active_bg * 0.45
-            + mem_weight * 0.4
-        )
-        tlb_weight = prim_counts.get("tlb", 0) * 1.8 + prim_counts.get("tim_duty_mixer", 0) * 0.75
-
-        solo_llc_mpki = 4.35
-        corun_llc_mpki = round(solo_llc_mpki + (4.8 * cache_weight + 2.6 * mem_weight) * max(0.35, net_factor), 2)
-        solo_llc_miss_pct = 14.2
-        corun_llc_miss_pct = round(min(94.5, solo_llc_miss_pct + (16.5 * cache_weight + 11.0 * mem_weight) * max(0.35, net_factor)), 1)
-        solo_bus_ratio = 18.5
-        corun_bus_ratio = round(min(96.0, solo_bus_ratio + (15.0 * bus_weight + 9.5 * mem_weight) * max(0.35, net_factor)), 1)
-        solo_tlb_mpki = 0.28
-        corun_tlb_mpki = round(solo_tlb_mpki + (2.35 * tlb_weight + 0.25 * beyond_llc_cores) * max(0.35, net_factor), 2)
-
-    # 4. 映射至各共享总线 (O) 与目标资源组件 (T) 的 0~100% 占用/争用饱和度
-    tlb_usage = round(min(98.0, max(6.0, (corun_tlb_mpki / 5.5) * 100.0)), 1)
-    bus1_usage = round(min(98.0, max(12.0, corun_bus_ratio * 0.92 + prim_counts.get("bus_coherency", 0) * 14.0)), 1)
-    llc_usage = round(min(99.0, max(15.0, corun_llc_miss_pct * 1.02)), 1)
-    bus2_usage = round(min(98.0, max(10.0, (corun_llc_mpki / 24.0) * 82.0 + prim_counts.get("memory", 0) * 12.0)), 1)
-    mem1_usage = round(min(98.0, max(10.0, bus2_usage * 0.94 + prim_counts.get("row_buffer", 0) * 15.0)), 1)
-    mem2_usage = round(min(95.0, max(6.0, (beyond_llc_cores * 22.0 + prim_counts.get("tlb", 0) * 16.0 + (25.0 if dma_active else 0.0)))), 1)
+        solo_llc_miss_pct = 12.4
+        corun_llc_miss_pct = round(min(95.0, max(solo_llc_miss_pct + 1.0, llc_usage * 0.96)), 1)
+        solo_llc_mpki = 3.6
+        corun_llc_mpki = round(solo_llc_mpki + (mem1_usage / 100.0) * 21.5, 2)
+        solo_bus_ratio = 15.2
+        corun_bus_ratio = round(min(96.0, max(solo_bus_ratio + 1.5, bus1_usage * 0.98)), 1)
+        solo_tlb_mpki = 0.22
+        corun_tlb_mpki = round(solo_tlb_mpki + max(0.02, (tlb_usage - 5.0) / 100.0) * 6.8, 2)
 
     def _mk_res(rid: str, name: str, role: str, usage: float, metric_str: str) -> dict[str, Any]:
         sev, sev_cn = _classify_cast32a_severity(usage)
@@ -528,7 +635,7 @@ def compute_pmu_resource_topology(
     pmu_table = [
         {
             "event": "CPI (每指令时钟周期 cycles/insn)",
-            "target_component": "CPU 0 流水线停顿总计",
+            "target_component": f"CPU {vcid} 流水线停顿总计",
             "solo": solo_cpi,
             "corun": corun_cpi,
             "delta_pct": _pct_delta(solo_cpi, corun_cpi),
@@ -849,7 +956,7 @@ def build_multicore_timing_profile(
     boxplots: list[dict[str, Any]] = [
         {
             "id": "sc_solo",
-            "label": "00 // Solo 单核隔离基线 (无背景核争用)",
+            "label": "单核单独运行基线 (无后台干扰)",
             "channel_tag": "SOLO",
             "active_cores": 0,
             "min_ms": round(solo_min, 3),
@@ -890,13 +997,24 @@ def build_multicore_timing_profile(
         if_p95 = max(if_mean, float(rec.get("p95_slowdown") or round(if_mean * 1.035, 3)))
         cv_ratio = max(0.006, float(rec.get("cv_pct", 1.25)) / 100.0)
 
-        m_ms = solo_mean * if_mean
-        p95_ms = solo_mean * if_p95
-        q1_ms = m_ms * (1.0 - 0.72 * cv_ratio)
-        med_ms = m_ms * (1.0 - 0.08 * cv_ratio)
-        q3_ms = min(p95_ms, m_ms * (1.0 + 0.78 * cv_ratio))
-        min_ms = m_ms * (1.0 - 1.65 * cv_ratio)
-        hwm_ms = max(p95_ms * (1.0 + 0.65 * cv_ratio), p95_ms + 0.08)
+        if rec.get("exact_mean_ms"):
+            rec_solo = max(0.001, float(rec.get("exact_solo_ms") or solo_mean))
+            m_ms = float(rec["exact_mean_ms"])
+            med_ms = float(rec.get("exact_p50_ms") or m_ms)
+            p95_ms = max(med_ms, float(rec.get("exact_p95_ms") or m_ms))
+            hwm_ms = max(p95_ms, float(rec.get("exact_max_ms") or p95_ms))
+            min_ms = min(m_ms, float(rec.get("exact_min_ms") or m_ms))
+            q1_ms = (min_ms + med_ms) / 2.0
+            q3_ms = (med_ms + p95_ms) / 2.0
+        else:
+            rec_solo = solo_mean
+            m_ms = solo_mean * if_mean
+            p95_ms = solo_mean * if_p95
+            q1_ms = m_ms * (1.0 - 0.72 * cv_ratio)
+            med_ms = m_ms * (1.0 - 0.08 * cv_ratio)
+            q3_ms = min(p95_ms, m_ms * (1.0 + 0.78 * cv_ratio))
+            min_ms = m_ms * (1.0 - 1.65 * cv_ratio)
+            hwm_ms = max(p95_ms * (1.0 + 0.65 * cv_ratio), p95_ms + 0.08)
         hem_rate = _estimate_hem_rate_kev_ms(cores, if_mean, llc_kb)
 
         boxplots.append(
@@ -913,8 +1031,8 @@ def build_multicore_timing_profile(
                 "p95_ms": round(p95_ms, 3),
                 "hwm_ms": round(hwm_ms, 3),
                 "iqr_ms": round(max(0.02, q3_ms - q1_ms), 3),
-                "p95_if": round(p95_ms / solo_mean, 3),
-                "hwm_if": round(hwm_ms / solo_mean, 3),
+                "p95_if": round(p95_ms / rec_solo, 3),
+                "hwm_if": round(hwm_ms / rec_solo, 3),
                 "net_pct": round(float(rec.get("net_pct", (if_mean - 1.0) * 100.0)), 2),
                 "hem_rate_kev_ms": hem_rate,
             }

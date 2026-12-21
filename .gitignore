@@ -30,4 +30,3 @@ data/
 imx8mm-demo/
 imx8mm-demo-data.tar.gz
 hazards/
-frontend/public/demo/*.mp4

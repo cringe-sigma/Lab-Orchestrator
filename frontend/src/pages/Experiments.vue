@@ -321,30 +321,27 @@ function boardNameOf(boardId: number): string {
 
 <template>
   <div class="experiments-page">
-    <!-- 结构化多核争用矩阵批跑快捷直达栏 -->
-    <div class="batch-redirect-card card">
-      <div>
-        <div class="inst-eyebrow">STRUCTURED MULTICORE CONTENTION BATCH MATRIX</div>
-        <h3>需要开展「M 款受测 C 程序 × N 组多核干扰负载 / 参数梯度扫描」批量实验？</h3>
-        <p>
-          多核共享存储争用矩阵批跑台支持单次 <code>/dev/shm</code> 编译、按 <code>C_LLC</code> 自动生成核数梯度 / 工作集扫描 / 占空比步进 / 正交多通道耦合队列，自动统计去极值 <code>IF</code>、<code>P95</code> 与观测高水位 <code>HWM</code> 并导出全量 CSV。
-        </p>
-      </div>
-      <router-link :to="{ path: '/contention', query: { tab: 'batch' } }" class="btn-goto-batch">
-        进入多核批量干扰批跑台 →
-      </router-link>
-    </div>
-
     <div class="page-header card">
-      <div>
-        <div class="inst-eyebrow">GENERAL BOARD SHELL &amp; FIRMWARE PIPELINE</div>
-        <h2>通用板端命令与脚本批处理流水线</h2>
-        <p class="sub-hint">用于多步自定义编译、环境预检或固件脚本在服务端后台顺序执行（自动独占锁定目标板卡并暂停后台 SSH 巡检）</p>
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+        <h2 style="margin: 0">脚本批处理流水线</h2>
+        <span
+          class="rvs-info-dot"
+          data-hover-tip="用于多步自定义编译、环境预检或固件脚本在服务端后台顺序执行（运行期间自动独占锁定目标板卡并暂停后台 SSH 巡检）。"
+        >
+          功能说明
+        </span>
       </div>
       <div class="header-btns">
-        <button class="btn-sm" @click="loadAll">刷新状态</button>
+        <router-link
+          :to="{ path: '/contention', query: { tab: 'batch' } }"
+          class="btn-sm"
+          data-hover-tip="前往多核争用矩阵批跑台（M 款受测程序 × N 组参数扫描矩阵）"
+        >
+          多核矩阵批跑台 →
+        </router-link>
+        <button class="btn-sm" @click="loadAll">刷新</button>
         <button class="btn-primary" @click="showForm = !showForm">
-          {{ showForm ? '收起流水线表单' : '+ 新建脚本流水线' }}
+          {{ showForm ? '收起表单' : '+ 新建脚本流水线' }}
         </button>
       </div>
     </div>
@@ -443,7 +440,12 @@ function boardNameOf(boardId: number): string {
     </div>
 
     <div v-else class="exp-list">
-      <div v-for="exp in experiments" :key="exp.id" class="exp-item card">
+      <div
+        v-for="exp in experiments"
+        :key="exp.id"
+        class="exp-item card"
+        :title="[exp.description, exp.result_summary].filter(Boolean).join('\n')"
+      >
         <div class="exp-header">
           <div class="exp-title-wrap">
             <span class="exp-name">{{ exp.name }}</span>
@@ -456,9 +458,8 @@ function boardNameOf(boardId: number): string {
             {{ statusMap[exp.status] || exp.status }}
           </span>
         </div>
-        <div class="exp-desc" v-if="exp.description">{{ exp.description }}</div>
         <div class="exp-summary" v-if="exp.result_summary">
-          [STATUS] {{ exp.result_summary }}
+          {{ exp.result_summary }}
         </div>
         <div class="exp-actions">
           <span class="exp-time">创建于 {{ new Date(exp.created_at).toLocaleString() }}</span>

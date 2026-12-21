@@ -22,9 +22,23 @@ class CustomCProgram(Base):
     run_args = Column(String(300), default="")
     working_set_kb = Column(Integer, default=1024)
     default_iters = Column(Integer, default=4)
+    author = Column(String(100), default="")
+    prog_type = Column(String(60), default="")
+    shared_resources = Column(String(240), default="")
+    extra_tags = Column(String(240), default="")
     sensitivity_tags = Column(String(200), default="访存敏感")
     description = Column(Text, default="")
     is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class UserFavoriteCProgram(Base):
+    """用户个人收藏的常用受测 C 基准程序（支持内置基准 builtin:* 与自定义基准 custom:*）"""
+    __tablename__ = "user_favorite_c_programs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, index=True, nullable=False)
+    prog_key = Column(String(140), index=True, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -95,5 +109,62 @@ class ExperimentCuration(Base):
     note = Column(Text, default="")
     updated_by = Column(String(80), default="")
     updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ContentionScheme(Base):
+    """用户自定义保存、定向分享给团队成员或公开发布至全平台的多核争用方案/套件"""
+    __tablename__ = "contention_schemes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    owner_id = Column(Integer, index=True, nullable=False)
+    owner_name = Column(String(100), default="")
+    name = Column(String(160), nullable=False)
+    description = Column(Text, default="")
+    tags = Column(String(240), default="")
+
+    # "single" (单组 CPU0 受测 + CPU1..N 逐核干扰配置) | "suite" (多组排队配置测试套件)
+    scheme_type = Column(String(20), default="single")
+
+    ref_llc_kb = Column(Integer, default=1024)
+    ref_cores = Column(Integer, default=4)
+    rounds = Column(Integer, default=6)
+    collect_pmu = Column(Boolean, default=False)
+
+    # JSON: single -> {victim, interferers, override_full_c_source}; suite -> {configs, victim?}
+    payload_json = Column(Text, default="{}")
+
+    # "private" (仅本人可见) | "shared" (指定成员可见) | "platform" (全平台公开共享)
+    visibility = Column(String(20), default="private", index=True)
+    shared_with_json = Column(Text, default="[]")  # JSON array of user_ids
+
+    use_count = Column(Integer, default=0)
+    forked_from_id = Column(Integer, nullable=True)
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ProgramBoardVerification(Base):
+    """受测 C 程序在具体开发板与操作系统环境下的实测验证与适配留痕表"""
+    __tablename__ = "program_board_verifications"
+
+    id = Column(Integer, primary_key=True, index=True)
+    board_id = Column(Integer, index=True, nullable=False)
+    prog_key = Column(String(140), index=True, nullable=False)
+    # "verified" (编译与运行通过) | "warn" (运行通过但有适配告警) | "failed" (编译或运行异常)
+    status = Column(String(20), default="verified")
+    run_count = Column(Integer, default=1)
+    os_summary = Column(String(160), default="")
+    compiler_summary = Column(String(100), default="")
+    page_size_b = Column(Integer, default=4096)
+    aslr_mode = Column(Integer, default=2)
+    last_solo_ms = Column(String(40), default="")
+    last_peak_if = Column(String(40), default="")
+    # "preflight" | "single_run" | "batch_job" | "autotune"
+    verify_source = Column(String(40), default="preflight")
+    detail_note = Column(Text, default="")
+    verified_at = Column(DateTime, default=datetime.utcnow)
+
+
 
 

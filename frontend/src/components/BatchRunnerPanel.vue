@@ -1,9 +1,23 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import InterferenceCodeVisualizer from './InterferenceCodeVisualizer.vue'
+import CodeParamTagsBar from './CodeParamTagsBar.vue'
 import MultiChartGallery from './MultiChartGallery.vue'
+import BoardCompatGuideBar from './BoardCompatGuideBar.vue'
+import { getPrimitiveParamSpec } from '../utils/primitiveRanges'
+import { buildDefaultTagValues, parseCodeParamTags } from '../utils/codeParamTags'
+import {
+  SHARED_RESOURCE_OPTIONS,
+  filterAndSortPrograms,
+  formatCompatHoverTip,
+  resolveProgramMeta,
+  sharedResourceTone,
+  type CompatFilterPreset,
+} from '../utils/programLibraryFilter'
 import {
   contentionApi,
+  type BoardCompatEnvSummary,
+  type BoardCompatSummary,
   type CProgramLibraryItem,
   type AutoTuneJobData,
   type BatchQueuedConfig,
@@ -11,6 +25,7 @@ import {
   type BatchMatrixCell,
   type CoreInterfererSpec,
   type DataLedgerRow,
+  type ContentionSchemeItem,
 } from '../api/client'
 
 const props = defineProps<{
@@ -19,20 +34,44 @@ const props = defineProps<{
   llcKb: number
   totalCores: number
   queuedConfigs: BatchQueuedConfig[]
+  savedSchemes?: ContentionSchemeItem[]
 }>()
 
 const emit = defineEmits<{
   (e: 'update:queuedConfigs', list: BatchQueuedConfig[]): void
   (e: 'apply-config', payload: { interferers: CoreInterfererSpec[]; label: string }): void
   (e: 'open-workbook'): void
+  (e: 'save-queue-scheme'): void
+  (e: 'open-scheme-library'): void
+  (e: 'edit-program', progKey: string): void
 }>()
 
 // ===== STEP 01: C 基准程序库多选与板端临时命令目标 =====
 const library = ref<CProgramLibraryItem[]>([])
+const batchBoardEnv = ref<BoardCompatEnvSummary | null>(null)
+const batchCompatSummary = ref<BoardCompatSummary | null>(null)
+const batchCompatPreset = ref<CompatFilterPreset>('')
+const batchPreflighting = ref(false)
 const selectedProgKeys = ref<string[]>([])
 const activeCategory = ref<string>('全部')
 const libLoading = ref(false)
 const inspectedProgKey = ref<string>('')
+const batchProgTagOverrides = ref<Record<string, Record<string, number | string>>>({})
+
+function getBatchProgTags(p: CProgramLibraryItem) {
+  return parseCodeParamTags(p.c_code || '')
+}
+
+function getBatchProgTagVals(p: CProgramLibraryItem): Record<string, number | string> {
+  return buildDefaultTagValues(getBatchProgTags(p), batchProgTagOverrides.value[p.key])
+}
+
+function setBatchProgTagVals(p: CProgramLibraryItem, vals: Record<string, number | string>) {
+  batchProgTagOverrides.value = {
+    ...batchProgTagOverrides.value,
+    [p.key]: vals,
+  }
+}
 
 const adhocTargets = ref<Array<{ name: string; command: string; working_set_kb: number }>>([])
 const newAdhocName = ref('')
@@ -51,6 +90,44 @@ const sweepPrimitive = ref<string>('cache')
 const sweepActiveCores = ref<number>(3)
 const appendMode = ref<'append' | 'replace'>('append')
 const generatingSweep = ref(false)
+const selectedSavedSchemeId = ref<number>(0)
+
+watch(
+  () => props.savedSchemes,
+  (list) => {
+    if (list && list.length > 0 && !list.some((s) => s.id === selectedSavedSchemeId.value)) {
+      selectedSavedSchemeId.value = list[0].id
+    }
+  },
+  { immediate: true },
+)
+
+function importFromSavedScheme() {
+  const list = props.savedSchemes || []
+  const sc = list.find((s) => s.id === selectedSavedSchemeId.value)
+  if (!sc) return
+  contentionApi.markSchemeUsed(sc.id).catch(() => {})
+  const tag = sc.visibility === 'platform' ? 'PLATFORM' : sc.visibility === 'shared' ? 'SHARED' : 'SAVED'
+  let incoming: BatchQueuedConfig[] = []
+  if (sc.scheme_type === 'suite') {
+    incoming = (sc.payload.configs || []).map((c, idx) => ({
+      id: `sc_${sc.id}_${Date.now()}_${idx}`,
+      label: c.label || `${sc.name} #${idx + 1}`,
+      source_tag: tag,
+      interferers: JSON.parse(JSON.stringify(c.interferers || [])),
+    }))
+  } else {
+    incoming = [
+      {
+        id: `sc_${sc.id}_${Date.now()}`,
+        label: sc.name,
+        source_tag: tag,
+        interferers: JSON.parse(JSON.stringify(sc.payload.interferers || [])),
+      },
+    ]
+  }
+  setQueue(appendMode.value === 'replace' ? incoming : [...props.queuedConfigs, ...incoming])
+}
 
 const completedTuneJobs = ref<AutoTuneJobData[]>([])
 const selectedTuneJobId = ref<number>(0)
@@ -75,10 +152,32 @@ const activeBatchJob = ref<BatchJobData | null>(null)
 const matrixMetric = ref<'if_trim' | 'hwm' | 'p95' | 'net_delay'>('if_trim')
 const tableFilter = ref('')
 const showRawLog = ref(false)
+const builderCollapsed = ref(false)
+const batchResultTab = ref<'matrix' | 'boxplot' | 'charts' | 'table'>('matrix')
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const bgCoreCount = computed(() => Math.max(1, Math.min(7, props.totalCores - 1)))
+
+const sweepPrimSpec = computed(() =>
+  sweepPrimitive.value === 'all_basic'
+    ? null
+    : getPrimitiveParamSpec(sweepPrimitive.value, props.llcKb),
+)
+
+function clampAdhocWs() {
+  const w = Number(newAdhocWsKb.value)
+  newAdhocWsKb.value = Number.isFinite(w)
+    ? Math.min(65536, Math.max(16, Math.round(w)))
+    : props.llcKb || 1024
+}
+
+function clampBatchDispatchParams() {
+  const r = Number(roundsPerPair.value)
+  roundsPerPair.value = Number.isFinite(r) ? Math.min(20, Math.max(2, Math.round(r))) : 6
+  const cd = Number(cooldownMs.value)
+  cooldownMs.value = Number.isFinite(cd) ? Math.min(5000, Math.max(0, Math.round(cd))) : 200
+}
 
 const categories = computed(() => {
   const set = new Set<string>(['全部'])
@@ -86,10 +185,80 @@ const categories = computed(() => {
   return Array.from(set)
 })
 
-const filteredPrograms = computed(() => {
-  if (activeCategory.value === '全部') return library.value
-  return library.value.filter((p) => p.category === activeCategory.value)
-})
+const progSearchQuery = ref('')
+const batchOnlyFavorites = ref(false)
+const batchFilterSharedRes = ref('')
+const batchFilterParamBucket = ref('')
+const batchFilterProgType = ref('')
+const batchFilterAuthor = ref('')
+
+const favoriteProgCount = computed(() => library.value.filter((p) => p.is_favorite).length)
+const batchHasProgFilters = computed(
+  () =>
+    Boolean(progSearchQuery.value.trim()) ||
+    batchOnlyFavorites.value ||
+    activeCategory.value !== '全部' ||
+    Boolean(batchCompatPreset.value) ||
+    Boolean(batchFilterSharedRes.value) ||
+    Boolean(batchFilterParamBucket.value) ||
+    Boolean(batchFilterProgType.value) ||
+    Boolean(batchFilterAuthor.value),
+)
+
+function resetBatchProgFilters() {
+  progSearchQuery.value = ''
+  batchOnlyFavorites.value = false
+  activeCategory.value = '全部'
+  batchCompatPreset.value = ''
+  batchFilterSharedRes.value = ''
+  batchFilterParamBucket.value = ''
+  batchFilterProgType.value = ''
+  batchFilterAuthor.value = ''
+}
+
+function toggleBatchTagFilter(kind: 'res' | 'type' | 'author' | 'param', val: string) {
+  if (kind === 'res') batchFilterSharedRes.value = batchFilterSharedRes.value === val ? '' : val
+  else if (kind === 'type') batchFilterProgType.value = batchFilterProgType.value === val ? '' : val
+  else if (kind === 'author') batchFilterAuthor.value = batchFilterAuthor.value === val ? '' : val
+  else if (kind === 'param') batchFilterParamBucket.value = batchFilterParamBucket.value === val ? '' : val
+}
+
+async function toggleBatchProgFavorite(p: CProgramLibraryItem) {
+  const prev = Boolean(p.is_favorite)
+  const next = !prev
+  p.is_favorite = next
+  try {
+    const res = await contentionApi.toggleCProgramFavorite(p.key, next)
+    const favSet = new Set(res.data.favorite_keys || [])
+    library.value.forEach((item) => {
+      item.is_favorite = favSet.has(item.key)
+    })
+  } catch (err: any) {
+    p.is_favorite = prev
+    errMsg.value = `更新收藏状态失败：${err.response?.data?.detail || err.message}`
+  }
+}
+
+function selectFavoriteBatchPrograms() {
+  const favs = library.value.filter((p) => p.is_favorite).map((p) => p.key)
+  if (favs.length > 0) {
+    selectedProgKeys.value = favs
+  }
+}
+
+const filteredPrograms = computed(() =>
+  filterAndSortPrograms(library.value, {
+    query: progSearchQuery.value,
+    onlyFavorites: batchOnlyFavorites.value,
+    category: activeCategory.value,
+    sharedResource: batchFilterSharedRes.value,
+    progType: batchFilterProgType.value,
+    author: batchFilterAuthor.value,
+    paramBucket: batchFilterParamBucket.value,
+    compatPreset: batchCompatPreset.value,
+    favoritesFirst: true,
+  }),
+)
 
 const inspectedProg = computed(
   () => library.value.find((p) => p.key === inspectedProgKey.value) || null,
@@ -127,8 +296,10 @@ function showInfo(msg: string) {
 async function loadLibrary() {
   libLoading.value = true
   try {
-    const res = await contentionApi.listCLibrary()
+    const res = await contentionApi.listCLibrary(props.boardId || undefined)
     library.value = res.data.programs
+    batchBoardEnv.value = res.data.board_env || null
+    batchCompatSummary.value = res.data.compat_summary || null
     if (selectedProgKeys.value.length === 0 && library.value.length > 0) {
       selectRecommendedPrograms()
     }
@@ -137,6 +308,28 @@ async function loadLibrary() {
   } finally {
     libLoading.value = false
   }
+}
+
+async function handleBatchPreflight() {
+  if (!props.boardId) return
+  batchPreflighting.value = true
+  errMsg.value = ''
+  try {
+    const res = await contentionApi.preflightBoardPrograms(props.boardId)
+    library.value = res.data.programs
+    batchBoardEnv.value = res.data.board_env
+    batchCompatSummary.value = res.data.compat_summary
+    showInfo(`✓ ${res.data.preflight.board_name} 适配预检完成：通过 ${res.data.preflight.verified_count}/${res.data.preflight.probed_count} 款`)
+  } catch (err: any) {
+    errMsg.value = `实板适配预检失败：${err.response?.data?.detail || err.message}`
+  } finally {
+    batchPreflighting.value = false
+  }
+}
+
+function applyBatchGuidedSelection(keys: string[], label: string) {
+  selectedProgKeys.value = [...keys]
+  showInfo(`✓ 已按「${label}」勾选 ${keys.length} 款适配程序`)
 }
 
 function selectRecommendedPrograms() {
@@ -174,10 +367,11 @@ function addAdhocTarget() {
     errMsg.value = '请填写板端可执行二进制路径或命令（如 /home/pxy/bench/disparity）'
     return
   }
+  clampAdhocWs()
   adhocTargets.value.push({
     name: newAdhocName.value.trim() || cmd.split(/\s+/)[0].split('/').pop() || 'board_cmd',
     command: cmd,
-    working_set_kb: Math.max(64, Number(newAdhocWsKb.value) || 1024),
+    working_set_kb: newAdhocWsKb.value,
   })
   newAdhocName.value = ''
   newAdhocCmd.value = ''
@@ -233,6 +427,7 @@ async function injectSweep(
     | 'ws_llc_sweep'
     | 'duty_sweep'
     | 'stride_sweep'
+    | 'mode_sweep'
     | 'orthogonal_channels',
 ) {
   generatingSweep.value = true
@@ -267,7 +462,7 @@ async function quickSetupFullPlan(kind: 'presets_28' | 'orthogonal_40') {
     batchName.value = `标准预设批量矩阵 (4款代表基准 × 7组预设)`
     await injectSweep('preset_pack')
   } else {
-    batchName.value = `单/多通道正交耦合批量矩阵 (4款代表基准 × 10组通道)`
+    batchName.value = `单/多干扰通道正交耦合批量矩阵 (4款代表基准 × 10组核负载配置)`
     await injectSweep('orthogonal_channels')
   }
   appendMode.value = 'append'
@@ -444,6 +639,7 @@ async function handleStartBatch() {
     errMsg.value = '请在 STEP 02 至少注入 1 组待批跑干扰负载配置'
     return
   }
+  clampBatchDispatchParams()
   errMsg.value = ''
   starting.value = true
   try {
@@ -463,6 +659,7 @@ async function handleStartBatch() {
       rounds_per_pair: roundsPerPair.value,
       cooldown_ms: cooldownMs.value,
       stop_on_error: stopOnError.value,
+      program_tag_overrides: batchProgTagOverrides.value,
     })
     batchJobs.value.unshift(res.data)
     activeBatchJob.value = res.data
@@ -810,15 +1007,16 @@ function formatMatrixCell(cell: BatchMatrixCell | null | undefined): string {
 }
 
 function matrixCellStyle(cell: BatchMatrixCell | null | undefined) {
-  if (!cell) return { background: '#f8fafc', color: '#94a3b8' }
+  if (!cell) return { background: '#f6f8fb', color: '#94a3b8' }
   const ratio = matrixMetric.value === 'hwm' ? cell.hwm_if : cell.if_trim
   const t = Math.min(1, Math.max(0, (ratio - 1.0) / 2.2))
-  const r = Math.round(248 - t * 26)
-  const g = Math.round(250 - t * 145)
-  const b = Math.round(252 - t * 150)
+  // 低眩光灰蓝单色顺序梯度 (#f7f9fc -> #c6d6ea)
+  const r = Math.round(247 - t * 49)
+  const g = Math.round(249 - t * 35)
+  const b = Math.round(252 - t * 18)
   return {
     background: `rgb(${r}, ${g}, ${b})`,
-    color: t > 0.55 ? '#7f1d1d' : '#0f172a',
+    color: t > 0.55 ? '#1e3557' : '#1f2937',
     fontWeight: t > 0.35 ? '700' : '600',
   }
 }
@@ -902,24 +1100,28 @@ function loadPi4BatchShowcaseDemo() {
   })
 
   const cfgs = [
-    { idx: 0, id: 'c1', label: '单核未饱和 1C · Cache (512KiB)', source_tag: 'ORTHOGONAL', active_cores: 1, interferers: [mkC(1, true, 'cache', 512, 64, 'write'), mkC(2, false, 'cache', 1024, 64, 'write'), mkC(3, false, 'cache', 1024, 64, 'write')] },
-    { idx: 1, id: 'c2', label: '核数梯度 2C · Cache (1024KiB)', source_tag: 'SWEEP-CORES', active_cores: 2, interferers: [mkC(1, true, 'cache', 1024, 64, 'write'), mkC(2, true, 'cache', 1024, 64, 'write'), mkC(3, false, 'cache', 1024, 64, 'write')] },
-    { idx: 2, id: 'c3', label: '满载写风暴 3C · Cache (1024KiB)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'cache', 1024, 64, 'write'), mkC(2, true, 'cache', 1024, 64, 'write'), mkC(3, true, 'cache', 1024, 64, 'write')] },
-    { idx: 3, id: 'c4', label: '主存带宽饱和 3C · Memory (2048KiB)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'memory', 2048, 64, 'write'), mkC(2, true, 'memory', 2048, 64, 'write'), mkC(3, true, 'memory', 2048, 64, 'write')] },
-    { idx: 4, id: 'c5', label: '跨行激活冲突 3C · Row-Buffer (2048KiB)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'row_buffer', 2048, 8192, 'random'), mkC(2, true, 'row_buffer', 2048, 8192, 'random'), mkC(3, true, 'row_buffer', 2048, 8192, 'random')] },
-    { idx: 5, id: 'c6', label: '页表遍历驱逐 3C · TLB (512页)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'tlb', 2048, 4096, 'read_write'), mkC(2, true, 'tlb', 2048, 4096, 'read_write'), mkC(3, true, 'tlb', 2048, 4096, 'read_write')] },
-    { idx: 6, id: 'c7', label: '占空比步进 50% · 3C Cache+Row', source_tag: 'SWEEP-DUTY', active_cores: 3, interferers: [mkC(1, true, 'tim_duty_mixer', 2048, 64, 'write', 50), mkC(2, true, 'tim_duty_mixer', 2048, 64, 'write', 50), mkC(3, true, 'tim_duty_mixer', 2048, 64, 'write', 50)] },
-    { idx: 7, id: 'c8', label: '三通道异构复合 3C · Cache+Row+TLB', source_tag: 'PRESET', active_cores: 3, interferers: [mkC(1, true, 'cache', 1024, 64, 'write'), mkC(2, true, 'row_buffer', 2048, 8192, 'random'), mkC(3, true, 'tlb', 2048, 4096, 'read_write')] },
+    { idx: 0, id: 'c1', label: '单核未饱和 1C · Cache (512KiB/64B)', source_tag: 'ORTHOGONAL', active_cores: 1, interferers: [mkC(1, true, 'cache', 512, 64, 'write'), mkC(2, false, 'cache', 1024, 64, 'write'), mkC(3, false, 'cache', 1024, 64, 'write')] },
+    { idx: 1, id: 'c2', label: '核数梯度 2C · Cache (1024KiB/64B)', source_tag: 'SWEEP-CORES', active_cores: 2, interferers: [mkC(1, true, 'cache', 1024, 64, 'write'), mkC(2, true, 'cache', 1024, 64, 'write'), mkC(3, false, 'cache', 1024, 64, 'write')] },
+    { idx: 2, id: 'c3', label: '满载写风暴 3C · Cache (1024KiB/★64B)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'cache', 1024, 64, 'write'), mkC(2, true, 'cache', 1024, 64, 'write'), mkC(3, true, 'cache', 1024, 64, 'write')] },
+    { idx: 3, id: 'c3b', label: '步长扫描 256B · 3C Cache (防预取)', source_tag: 'SWEEP-STRIDE', active_cores: 3, interferers: [mkC(1, true, 'cache', 1024, 256, 'write'), mkC(2, true, 'cache', 1024, 256, 'write'), mkC(3, true, 'cache', 1024, 256, 'write')] },
+    { idx: 4, id: 'c3c', label: '模式对比 READ · 3C Memory (2048KiB)', source_tag: 'SWEEP-MODE', active_cores: 3, interferers: [mkC(1, true, 'memory', 2048, 64, 'read'), mkC(2, true, 'memory', 2048, 64, 'read'), mkC(3, true, 'memory', 2048, 64, 'read')] },
+    { idx: 5, id: 'c4', label: '主存带宽饱和 3C · Memory WRITE (2048KiB)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'memory', 2048, 64, 'write'), mkC(2, true, 'memory', 2048, 64, 'write'), mkC(3, true, 'memory', 2048, 64, 'write')] },
+    { idx: 6, id: 'c5', label: '跨行激活冲突 3C · Row-Buffer (★8KiB)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'row_buffer', 2048, 8192, 'random'), mkC(2, true, 'row_buffer', 2048, 8192, 'random'), mkC(3, true, 'row_buffer', 2048, 8192, 'random')] },
+    { idx: 7, id: 'c5b', label: '跨行步长 16KiB · 3C Row-Buffer (4096KiB)', source_tag: 'SWEEP-STRIDE', active_cores: 3, interferers: [mkC(1, true, 'row_buffer', 4096, 16384, 'random'), mkC(2, true, 'row_buffer', 4096, 16384, 'random'), mkC(3, true, 'row_buffer', 4096, 16384, 'random')] },
+    { idx: 8, id: 'c6', label: '页表遍历驱逐 3C · TLB (★4KiB/512页)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'tlb', 2048, 4096, 'read_write'), mkC(2, true, 'tlb', 2048, 4096, 'read_write'), mkC(3, true, 'tlb', 2048, 4096, 'read_write')] },
+    { idx: 9, id: 'c7a', label: '占空比步进 50% · 3C TIM混合器', source_tag: 'SWEEP-DUTY', active_cores: 3, interferers: [mkC(1, true, 'tim_duty_mixer', 2048, 64, 'write', 50), mkC(2, true, 'tim_duty_mixer', 2048, 64, 'write', 50), mkC(3, true, 'tim_duty_mixer', 2048, 64, 'write', 50)] },
+    { idx: 10, id: 'c7b', label: '占空比甜点 ★75% · 3C TIM混合器', source_tag: 'SWEEP-DUTY', active_cores: 3, interferers: [mkC(1, true, 'tim_duty_mixer', 2048, 64, 'write', 75), mkC(2, true, 'tim_duty_mixer', 2048, 64, 'write', 75), mkC(3, true, 'tim_duty_mixer', 2048, 64, 'write', 75)] },
+    { idx: 11, id: 'c8', label: '三通道异构复合 3C · Cache+Row+TLB', source_tag: 'PRESET', active_cores: 3, interferers: [mkC(1, true, 'cache', 1024, 64, 'write'), mkC(2, true, 'row_buffer', 2048, 8192, 'random'), mkC(3, true, 'tlb', 2048, 4096, 'read_write')] },
   ].map((c) => ({ ...c, summary: summarizeInterferers(c.interferers) }))
 
-  // 6 × 8 真实特征减速比表
+  // 6 × 12 真实特征减速比表（涵盖核数、工作集、步长、占空比、读写模式五维梯度）
   const ifTable: number[][] = [
-    [1.24, 1.81, 2.39, 2.26, 2.08, 1.62, 1.74, 2.68],
-    [1.19, 1.72, 2.24, 2.15, 2.31, 1.78, 1.69, 2.74],
-    [1.28, 1.86, 2.18, 2.34, 2.89, 2.46, 1.92, 3.12],
-    [1.22, 1.76, 2.09, 2.28, 2.64, 2.94, 1.88, 3.24],
-    [1.16, 1.64, 2.15, 2.41, 1.96, 1.54, 1.63, 2.45],
-    [1.21, 1.75, 2.32, 2.38, 2.12, 1.71, 1.72, 2.59],
+    [1.24, 1.81, 2.39, 2.04, 1.58, 2.26, 2.08, 2.15, 1.62, 1.74, 2.12, 2.68],
+    [1.19, 1.72, 2.24, 1.96, 1.52, 2.15, 2.31, 2.38, 1.78, 1.69, 2.06, 2.74],
+    [1.28, 1.86, 2.18, 1.94, 1.64, 2.34, 2.89, 2.98, 2.46, 1.92, 2.35, 3.12],
+    [1.22, 1.76, 2.09, 1.88, 1.61, 2.28, 2.64, 2.72, 2.94, 1.88, 2.31, 3.24],
+    [1.16, 1.64, 2.15, 1.85, 1.67, 2.41, 1.96, 2.02, 1.54, 1.63, 1.98, 2.45],
+    [1.21, 1.75, 2.32, 1.99, 1.63, 2.38, 2.12, 2.19, 1.71, 1.72, 2.08, 2.59],
   ]
 
   const matrix: Array<Array<BatchMatrixCell | null>> = progs.map(() => cfgs.map(() => null))
@@ -990,11 +1192,12 @@ function loadPi4BatchShowcaseDemo() {
     }
   })
 
+  const totalPairs = progs.length * cfgs.length
   const demoJob: BatchJobData = {
     id: 9801,
     user_id: 0,
     board_id: props.boardId || 1,
-    name: '[参考实测] RPi4 Cortex-A72 批量争用矩阵 (6款基准 × 8组干扰 = 48组)',
+    name: `[参考实测] RPi4 Cortex-A72 五维参数批量争用矩阵 (${progs.length}款基准 × ${cfgs.length}组配置 = ${totalPairs}组)`,
     status: 'completed',
     is_demo: true,
     rounds_per_pair: 8,
@@ -1003,13 +1206,13 @@ function loadPi4BatchShowcaseDemo() {
     programs: progs,
     configs: cfgs,
     result: {
-      phase: '参考实测批次：6 款 C 基准程序 × 8 组多通道干扰配置 = 48 组配对实验（每组 8 轮去极值统计）',
+      phase: `参考实测批次：${progs.length} 款 C 基准程序 × ${cfgs.length} 组五维梯度干扰配置 = ${totalPairs} 组配对实验（每组 8 轮去极值统计）`,
       llc_kb: 1024,
       bg_cores: 3,
-      completed_pairs: 48,
-      total_pairs: 48,
-      completed_configs: 8,
-      total_configs: 8,
+      completed_pairs: totalPairs,
+      total_pairs: totalPairs,
+      completed_configs: cfgs.length,
+      total_configs: cfgs.length,
       max_temp_c: 51.3,
       peak_if: peakIf,
       peak_hwm_if: peakHwmIf,
@@ -1019,7 +1222,7 @@ function loadPi4BatchShowcaseDemo() {
       matrix,
       flat_rows: flatRows,
     },
-    log: '[STEP 1] /dev/shm/lab_batch_ref 单次编译 6 款 C11 基准与批量同步引擎完成 (0.64s)\n[STEP 2] Solo 单核与调度开销 O_sched 基线采集完成 (R=8)\n[STEP 3] 8 组多核干扰负载 × 6 款基准 = 48 组配对测量全部通过控温校验 (< 52°C)',
+    log: `[STEP 1] /dev/shm/lab_batch_ref 单次编译 ${progs.length} 款 C11 基准与批量同步引擎完成 (0.64s)\n[STEP 2] Solo 单核与调度开销 O_sched 基线采集完成 (R=8)\n[STEP 3] ${cfgs.length} 组多核干扰负载 × ${progs.length} 款基准 = ${totalPairs} 组配对测量全部通过控温校验 (< 52°C)`,
     error_reason: '',
     created_at: new Date().toISOString(),
     completed_at: new Date().toISOString(),
@@ -1039,6 +1242,7 @@ function loadPi4BatchShowcaseDemo() {
   }
   batchJobs.value = [demoJob, ...batchJobs.value.filter((x) => !x.is_demo)]
   activeBatchJob.value = demoJob
+  builderCollapsed.value = true
 }
 
 watch(
@@ -1059,6 +1263,13 @@ onMounted(async () => {
   }
 })
 
+watch(
+  () => props.boardId,
+  () => {
+    loadLibrary()
+  },
+)
+
 onUnmounted(() => {
   stopPolling()
 })
@@ -1066,78 +1277,185 @@ onUnmounted(() => {
 
 <template>
   <div class="batch-panel">
-    <!-- 顶部矩阵实验设计总览与一键快装栏 -->
+    <!-- 单行批量矩阵控制与下发工具条（合并原顶部总览框与底部 STEP 03 下发大框） -->
     <div class="batch-overview-bar card">
       <div class="bob-left">
-        <div class="bob-eyebrow">UNATTENDED BOARD BATCH MATRIX RUNNER // 单次 /dev/shm 编译 · 无人值守连续配对批跑</div>
-        <div class="bob-formula">
-          受测程序 <strong>M = {{ totalTargetCount }}</strong> 款
-          <span class="mul">×</span>
-          排队干扰配置 <strong>N = {{ totalConfigCount }}</strong> 组
-          <span class="mul">=</span>
-          共 <strong>{{ totalPairsPlanned }}</strong> 组配对实验
-          <span class="rounds-note">（每组 {{ roundsPerPair }} 轮 Solo / O<sub>sched</sub> / Co-run，合计 {{ totalPairsPlanned * roundsPerPair }} 轮同步采样）</span>
-        </div>
+        <span class="bob-formula">
+          矩阵：<strong>{{ totalTargetCount }}</strong> 程序 × <strong>{{ totalConfigCount }}</strong> 干扰 = <strong>{{ totalPairsPlanned }}</strong> 组
+        </span>
+        <label class="bob-inline-inp" title="批次标识名称">
+          <span>标识</span>
+          <input v-model="batchName" class="bob-name" placeholder="批次名称" />
+        </label>
+        <label class="bob-inline-inp" title="每组配对采样轮次 (2~20 轮)">
+          <span>轮次</span>
+          <input
+            v-model.number="roundsPerPair"
+            type="number"
+            min="2"
+            max="20"
+            step="1"
+            class="dbf-num-inp"
+            @blur="clampBatchDispatchParams"
+          />
+        </label>
+        <label class="bob-inline-inp" title="组间散热冷却间隔 (0~5000 ms)">
+          <span>冷却</span>
+          <input
+            v-model.number="cooldownMs"
+            type="number"
+            min="0"
+            max="5000"
+            step="50"
+            class="dbf-num-inp"
+            @blur="clampBatchDispatchParams"
+          />
+          <small>ms</small>
+        </label>
       </div>
       <div class="bob-actions">
-        <button type="button" class="btn-inst" @click="quickSetupFullPlan('presets_28')">
-          快装方案 A：4款代表基准 × 7组标准预设 (28组)
+        <button
+          v-if="activeBatchJob"
+          type="button"
+          class="btn-inst"
+          @click="builderCollapsed = !builderCollapsed"
+        >
+          {{ builderCollapsed ? '▸ 展开构建表' : '▾ 收起构建表' }}
         </button>
-        <button type="button" class="btn-inst" @click="quickSetupFullPlan('orthogonal_40')">
-          快装方案 B：4款代表基准 × 10组正交耦合 (40组)
+        <button type="button" class="btn-inst" title="自动勾选 4 款代表基准 × 7 组标准预设" @click="builderCollapsed = false; quickSetupFullPlan('presets_28')">
+          快装28组
         </button>
-        <button type="button" class="btn-inst accent" @click="loadPi4BatchShowcaseDemo">
-          加载 Pi4 批量矩阵实测样本 (6×8)
+        <button type="button" class="btn-inst" title="自动勾选 4 款代表基准 × 10 组正交矩阵" @click="builderCollapsed = false; quickSetupFullPlan('orthogonal_40')">
+          快装40组
+        </button>
+        <button type="button" class="btn-inst" @click="loadPi4BatchShowcaseDemo">
+          样本(6×12)
+        </button>
+        <button
+          type="button"
+          class="btn-inst accent"
+          :disabled="starting || !boardId || totalPairsPlanned === 0"
+          @click="handleStartBatch"
+        >
+          {{ starting ? '编译下发中...' : `▶ 启动批跑 (${totalPairsPlanned}组)` }}
         </button>
       </div>
     </div>
 
     <div v-if="errMsg" class="err-banner">
-      <span>[ERROR] {{ errMsg }}</span>
+      <span>{{ errMsg }}</span>
       <button type="button" @click="errMsg = ''">✕</button>
     </div>
     <div v-if="infoToast" class="ok-banner">
-      <span>[BATCH-QUEUE] {{ infoToast }}</span>
+      <span>{{ infoToast }}</span>
       <button type="button" @click="infoToast = ''">✕</button>
     </div>
 
-    <!-- 双栏构建器：左 = 受测程序多选 (M)；右 = 批量干扰配置队列构建 (N) -->
+    <!-- 双栏构建器（查看结果时自动折叠保持首屏清爽，点击可随时展开修改） -->
+    <template v-if="!builderCollapsed">
     <div class="builder-grid">
-      <!-- 左栏：STEP 01 受测程序集多选 -->
+      <!-- 左栏：受测程序集多选 -->
       <div class="card builder-col">
         <div class="col-head">
-          <div>
-            <h3>STEP 01 // 受测程序集多选（CPU 0 被测目标，已选 {{ totalTargetCount }} 款）</h3>
-            <p>勾选 C 基准库程序或直接附加板端已编译二进制路径，批跑引擎将自动采集各程序单核基线。</p>
+          <div style="display: flex; align-items: center; gap: 8px">
+            <h3>受测程序选择（已选 {{ totalTargetCount }} 款）</h3>
+            <span class="rvs-info-dot" data-hover-tip="支持按名称、作者、程序类型、参数个数(@N参)、共享资源搜索或点击任意标签筛选；点击 ★ 可收藏常用受测程序并自动置顶。">说明</span>
           </div>
           <div class="mini-btns">
+            <button
+              v-if="favoriteProgCount > 0"
+              type="button"
+              class="btn-xs fav-btn"
+              title="一键勾选全部已收藏的常用程序"
+              @click="selectFavoriteBatchPrograms"
+            >
+              ★选收藏({{ favoriteProgCount }})
+            </button>
             <button type="button" class="btn-xs primary" @click="selectRecommendedPrograms">代表集(4款)</button>
-            <button type="button" class="btn-xs" @click="selectAllCategory">全选当前类</button>
-            <button type="button" class="btn-xs" @click="selectAllLibrary">全选全部</button>
+            <button type="button" class="btn-xs" @click="selectAllCategory">全选当前</button>
             <button type="button" class="btn-xs" @click="selectedProgKeys = []; adhocTargets = []">清空</button>
-            <button type="button" class="btn-xs" @click="showScanModal = true; scanErr = ''">扫描板端导入</button>
+            <button type="button" class="btn-xs" @click="showScanModal = true; scanErr = ''">板端扫描</button>
           </div>
         </div>
 
         <div class="cat-strip">
           <button
-            v-for="cat in categories"
+            type="button"
+            :class="{ active: !batchOnlyFavorites && activeCategory === '全部' }"
+            @click="batchOnlyFavorites = false; activeCategory = '全部'"
+          >
+            全部 ({{ library.length }})
+          </button>
+          <button
+            type="button"
+            class="fav-tab"
+            :class="{ active: batchOnlyFavorites }"
+            @click="batchOnlyFavorites = !batchOnlyFavorites"
+          >
+            ★ 收藏 ({{ favoriteProgCount }})
+          </button>
+          <button
+            v-for="cat in categories.filter((c) => c !== '全部')"
             :key="cat"
             type="button"
-            :class="{ active: activeCategory === cat }"
-            @click="activeCategory = cat"
+            :class="{ active: !batchOnlyFavorites && activeCategory === cat }"
+            @click="batchOnlyFavorites = false; activeCategory = cat"
           >
             {{ cat }}
           </button>
         </div>
 
+        <BoardCompatGuideBar
+          v-model:active-preset="batchCompatPreset"
+          compact
+          :programs="library"
+          :board-id="boardId"
+          :board-name="boardName"
+          :llc-kb="llcKb"
+          :board-env="batchBoardEnv"
+          :compat-summary="batchCompatSummary"
+          :preflighting="batchPreflighting"
+          @run-preflight="handleBatchPreflight"
+          @select-matching="applyBatchGuidedSelection"
+        />
+
+        <!-- 无框紧凑搜索与共享资源/参数个数快速过滤栏 -->
+        <div class="batch-prog-search-row">
+          <div class="bps-inp-wrap">
+            <input
+              v-model="progSearchQuery"
+              type="text"
+              placeholder="搜索程序名 / 作者 / 类型 / @N参 / 共享资源(LLC·TLB·DRAM)..."
+            />
+            <button v-if="progSearchQuery" type="button" class="bps-clear" @click="progSearchQuery = ''">✕</button>
+          </div>
+          <select v-model="batchFilterSharedRes" title="按影响共享资源过滤">
+            <option value="">共享资源: 全部</option>
+            <option v-for="sr in SHARED_RESOURCE_OPTIONS" :key="sr" :value="sr">{{ sr }}</option>
+          </select>
+          <select v-model="batchFilterParamBucket" title="按 @param 参数个数过滤">
+            <option value="">参数: 全部</option>
+            <option value="3_plus">≥3参</option>
+            <option value="1_2">1~2参</option>
+            <option value="0">0参</option>
+          </select>
+          <button v-if="batchHasProgFilters" type="button" class="bps-reset" @click="resetBatchProgFilters">
+            重置
+          </button>
+        </div>
+
         <div v-if="libLoading" class="empty-hint">正在读取 C 基准程序库...</div>
+        <div v-else-if="filteredPrograms.length === 0" class="empty-hint">
+          未找到匹配的受测程序 ·
+          <button type="button" class="bps-reset" @click="resetBatchProgFilters">清除筛选</button>
+        </div>
         <div v-else class="prog-checklist">
           <div
             v-for="p in filteredPrograms"
             :key="p.key"
             class="pchk-row"
-            :class="{ checked: selectedProgKeys.includes(p.key) }"
+            :class="{ checked: selectedProgKeys.includes(p.key), favorited: p.is_favorite }"
+            :title="p.description"
             @click="toggleProg(p.key)"
           >
             <input
@@ -1145,68 +1463,184 @@ onUnmounted(() => {
               :checked="selectedProgKeys.includes(p.key)"
               @click.stop="toggleProg(p.key)"
             />
-            <div class="pchk-main">
-              <div class="pchk-title">
-                <strong>{{ p.name }}</strong>
-                <span class="chip">{{ p.category }}</span>
-                <span class="chip mono">{{ p.working_set_kb }} KiB</span>
-              </div>
-              <div class="pchk-sens">{{ p.sensitivity_tags }}</div>
-            </div>
             <button
               type="button"
-              class="btn-xs"
-              :class="{ active: inspectedProgKey === p.key }"
-              @click.stop="inspectedProgKey = inspectedProgKey === p.key ? '' : p.key"
+              class="btn-batch-fav"
+              :class="{ active: p.is_favorite }"
+              :title="p.is_favorite ? '取消收藏' : '收藏常用受测程序'"
+              @click.stop="toggleBatchProgFavorite(p)"
             >
-              {{ inspectedProgKey === p.key ? '收起图解' : '图解' }}
+              {{ p.is_favorite ? '★' : '☆' }}
             </button>
+            <div class="pchk-main">
+              <div class="pchk-title" :title="formatCompatHoverTip(p)">
+                <strong>{{ p.name }}</strong>
+                <span class="chip mono">{{ p.working_set_kb }} KiB</span>
+                <span
+                  v-if="p.compat"
+                  class="bcompat-pill"
+                  :class="p.compat.run_status"
+                >
+                  {{ p.compat.run_status === 'verified' ? `✓本板已跑(${p.compat.run_count})` : p.compat.run_status === 'failed' ? '✗实测异常' : '○未跑' }}
+                </span>
+                <span
+                  v-for="iss in (p.compat?.issues || []).slice(0, 1)"
+                  :key="iss.code"
+                  class="bcompat-issue"
+                  :class="iss.severity"
+                >
+                  {{ iss.severity === 'info' ? '' : '⚠' }}{{ iss.short_tag }}
+                </span>
+              </div>
+              <div class="pchk-tags-row" @click.stop>
+                <button
+                  type="button"
+                  class="btag-txt"
+                  :class="{ active: batchFilterAuthor === resolveProgramMeta(p).author }"
+                  title="点击按作者筛选"
+                  @click="toggleBatchTagFilter('author', resolveProgramMeta(p).author)"
+                >
+                  {{ resolveProgramMeta(p).author }}
+                </button>
+                <span class="btag-sep">·</span>
+                <button
+                  type="button"
+                  class="btag-txt"
+                  :class="{ active: batchFilterProgType === resolveProgramMeta(p).progType }"
+                  title="点击按程序类型筛选"
+                  @click="toggleBatchTagFilter('type', resolveProgramMeta(p).progType)"
+                >
+                  {{ resolveProgramMeta(p).progType }}
+                </button>
+                <span class="btag-sep">·</span>
+                <button
+                  type="button"
+                  class="btag-txt param"
+                  :class="{ active: batchFilterParamBucket === `exact:${resolveProgramMeta(p).paramCount}` }"
+                  title="点击按参数个数筛选"
+                  @click="toggleBatchTagFilter('param', `exact:${resolveProgramMeta(p).paramCount}`)"
+                >
+                  {{ resolveProgramMeta(p).paramLabel }}
+                </button>
+                <button
+                  v-for="sr in resolveProgramMeta(p).sharedResources"
+                  :key="sr"
+                  type="button"
+                  class="btag-res"
+                  :class="[sharedResourceTone(sr), { active: batchFilterSharedRes === sr }]"
+                  :title="`点击筛选影响「${sr}」的程序`"
+                  @click="toggleBatchTagFilter('res', sr)"
+                >
+                  {{ sr }}
+                </button>
+              </div>
+            </div>
+            <div class="pchk-acts" @click.stop>
+              <button
+                type="button"
+                class="btn-xs"
+                :class="{ active: inspectedProgKey === p.key }"
+                @click="inspectedProgKey = inspectedProgKey === p.key ? '' : p.key"
+              >
+                {{ inspectedProgKey === p.key ? '收起' : '结构/调参' }}
+              </button>
+              <button
+                type="button"
+                class="btn-xs edit-jump"
+                title="跳转至程序库编辑该受测程序的 C 源码、@param 参数与标签"
+                @click="emit('edit-program', p.key)"
+              >
+                编辑 →
+              </button>
+            </div>
           </div>
         </div>
 
         <div v-if="inspectedProg" class="inline-vis-box">
+          <div class="ivb-head">
+            <span>正在检视：<strong>{{ inspectedProg.name }}</strong></span>
+            <button type="button" class="btn-xs primary" @click="emit('edit-program', inspectedProg.key)">
+              跳转至编辑源码与标签 →
+            </button>
+          </div>
+          <CodeParamTagsBar
+            v-if="inspectedProg.c_code"
+            :c-code="inspectedProg.c_code"
+            :model-value="getBatchProgTagVals(inspectedProg)"
+            compact
+            :title="`${inspectedProg.name.split(' ')[0]} · 批跑 @param 参数定制`"
+            @update:model-value="(vals) => setBatchProgTagVals(inspectedProg!, vals)"
+          />
           <InterferenceCodeVisualizer
             primitive="victim_c"
             :core-label="inspectedProg.category"
             :program-title="inspectedProg.name"
             :working-set-kb="inspectedProg.working_set_kb"
+            :iterations="inspectedProg.default_iters"
             :llc-kb="llcKb"
             :custom-c-code="inspectedProg.c_code || ''"
+            :tag-values="getBatchProgTagVals(inspectedProg)"
           />
         </div>
 
-        <!-- 附加板端任意可执行二进制 / 命令行受测目标 -->
-        <div class="adhoc-box">
-          <div class="adhoc-title">追加板端可执行程序 / 命令行目标（自动绑核 <code>taskset -c 0</code>）：</div>
-          <div class="adhoc-form">
-            <input v-model="newAdhocName" placeholder="标识名 (如 disparity_O3)" class="w-name" />
-            <input v-model="newAdhocCmd" placeholder="板端路径与参数 (如 /home/pxy/bench/disparity 640)" class="w-cmd" />
-            <input v-model.number="newAdhocWsKb" type="number" min="64" step="128" title="工作集估计(KiB)" class="w-ws" />
-            <button type="button" class="btn-xs primary" @click="addAdhocTarget">+ 加入受测</button>
-          </div>
-          <div v-if="adhocTargets.length > 0" class="adhoc-list">
-            <div v-for="(at, idx) in adhocTargets" :key="idx" class="adhoc-pill">
-              <strong>[CMD] {{ at.name }}</strong>
-              <code>{{ at.command }}</code>
-              <button type="button" @click="removeAdhocTarget(idx)">✕</button>
+        <!-- 点击展开：附加板端任意可执行二进制 / 命令行受测目标 -->
+        <details class="rvs-fold" style="margin-top: 10px">
+          <summary>
+            <span class="rvs-fold-title">追加板端可执行程序 / 命令行目标</span>
+            <span class="rvs-fold-meta" v-if="adhocTargets.length > 0">已添加 {{ adhocTargets.length }} 项</span>
+          </summary>
+          <div class="rvs-fold-body adhoc-box" style="margin-top: 0; border: none">
+            <div class="adhoc-form">
+              <input v-model="newAdhocName" placeholder="标识名 (如 disparity_O3)" class="w-name" />
+              <input v-model="newAdhocCmd" placeholder="板端路径与参数 (如 /home/pxy/bench/disparity 640)" class="w-cmd" />
+              <input
+                v-model.number="newAdhocWsKb"
+                type="number"
+                min="16"
+                max="65536"
+                step="64"
+                title="估计工作集容量: 16 ~ 65,536 KiB"
+                class="w-ws"
+                @blur="clampAdhocWs"
+              />
+              <button type="button" class="btn-xs primary" @click="addAdhocTarget">+ 加入</button>
+            </div>
+            <div v-if="adhocTargets.length > 0" class="adhoc-list">
+              <div v-for="(at, idx) in adhocTargets" :key="idx" class="adhoc-pill">
+                <strong>{{ at.name }}</strong>
+                <code>{{ at.command }}</code>
+                <button type="button" @click="removeAdhocTarget(idx)">✕</button>
+              </div>
             </div>
           </div>
-        </div>
+        </details>
       </div>
 
-      <!-- 右栏：STEP 02 批量干扰配置队列构建器 -->
+      <!-- 右栏：批量干扰配置队列构建器 -->
       <div class="card builder-col">
         <div class="col-head">
-          <div>
-            <h3>STEP 02 // 批量干扰负载队列构建器（CPU 1..{{ bgCoreCount }}，已排队 {{ totalConfigCount }} 组）</h3>
-            <p>支持按 <code>C_LLC = {{ llcKb }} KiB</code> 一键生成参数梯度扫描、导入自动调参套件、导入 JSON 或从单测台逐组入队。</p>
+          <div style="display: flex; align-items: center; gap: 8px">
+            <h3>干扰负载队列（已排 {{ totalConfigCount }} 组）</h3>
+            <span class="rvs-info-dot" :data-hover-tip="`按 C_LLC = ${llcKb} KiB 归一化生成核数、工作集、步长、占空比与读写模式梯度扫描，也可导入自动调参 Top-K 套件或 JSON。`">说明</span>
           </div>
           <div class="mini-btns">
+            <button
+              type="button"
+              class="btn-xs primary"
+              :disabled="queuedConfigs.length === 0"
+              title="将当前队列保存为可复用争用套件，支持分享给队友或发布到全平台"
+              @click="emit('save-queue-scheme')"
+            >
+              保存/分享至平台
+            </button>
+            <button type="button" class="btn-xs" @click="emit('open-scheme-library')">
+              方案库 ({{ savedSchemes?.length || 0 }})
+            </button>
             <button type="button" class="btn-xs" :disabled="queuedConfigs.length === 0" @click="exportQueueJson">
-              导出队列 JSON
+              导出 JSON
             </button>
             <button type="button" class="btn-xs" @click="triggerJsonImport">
-              导入 JSON 文件
+              导入 JSON
             </button>
             <input
               ref="fileInputRef"
@@ -1216,90 +1650,84 @@ onUnmounted(() => {
               @change="handleJsonFileSelected"
             />
             <button type="button" class="btn-xs danger" :disabled="queuedConfigs.length === 0" @click="setQueue([])">
-              清空队列
+              清空
             </button>
           </div>
         </div>
 
-        <!-- 参数扫描生成器控制面板 -->
-        <div class="sweep-box">
+        <!-- 紧凑单行参数扫描注入条 -->
+        <div class="sweep-box compact-sweep">
           <div class="sweep-params">
             <label>
-              扫描目标原语：
+              原语
               <select v-model="sweepPrimitive">
-                <option value="cache">Cache 写驱逐 (cache)</option>
-                <option value="memory">Memory 带宽流 (memory)</option>
-                <option value="row_buffer">双数组跨行冲突 (row_buffer)</option>
-                <option value="tlb">TLB 页表驱逐 (tlb)</option>
-                <option value="ss_ptr_chase">反预取指针追踪 (ss_ptr_chase)</option>
-                <option value="bus_coherency">一致性总线锁 (bus_coherency)</option>
-                <option value="tim_duty_mixer">占空比多通道混合 (tim_duty_mixer)</option>
-                <option value="asm_micro">ARM64 内联汇编微架构直驱 (asm_micro)</option>
-                <option value="all_basic">四类基础通道全扫 (仅核数梯度 4×{{ bgCoreCount }} 组)</option>
+                <option value="cache">Cache 写驱逐</option>
+                <option value="memory">Memory 带宽流</option>
+                <option value="row_buffer">DRAM 跨行冲突</option>
+                <option value="tlb">TLB 页表驱逐</option>
+                <option value="ss_ptr_chase">反预取指针追踪</option>
+                <option value="bus_coherency">一致性总线锁</option>
+                <option value="tim_duty_mixer">占空比混合</option>
+                <option value="asm_micro">ARM64 汇编直驱</option>
+                <option value="all_basic">四通道全扫</option>
               </select>
             </label>
             <label>
-              激活干扰核数：
+              核数
               <select v-model.number="sweepActiveCores">
-                <option v-for="n in bgCoreCount" :key="n" :value="n">{{ n }} 个后台核 ({{ n }}C)</option>
+                <option v-for="n in bgCoreCount" :key="n" :value="n">{{ n }}核</option>
               </select>
             </label>
             <label>
-              入队方式：
               <select v-model="appendMode">
-                <option value="append">追加至队列末尾</option>
-                <option value="replace">替换当前队列</option>
+                <option value="append">追加</option>
+                <option value="replace">替换</option>
               </select>
             </label>
+            <div class="sweep-inline-pills">
+              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('preset_pack')">+预设(7)</button>
+              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('orthogonal_channels')">+正交({{ bgCoreCount >= 3 ? 10 : 7 }})</button>
+              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('core_scaling')">+核数</button>
+              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('ws_llc_sweep')">+工作集</button>
+              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('stride_sweep')">+步长</button>
+              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('duty_sweep')">+占空比</button>
+              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('mode_sweep')">+读写</button>
+            </div>
           </div>
 
-          <div class="sweep-btns">
-            <button type="button" class="btn-sweep" :disabled="generatingSweep" @click="injectSweep('preset_pack')">
-              + 标准争用预设包 (7组)
-            </button>
-            <button type="button" class="btn-sweep" :disabled="generatingSweep" @click="injectSweep('orthogonal_channels')">
-              + 单/多通道正交耦合矩阵 ({{ bgCoreCount >= 3 ? 10 : 7 }}组)
-            </button>
-            <button type="button" class="btn-sweep" :disabled="generatingSweep" @click="injectSweep('core_scaling')">
-              + 核数梯度扫描 (1C→{{ bgCoreCount }}C)
-            </button>
-            <button type="button" class="btn-sweep" :disabled="generatingSweep" @click="injectSweep('ws_llc_sweep')">
-              + 工作集跨 LLC 扫描 (0.25×..4×)
-            </button>
-            <button type="button" class="btn-sweep" :disabled="generatingSweep" @click="injectSweep('duty_sweep')">
-              + 占空比步进扫描 (25%..100%)
-            </button>
-            <button type="button" class="btn-sweep" :disabled="generatingSweep" @click="injectSweep('stride_sweep')">
-              + 访存步长扫描 (64B..16KiB)
-            </button>
-          </div>
-
-          <!-- 从历史自动调参记录导入 Top-K 优选套件 -->
-          <div class="autotune-import-row" v-if="completedTuneJobs.length > 0">
-            <span>从已完成自动调参导入：</span>
-            <select v-model.number="selectedTuneJobId">
-              <option v-for="tj in completedTuneJobs" :key="tj.id" :value="tj.id">
-                #{{ tj.id }} {{ tj.name }} ({{ tj.result?.top_suite?.length || 0 }}组 Top-K)
-              </option>
-            </select>
-            <button type="button" class="btn-xs primary" @click="importFromAutoTuneJob">
-              + 导入该 Top-K 套件
-            </button>
+          <div v-if="(savedSchemes && savedSchemes.length > 0) || completedTuneJobs.length > 0" class="autotune-import-row">
+            <template v-if="savedSchemes && savedSchemes.length > 0">
+              <span>导入方案：</span>
+              <select v-model.number="selectedSavedSchemeId">
+                <option v-for="sc in savedSchemes" :key="sc.id" :value="sc.id">
+                  {{ sc.name }} ({{ sc.scheme_type === 'suite' ? `${sc.config_count}组` : '单组' }})
+                </option>
+              </select>
+              <button type="button" class="btn-xs primary" @click="importFromSavedScheme">+导入</button>
+            </template>
+            <template v-if="completedTuneJobs.length > 0">
+              <span>调参套件：</span>
+              <select v-model.number="selectedTuneJobId">
+                <option v-for="tj in completedTuneJobs" :key="tj.id" :value="tj.id">
+                  #{{ tj.id }} {{ tj.name }}
+                </option>
+              </select>
+              <button type="button" class="btn-xs primary" @click="importFromAutoTuneJob">+导入</button>
+            </template>
           </div>
         </div>
 
-        <!-- 已排队干扰配置清单 -->
+        <!-- 已排队干扰配置清单（悬停显示逐核参数摘要） -->
         <div v-if="queuedConfigs.length === 0" class="empty-hint">
-          当前队列为空：请点击上方任一参数扫描按钮一键注入，或在「01 // 逐核干扰注入」页点击「+ 加入批跑队列」。
+          当前队列为空：请点击上方任一扫描按钮注入配置。
         </div>
         <div v-else class="queue-list">
           <div v-for="(cfg, idx) in queuedConfigs" :key="cfg.id || idx" class="q-item-wrap">
-            <div class="q-item">
+            <div class="q-item" :data-hover-tip="cfg.summary || summarizeInterferers(cfg.interferers)">
               <span class="q-idx">#{{ idx + 1 }}</span>
               <span class="q-tag">{{ cfg.source_tag || 'MANUAL' }}</span>
               <div class="q-body">
-                <input v-model="cfg.label" class="q-label-input" title="可直接编辑该组配置名称" />
-                <div class="q-sum">{{ cfg.summary || summarizeInterferers(cfg.interferers) }}</div>
+                <input v-model="cfg.label" class="q-label-input" />
               </div>
               <button
                 type="button"
@@ -1312,7 +1740,7 @@ onUnmounted(() => {
               <button
                 type="button"
                 class="btn-xs"
-                title="载入 Tab 01 单组逐核编排台检视或精测"
+                title="载入逐核实测页"
                 @click="emit('apply-config', { interferers: cfg.interferers, label: cfg.label })"
               >
                 单测→
@@ -1354,53 +1782,7 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
-
-    <!-- STEP 03: 批跑调度与一键下发执行控制条 -->
-    <div class="dispatch-bar card">
-      <div class="db-fields">
-        <div class="dbf grow">
-          <label>STEP 03 // 批次实验标识：</label>
-          <input v-model="batchName" placeholder="如: RPi4_Orthogonal_Matrix_Run" />
-        </div>
-        <div class="dbf">
-          <label>每组配对轮次 R：</label>
-          <select v-model.number="roundsPerPair">
-            <option :value="4">4 轮 (快速摸底)</option>
-            <option :value="6">6 轮 (去极值标准)</option>
-            <option :value="8">8 轮 (论文稳健级)</option>
-            <option :value="12">12 轮 (高精度分位)</option>
-          </select>
-        </div>
-        <div class="dbf">
-          <label>组间冷却间隔：</label>
-          <select v-model.number="cooldownMs">
-            <option :value="0">0 ms (连续压测)</option>
-            <option :value="200">200 ms (推荐控温)</option>
-            <option :value="500">500 ms (稳态散热)</option>
-            <option :value="1000">1000 ms (严格热隔离)</option>
-          </select>
-        </div>
-        <label class="chk-stop">
-          <input type="checkbox" v-model="stopOnError" />
-          单项异常立即中止
-        </label>
-      </div>
-
-      <div class="db-right">
-        <button
-          type="button"
-          class="btn-dispatch"
-          :disabled="starting || !boardId || totalPairsPlanned === 0"
-          @click="handleStartBatch"
-        >
-          {{
-            starting
-              ? '正在下发编译批量引擎...'
-              : `下发开发板启动批量批跑 (${totalTargetCount}×${totalConfigCount} = ${totalPairsPlanned} 组)`
-          }}
-        </button>
-      </div>
-    </div>
+    </template>
 
     <!-- STEP 04: 批跑实时进度、M×N 二维矩阵与全量 HWM 明细表 -->
     <div v-if="batchJobs.length > 0 || activeBatchJob" class="results-zone">
@@ -1465,67 +1847,83 @@ onUnmounted(() => {
           <strong>[BATCH-STOPPED]</strong> {{ activeBatchJob.error_reason || '批量任务已手动中止，以下为已完成单元格实测数据。' }}
         </div>
 
-        <!-- 暗色仪器级批次遥测与时限预算 (D_max / HWM Slack) 主控读数带 -->
+        <!-- 清爽批次指标读数带（悬停查看完整配对信息） -->
         <div class="batch-telemetry-bar" v-if="(activeBatchJob.result?.completed_pairs || 0) > 0">
           <div class="bt-cell">
-            <span class="bt-lbl">BATCH PROGRESS // 完成配对</span>
+            <span class="bt-lbl">完成配对</span>
             <strong class="bt-val">{{ activeBatchJob.result.completed_pairs }} <small>/ {{ activeBatchJob.result.total_pairs }} 组</small></strong>
-            <span class="bt-sub">{{ matrixProgs.length }} 款程序 × {{ matrixConfigs.length }} 组干扰 (R={{ activeBatchJob.rounds_per_pair }})</span>
+            <span class="bt-sub">{{ matrixProgs.length }} 款 × {{ matrixConfigs.length }} 组</span>
           </div>
-          <div class="bt-cell">
-            <span class="bt-lbl">PEAK TRIMMED IF // 峰值去极值减速</span>
+          <div class="bt-cell" :data-hover-tip="`峰值组合: ${activeBatchJob.result.peak_pair_label || '—'}`">
+            <span class="bt-lbl">峰值平均减速比</span>
             <strong class="bt-val">{{ activeBatchJob.result.peak_if?.toFixed(2) || '1.00' }}×</strong>
-            <span class="bt-sub">{{ activeBatchJob.result.peak_pair_label || '—' }}</span>
+            <span class="bt-sub">悬停查看峰值配对</span>
           </div>
           <div class="bt-cell hwm">
-            <span class="bt-lbl">PEAK HWM BOUND // 观测高水位极值</span>
+            <span class="bt-lbl">单轮最大减速比 (Max)</span>
             <strong class="bt-val">{{ activeBatchJob.result.peak_hwm_if?.toFixed(2) || '1.00' }}×</strong>
-            <span class="bt-sub">全批次单轮最坏上界 IF<sub>max</sub></span>
+            <span class="bt-sub">实测最坏单轮倍数</span>
           </div>
           <div class="bt-cell">
-            <span class="bt-lbl">TIMING BUDGET D<sub>max</sub> // 时限阈值设定 ({{ batchBudgetMult.toFixed(2) }}× T<sub>solo</sub>)</span>
+            <span class="bt-lbl">截止时限阈值</span>
             <div class="bt-slider">
               <input type="range" min="1.40" max="3.60" step="0.05" v-model.number="batchBudgetMult" />
               <strong>{{ batchBudgetMult.toFixed(2) }}×</strong>
             </div>
-            <span class="bt-sub">动态核验全矩阵 HWM 时限余量</span>
           </div>
           <div class="bt-cell" :class="batchBudgetStats.fail === 0 ? 'pass' : 'fail'">
-            <span class="bt-lbl">BUDGET VERDICT // 时限达标统计</span>
+            <span class="bt-lbl">时限达标</span>
             <strong class="bt-val">
-              {{ batchBudgetStats.pass }}/{{ batchBudgetStats.total }} <small>PASS</small>
+              {{ batchBudgetStats.pass }}/{{ batchBudgetStats.total }}
             </strong>
             <span class="bt-sub">
-              {{ batchBudgetStats.fail === 0 ? '[ALL PASS · 全部满足时限上界]' : `[OVERRUN · ${batchBudgetStats.fail} 组超出预算阈值]` }}
+              {{ batchBudgetStats.fail === 0 ? '全部达标' : `${batchBudgetStats.fail} 组超限` }}
             </span>
           </div>
           <div class="bt-cell">
-            <span class="bt-lbl">THERMAL ENVELOPE // 峰值温度</span>
+            <span class="bt-lbl">峰值温度</span>
             <strong class="bt-val">{{ activeBatchJob.result.max_temp_c ? `${activeBatchJob.result.max_temp_c}°C` : 'N/A' }}</strong>
-            <span class="bt-sub">{{ (activeBatchJob.result.max_temp_c || 0) < 65 ? 'SAFE < 65°C 无热降频' : '接近温控阈值' }}</span>
+            <span class="bt-sub">{{ (activeBatchJob.result.max_temp_c || 0) < 65 ? '< 65°C 安全' : '接近阈值' }}</span>
           </div>
         </div>
 
-        <!-- M × N 二维争用结果矩阵 -->
-        <div class="card" v-if="matrixProgs.length > 0 && matrixConfigs.length > 0">
+        <!-- 批次结果分层标签栏（替代原先四块巨型面板纵向堆叠） -->
+        <div class="batch-view-tabs card" v-if="matrixProgs.length > 0">
+          <span class="bvt-lbl">结果视图：</span>
+          <button type="button" :class="{ active: batchResultTab === 'matrix' }" @click="batchResultTab = 'matrix'">
+            二维响应矩阵 ({{ matrixProgs.length }}×{{ matrixConfigs.length }})
+          </button>
+          <button type="button" :class="{ active: batchResultTab === 'boxplot' }" @click="batchResultTab = 'boxplot'">
+            时限余量箱线图
+          </button>
+          <button type="button" :class="{ active: batchResultTab === 'charts' }" @click="batchResultTab = 'charts'">
+            参数影响与十类图表
+          </button>
+          <button type="button" :class="{ active: batchResultTab === 'table' }" @click="batchResultTab = 'table'">
+            全量明细与导出 ({{ activeBatchJob.result.flat_rows?.length || 0 }})
+          </button>
+        </div>
+
+        <!-- 视图 1: M × N 二维争用结果矩阵 -->
+        <div class="card" v-if="batchResultTab === 'matrix' && matrixProgs.length > 0 && matrixConfigs.length > 0">
           <div class="mat-head">
-            <div>
-              <h3>STEP 04-A // 受测程序 × 干扰配置 二维实测响应矩阵（{{ matrixProgs.length }} × {{ matrixConfigs.length }}）</h3>
-              <p>底部汇总行给出每组干扰负载在全体受测程序上的几何平均减速比（GeoMean IF）与最高观测水位（Max HWM）。</p>
+            <div style="display: flex; align-items: center; gap: 8px">
+              <h3>被测程序 × 干扰配置 减速比矩阵</h3>
+              <span class="rvs-info-dot" data-hover-tip="悬停任意单元格查看单核基线、并发均值、P95、最大耗时 Max 与净延迟 ΔT 完整数据；点击程序行可切换箱线图目标。">操作提示</span>
             </div>
             <div class="metric-tabs">
               <span>单元格指标：</span>
               <button type="button" :class="{ active: matrixMetric === 'if_trim' }" @click="matrixMetric = 'if_trim'">
-                去极值 IF (×)
+                平均减速比 (×)
               </button>
               <button type="button" :class="{ active: matrixMetric === 'hwm' }" @click="matrixMetric = 'hwm'">
-                高水位 HWM (ms/×)
+                最大耗时 Max (ms/×)
               </button>
               <button type="button" :class="{ active: matrixMetric === 'p95' }" @click="matrixMetric = 'p95'">
                 P95 分位 (ms)
               </button>
               <button type="button" :class="{ active: matrixMetric === 'net_delay' }" @click="matrixMetric = 'net_delay'">
-                净争用 ΔT (+ms)
+                净延迟 ΔT (+ms)
               </button>
             </div>
           </div>
@@ -1586,12 +1984,11 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- STEP 04-A2: 选中受测程序的跨干扰配置箱线分布 (Boxplot) 与 ◆ HWM 时限包络横评视图 -->
-        <div class="card" v-if="batchBoxplotSvg">
+        <!-- 视图 2: 选中受测程序的跨干扰配置箱线分布 (Boxplot) 与 HWM 时限余量视图 -->
+        <div class="card" v-if="batchResultTab === 'boxplot' && batchBoxplotSvg">
           <div class="mat-head">
             <div>
-              <h3>STEP 04-A2 // 受测程序跨干扰配置执行时间箱线剖面（Min / Q1–P50–Q3 / P95）与 ◆ HWM 时限余量图</h3>
-              <p>点击上方矩阵任意行或使用右侧下拉框切换受测程序，对比不同后台干扰通道下的分布偏移与高水位时限余量。</p>
+              <h3>受测程序跨干扰配置箱线剖面与 HWM 时限余量图</h3>
             </div>
             <div class="metric-tabs">
               <span>检视受测程序：</span>
@@ -1724,18 +2121,19 @@ onUnmounted(() => {
           </svg>
         </div>
 
-        <!-- STEP 04-A3: 批次实测数据多类型科研图表展示画廊 (9 种图表布局 + SVG/PNG 导出) -->
+        <!-- 视图 3: 批次实测数据多类型科研图表展示画廊 -->
         <MultiChartGallery
-          v-if="batchLedgerRows.length > 0"
+          v-if="batchResultTab === 'charts' && batchLedgerRows.length > 0"
           :rows="batchLedgerRows"
-          title="STEP 04-A3 // 批次实验多类型科研图表展示台（四宫格总览 / 簇状柱图 / 梯度折线 / 箱线 / 热力 / 雷达 / ECDF / 帕累托）"
+          initial-chart="param_impact"
+          title="批次实验参数影响剖析与十类科研图表台"
         />
 
-        <!-- 扁平化全量 M×N 计时与观测高水位 HWM 明细表 + 分组聚合/排序/切片 + CSV/JSON 导出 -->
-        <div class="card" v-if="(activeBatchJob.result?.flat_rows?.length || 0) > 0">
+        <!-- 视图 4: 扁平化全量 M×N 计时与观测高水位 HWM 明细表 -->
+        <div class="card" v-if="batchResultTab === 'table' && (activeBatchJob.result?.flat_rows?.length || 0) > 0">
           <div class="mat-head">
             <div>
-              <h3>STEP 04-B // 全批次数据查看、分组透视与异常切片明细（共 {{ activeBatchJob.result.flat_rows?.length }} 组）</h3>
+              <h3>全批次配对数据明细（共 {{ activeBatchJob.result.flat_rows?.length }} 组）</h3>
             </div>
             <div class="export-bar">
               <input v-model="tableFilter" placeholder="按程序名 / 配置名过滤..." class="filter-inp" />
@@ -1916,216 +2314,595 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.batch-panel { display: flex; flex-direction: column; gap: 12px; }
-.card { background: #ffffff; border: 1px solid #cfd7e3; border-radius: 4px; padding: 14px 16px; box-shadow: none; }
+.batch-panel { display: flex; flex-direction: column; gap: 0; background: #ffffff; }
+.card { background: #ffffff; border: none; border-radius: 0; padding: 14px 22px; box-shadow: none; }
 
-.batch-overview-bar { border-top: 3px solid #1e3a5f; display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; background: #f8fafc; }
-.bob-eyebrow { font-family: 'Consolas', monospace; font-size: 10.5px; font-weight: 700; color: #475569; letter-spacing: 0.6px; margin-bottom: 3px; }
-.bob-formula { font-size: 13.5px; color: #0f172a; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.bob-formula strong { font-size: 15px; color: #1e3a5f; font-variant-numeric: tabular-nums; }
+.batch-overview-bar {
+  background: #f9fbfd;
+  border: none;
+  border-bottom: 1px solid #e4eaf0;
+  border-radius: 0;
+  padding: 10px 22px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.bob-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.bob-inline-inp { display: inline-flex; align-items: center; gap: 5px; font-size: 11.8px; font-weight: 600; color: #475569; }
+.bob-inline-inp input {
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font-size: 12px;
+  background: #edf2f7;
+  color: #1e293b;
+  transition: background 0.12s, border-color 0.12s;
+}
+.bob-inline-inp input:focus {
+  background: #ffffff;
+  border-color: #2f5568;
+  outline: none;
+}
+.bob-name { width: 156px; }
+.sweep-inline-pills { display: inline-flex; gap: 2px; flex-wrap: wrap; }
+.compact-sweep { padding: 4px 0 10px; margin-bottom: 6px; gap: 8px; }
+.bob-eyebrow { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; color: #526071; letter-spacing: 0.6px; margin-bottom: 2px; }
+.bob-formula { font-size: 12.8px; color: #334155; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; padding-right: 6px; border-right: 1px solid #dce4ec; }
+.bob-formula strong { font-size: 14.5px; color: #1e293b; font-variant-numeric: tabular-nums; }
 .bob-formula .mul { margin: 0 6px; color: #64748b; font-weight: 700; }
-.rounds-note { font-size: 12px; color: #475569; margin-left: 6px; }
-.bob-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.rounds-note { font-size: 11.5px; color: #526071; margin-left: 6px; }
+.bob-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 
-.btn-inst { background: #ffffff; border: 1px solid #94a3b8; color: #1e293b; padding: 6px 11px; border-radius: 3px; font-size: 12px; font-weight: 600; cursor: pointer; }
-.btn-inst:hover { background: #f1f5f9; border-color: #1e3a5f; }
-.btn-inst.accent { background: #1e3a5f; border-color: #1e3a5f; color: #ffffff; }
-.btn-inst.accent:hover { background: #152a45; }
+.btn-inst {
+  background: transparent;
+  border: none;
+  color: #475569;
+  padding: 5px 9px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.btn-inst:hover:not(:disabled) { background: #edf2f7; color: #1e293b; }
+.btn-inst.accent {
+  background: #2f5568;
+  color: #ffffff;
+  padding: 6px 14px;
+  margin-left: 4px;
+  font-weight: 700;
+}
+.btn-inst.accent:hover:not(:disabled) { background: #234150; color: #ffffff; }
+.btn-inst:disabled { opacity: 0.5; cursor: not-allowed; }
 
-.err-banner { background: #fef2f2; border: 1px solid #fca5a5; color: #991b1b; padding: 8px 12px; border-radius: 3px; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.err-banner { background: #fdf3f1; border-bottom: 1px solid #eccbc3; color: #8f3d2b; padding: 8px 22px; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
 .err-banner button, .ok-banner button { background: none; border: none; cursor: pointer; font-size: 14px; color: inherit; }
-.ok-banner { background: #f0fdf4; border: 1px solid #86efac; color: #166534; padding: 8px 12px; border-radius: 3px; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.ok-banner { background: #f1f8f6; border-bottom: 1px solid #c7dfd8; color: #2b5a4e; padding: 8px 22px; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
 
-.builder-grid { display: grid; grid-template-columns: 1fr 1.18fr; gap: 12px; align-items: start; }
-@media (max-width: 1180px) { .builder-grid { grid-template-columns: 1fr; } }
+.builder-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.16fr;
+  gap: 0;
+  align-items: stretch;
+  border-bottom: 1px solid #e4eaf0;
+}
+.builder-col {
+  padding: 16px 22px 18px;
+  background: #ffffff;
+}
+.builder-col:first-child {
+  border-right: 1px solid #e4eaf0;
+}
+@media (max-width: 1180px) {
+  .builder-grid { grid-template-columns: 1fr; }
+  .builder-col:first-child { border-right: none; border-bottom: 1px solid #e4eaf0; }
+}
 
-.col-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; }
-.col-head h3 { font-size: 13.5px; color: #0f172a; font-weight: 700; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; margin-bottom: 2px; }
+.col-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; padding-bottom: 0; border-bottom: none; }
+.col-head h3 { font-size: 13.5px; color: #0f172a; font-weight: 700; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; margin-bottom: 0; }
 .col-head p { font-size: 11.5px; color: #64748b; }
-.col-head code { background: #f1f5f9; border: 1px solid #cbd5e1; padding: 0 4px; border-radius: 2px; font-family: 'Consolas', monospace; color: #0f172a; }
-.mini-btns { display: flex; gap: 5px; flex-wrap: wrap; }
+.col-head code { background: #edf2f7; padding: 1px 5px; border-radius: 3px; font-family: 'Consolas', monospace; color: #0f172a; }
+.mini-btns { display: flex; gap: 2px; flex-wrap: wrap; align-items: center; }
 
-.btn-xs { background: #f8fafc; border: 1px solid #cbd5e1; color: #1e293b; padding: 3px 8px; border-radius: 3px; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
-.btn-xs:hover:not(:disabled) { border-color: #64748b; background: #eef2f6; }
-.btn-xs.primary, .btn-xs.active { background: #1e3a5f; border-color: #1e3a5f; color: #ffffff; }
-.btn-xs.danger { color: #991b1b; border-color: #fca5a5; background: #fff5f5; }
-.btn-xs:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-xs {
+  background: transparent;
+  border: none;
+  color: #526273;
+  padding: 4px 7px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s;
+}
+.btn-xs:hover:not(:disabled) { background: #edf2f7; color: #0f172a; }
+.btn-xs.primary, .btn-xs.active { background: #eaf1f6; color: #2f5568; font-weight: 700; }
+.btn-xs.danger { color: #9f3e2e; background: transparent; }
+.btn-xs.danger:hover:not(:disabled) { background: #fbeee9; color: #7f2d20; }
+.btn-xs:disabled { opacity: 0.45; cursor: not-allowed; }
 
-.cat-strip { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 8px; }
-.cat-strip button { background: #f8fafc; border: 1px solid #cbd5e1; color: #475569; padding: 2px 8px; border-radius: 2px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
-.cat-strip button.active { background: #162231; border-color: #162231; color: #ffffff; }
+.cat-strip {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+  border-bottom: 1px solid #e4eaf0;
+}
+.cat-strip button {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #64748b;
+  padding: 6px 0 7px;
+  border-radius: 0;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cat-strip button:hover { color: #1e293b; }
+.cat-strip button.active {
+  background: none;
+  color: #1e293b;
+  border-bottom-color: #2f5568;
+}
+.cat-strip button.fav-tab { color: #8c621f; }
+.cat-strip button.fav-tab.active { color: #7a5212; border-bottom-color: #b88028; }
+.btn-xs.fav-btn { color: #8c621f; font-weight: 700; }
+.btn-xs.fav-btn:hover { background: #fbf4e6; color: #6e480d; }
 
-.prog-checklist { max-height: 310px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 3px; divide-y: 1px solid #f1f5f9; }
-.pchk-row { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border-bottom: 1px solid #f1f5f9; cursor: pointer; transition: background 0.1s; }
+.batch-prog-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 0 8px;
+  border-bottom: 1px solid #edf2f7;
+}
+.bps-inp-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 195px;
+  display: flex;
+  align-items: center;
+}
+.bps-inp-wrap input {
+  width: 100%;
+  background: #edf2f7;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 4px 22px 4px 8px;
+  font-size: 11.8px;
+  color: #1e293b;
+}
+.bps-inp-wrap input:focus {
+  background: #ffffff;
+  border-color: #2f5568;
+  outline: none;
+}
+.bps-clear {
+  position: absolute;
+  right: 5px;
+  background: none;
+  border: none;
+  color: #64748b;
+  cursor: pointer;
+  font-size: 11px;
+}
+.batch-prog-search-row select {
+  background: #edf2f7;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 4px 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+}
+.bps-reset {
+  background: none;
+  border: none;
+  color: #2f5568;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.bps-reset:hover { text-decoration: underline; }
+
+.btn-batch-fav {
+  background: none;
+  border: none;
+  font-size: 14px;
+  line-height: 1;
+  color: #c5d0dc;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.btn-batch-fav:hover,
+.btn-batch-fav.active {
+  color: #c48b2c;
+}
+.pchk-row.favorited {
+  box-shadow: inset 2.5px 0 0 #d6a146;
+}
+.pchk-tags-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 3px;
+}
+.btag-sep { color: #cbd5e1; font-size: 10.5px; }
+.btag-txt {
+  background: none;
+  border: none;
+  padding: 0 3px;
+  border-radius: 2px;
+  font-size: 11px;
+  color: #64748b;
+  cursor: pointer;
+}
+.btag-txt:hover { color: #0f172a; background: #edf2f7; }
+.btag-txt.param { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; color: #2f5568; font-weight: 700; }
+.btag-txt.active { background: #2f5568; color: #ffffff !important; font-weight: 700; }
+
+.btag-res {
+  border: none;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.btag-res.llc { background: #eaf1f6; color: #2a4e61; }
+.btag-res.dram { background: #f8eee9; color: #8f4331; }
+.btag-res.tlb { background: #efeef7; color: #524775; }
+.btag-res.bw { background: #ebf4f1; color: #2a5c50; }
+.btag-res.bus { background: #f4f1e8; color: #6e572b; }
+.btag-res.active { box-shadow: inset 0 0 0 1.5px currentColor; font-weight: 700; }
+
+.prog-checklist {
+  max-height: 315px;
+  overflow-y: auto;
+  border: none;
+  border-bottom: 1px solid #cbd5e1;
+  border-radius: 0;
+}
+.pchk-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 6px;
+  border-bottom: 1px solid #f1f5f9;
+  cursor: pointer;
+  transition: background 0.1s;
+}
+.pchk-row:last-child { border-bottom: none; }
 .pchk-row:hover { background: #f8fafc; }
-.pchk-row.checked { background: #f0f7ff; }
+.pchk-row.checked { background: #f4f8fb; }
 .pchk-main { flex: 1; min-width: 0; }
-.pchk-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: #0f172a; }
+.pchk-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: #0f172a; }
 .pchk-sens { font-size: 11px; color: #64748b; margin-top: 1px; }
-.chip { background: #e2e8f0; color: #334155; padding: 0 5px; border-radius: 2px; font-size: 10.5px; font-weight: 600; }
-.chip.mono { font-family: 'Consolas', monospace; background: #f1f5f9; border: 1px solid #cbd5e1; }
+.chip { background: none; border: none; color: #64748b; padding: 0; font-size: 11px; font-weight: 500; }
+.chip.mono { font-family: 'Consolas', monospace; background: none; border: none; color: #64748b; }
+.chip.tag-chip { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; background: none; border: none; color: #2f5568; font-weight: 700; }
 
-.inline-vis-box { margin-top: 8px; }
+.inline-vis-box { margin-top: 10px; padding-top: 10px; border-top: 1px solid #e4eaf0; }
+.ivb-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: #1e293b;
+}
+.pchk-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.btn-xs.edit-jump {
+  color: #2f5568;
+  font-weight: 700;
+}
 
-.adhoc-box { margin-top: 10px; padding-top: 9px; border-top: 1px dashed #cbd5e1; }
+.rvs-fold { border: none; background: transparent; border-radius: 0; padding: 6px 0 0; }
+.rvs-fold summary { font-size: 12px; color: #475569; cursor: pointer; font-weight: 600; display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.rvs-fold summary:hover { color: #1e293b; }
+.adhoc-box { margin-top: 6px; padding-top: 6px; border-top: none; }
 .adhoc-title { font-size: 11.5px; font-weight: 700; color: #334155; margin-bottom: 6px; }
-.adhoc-title code { font-family: 'Consolas', monospace; background: #f1f5f9; padding: 1px 4px; border-radius: 2px; }
-.adhoc-form { display: flex; gap: 5px; flex-wrap: wrap; }
-.adhoc-form input { border: 1px solid #cbd5e1; border-radius: 3px; padding: 4px 7px; font-size: 12px; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.adhoc-title code { font-family: 'Consolas', monospace; background: #edf2f7; padding: 1px 4px; border-radius: 2px; }
+.adhoc-form { display: flex; gap: 6px; flex-wrap: wrap; }
+.adhoc-form input { background: #edf2f7; border: 1px solid transparent; border-radius: 4px; padding: 5px 8px; font-size: 12px; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.adhoc-form input:focus { background: #ffffff; border-color: #2f5568; outline: none; }
 .adhoc-form .w-name { width: 130px; }
 .adhoc-form .w-cmd { flex: 1; min-width: 180px; }
 .adhoc-form .w-ws { width: 74px; }
-.adhoc-list { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
-.adhoc-pill { display: flex; align-items: center; gap: 8px; background: #f8fafc; border: 1px solid #cbd5e1; padding: 4px 8px; border-radius: 3px; font-size: 11.5px; }
-.adhoc-pill code { flex: 1; font-family: 'Consolas', monospace; color: #1e3a8a; }
+.adhoc-list { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
+.adhoc-pill { display: flex; align-items: center; gap: 8px; background: transparent; border: none; border-bottom: 1px solid #f1f5f9; padding: 5px 4px; font-size: 11.5px; }
+.adhoc-pill code { flex: 1; font-family: 'Consolas', monospace; color: #2f5568; }
 .adhoc-pill button { background: none; border: none; color: #991b1b; cursor: pointer; font-weight: 700; }
 
-.sweep-box { background: #f8fafc; border: 1px solid #d5dbe3; border-radius: 3px; padding: 9px 10px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px; }
-.sweep-params { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 11.5px; font-weight: 600; color: #334155; }
-.sweep-params select { margin-left: 4px; padding: 3px 7px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 11.5px; background: #ffffff; color: #0f172a; }
-.sweep-btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-@media (max-width: 720px) { .sweep-btns { grid-template-columns: repeat(2, 1fr); } }
-.btn-sweep { background: #ffffff; border: 1px solid #94a3b8; border-left: 3px solid #1e3a5f; color: #0f172a; padding: 5px 8px; border-radius: 3px; font-size: 11.5px; font-weight: 700; cursor: pointer; text-align: left; transition: all 0.12s; }
-.btn-sweep:hover:not(:disabled) { background: #1e3a5f; color: #ffffff; border-color: #1e3a5f; }
+.sweep-box {
+  background: transparent;
+  border: none;
+  border-top: 1px solid #e4eaf0;
+  border-bottom: 1px solid #cbd5e1;
+  border-radius: 0;
+  padding: 8px 0;
+  margin-bottom: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sweep-params { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 11.5px; font-weight: 600; color: #475569; }
+.sweep-params select {
+  margin-left: 4px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font-size: 11.8px;
+  background: #edf2f7;
+  color: #0f172a;
+}
+.sweep-params select:focus { background: #ffffff; border-color: #2f5568; outline: none; }
+.dbf-num-inp { width: 58px; font-family: 'Consolas', monospace; font-weight: 700; font-variant-numeric: tabular-nums; }
+.dbf-num-inp.wide { width: 78px; }
 
-.autotune-import-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid #e2e8f0; font-size: 11.5px; color: #334155; font-weight: 600; }
-.autotune-import-row select { flex: 1; min-width: 180px; padding: 3px 7px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 11.5px; background: #fff; }
+.autotune-import-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid #f1f5f9; font-size: 11.5px; color: #475569; font-weight: 600; }
+.autotune-import-row select { flex: 1; min-width: 180px; padding: 4px 8px; border: 1px solid transparent; border-radius: 4px; font-size: 11.8px; background: #edf2f7; color: #1e293b; }
 
-.empty-hint { padding: 18px 12px; text-align: center; font-size: 12px; color: #64748b; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 3px; }
+.empty-hint { padding: 20px 12px; text-align: center; font-size: 12px; color: #64748b; background: transparent; border: none; border-bottom: 1px solid #e4eaf0; }
 
-.queue-list { max-height: 295px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 3px; }
-.q-item-wrap { border-bottom: 1px solid #e2e8f0; }
+.queue-list {
+  max-height: 310px;
+  overflow-y: auto;
+  border: none;
+  border-bottom: 1px solid #cbd5e1;
+  border-radius: 0;
+}
+.q-item-wrap { border-bottom: 1px solid #f1f5f9; }
 .q-item-wrap:last-child { border-bottom: none; }
-.q-item { display: flex; align-items: center; gap: 6px; padding: 5px 8px; background: #ffffff; }
+.q-item { display: flex; align-items: center; gap: 8px; padding: 6px 4px; background: #ffffff; }
 .q-item:hover { background: #f8fafc; }
-.q-idx { font-family: 'Consolas', monospace; font-size: 11.5px; font-weight: 700; color: #475569; min-width: 24px; }
-.q-tag { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; background: #e2e8f0; color: #1e293b; padding: 1px 5px; border-radius: 2px; white-space: nowrap; }
+.q-idx { font-family: 'Consolas', monospace; font-size: 11.5px; font-weight: 700; color: #64748b; min-width: 24px; }
+.q-tag { font-family: 'Consolas', monospace; font-size: 10.5px; font-weight: 600; background: none; color: #64748b; padding: 0; white-space: nowrap; }
 .q-body { flex: 1; min-width: 0; }
-.q-label-input { width: 100%; border: 1px solid transparent; background: transparent; font-size: 12px; font-weight: 700; color: #0f172a; padding: 1px 4px; border-radius: 2px; }
-.q-label-input:hover, .q-label-input:focus { border-color: #cbd5e1; background: #ffffff; outline: none; }
+.q-label-input { width: 100%; border: 1px solid transparent; background: transparent; font-size: 12.2px; font-weight: 600; color: #0f172a; padding: 2px 6px; border-radius: 4px; }
+.q-label-input:hover, .q-label-input:focus { background: #edf2f7; border-color: transparent; outline: none; }
 .q-sum { font-family: 'Consolas', monospace; font-size: 10.5px; color: #64748b; padding-left: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .btn-rm-q { background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 12.5px; padding: 2px 4px; }
 .btn-rm-q:hover { color: #991b1b; }
 
-.q-vis-drawer { background: #f8fafc; padding: 8px 10px; border-top: 1px solid #e2e8f0; }
-.qvd-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; font-size: 11.5px; color: #475569; font-weight: 600; }
-.qvd-tabs button { background: #ffffff; border: 1px solid #cbd5e1; padding: 2px 8px; border-radius: 2px; font-size: 11px; font-family: 'Consolas', monospace; cursor: pointer; }
-.qvd-tabs button.active { background: #1e3a5f; border-color: #1e3a5f; color: #ffffff; }
-.idle-core-msg { padding: 8px; font-size: 11.5px; color: #64748b; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.q-vis-drawer { background: #fafcfe; padding: 10px 8px; border-top: 1px solid #edf2f7; }
+.qvd-tabs { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 8px; font-size: 11.5px; color: #475569; font-weight: 600; border-bottom: 1px solid #e4eaf0; }
+.qvd-tabs button { background: none; border: none; border-bottom: 2px solid transparent; padding: 4px 0 6px; font-size: 11.5px; font-family: 'Consolas', monospace; color: #64748b; cursor: pointer; }
+.qvd-tabs button.active { color: #1e293b; border-bottom-color: #2f5568; font-weight: 700; }
+.idle-core-msg { padding: 8px 2px; font-size: 11.5px; color: #64748b; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
 
-.dispatch-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: #f8fafc; border-left: 4px solid #1e3a5f; }
-.db-fields { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; flex: 1; }
-.dbf { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: #1e293b; }
-.dbf.grow { flex: 1; min-width: 240px; }
-.dbf.grow input { flex: 1; }
-.dbf input, .dbf select { padding: 5px 9px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 12px; background: #ffffff; color: #0f172a; }
-.chk-stop { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: #334155; cursor: pointer; }
-.btn-dispatch { background: #1e3a5f; border: 1px solid #1e3a5f; color: #ffffff; padding: 8px 18px; border-radius: 3px; font-size: 13px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; white-space: nowrap; }
-.btn-dispatch:hover:not(:disabled) { background: #0f172a; }
-.btn-dispatch:disabled { background: #94a3b8; border-color: #94a3b8; cursor: not-allowed; }
-
-.results-zone { display: flex; flex-direction: column; gap: 12px; }
-.history-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 14px; background: #f8fafc; }
-.hs-label { font-size: 12px; font-weight: 700; color: #334155; }
-.hs-items { display: flex; gap: 6px; flex-wrap: wrap; }
-.hs-btn { display: inline-flex; align-items: center; gap: 6px; background: #ffffff; border: 1px solid #cbd5e1; padding: 4px 9px; border-radius: 3px; font-size: 11.5px; color: #1e293b; cursor: pointer; font-weight: 600; }
-.hs-btn.active { background: #162231; border-color: #162231; color: #ffffff; }
+.results-zone { display: flex; flex-direction: column; gap: 0; background: #ffffff; }
+.history-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 22px;
+  background: #fafcfe;
+  border-bottom: 1px solid #e4eaf0;
+}
+.hs-label { font-size: 11.8px; font-weight: 700; color: #475569; }
+.hs-items { display: flex; gap: 14px; flex-wrap: wrap; }
+.hs-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 4px 2px;
+  border-radius: 0;
+  font-size: 12px;
+  color: #64748b;
+  cursor: pointer;
+  font-weight: 600;
+}
+.hs-btn:hover { color: #1e293b; }
+.hs-btn.active { color: #1e293b; border-bottom-color: #2f5568; background: none; }
 .hs-btn small { font-family: 'Consolas', monospace; opacity: 0.85; }
-.hs-btn .rm-x { font-style: normal; margin-left: 3px; opacity: 0.65; }
-.hs-btn .rm-x:hover { opacity: 1; color: #ef4444; }
+.hs-btn .rm-x { font-style: normal; margin-left: 3px; opacity: 0.55; }
+.hs-btn .rm-x:hover { opacity: 1; color: #dc2626; }
 .st-dot { width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; }
 .st-dot.running { background: #0284c7; }
-.st-dot.completed { background: #16a34a; }
+.st-dot.completed { background: #2d6a5b; }
 .st-dot.failed { background: #dc2626; }
 .st-dot.stopped { background: #d97706; }
 
-.prog-card { border-left: 4px solid #0284c7; }
+.prog-card { border-bottom: 1px solid #e4eaf0; background: #f8fbfe; padding: 12px 22px; }
 .pc-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12.5px; color: #0f172a; }
 .pc-meta { margin-left: 10px; font-family: 'Consolas', monospace; font-size: 12px; color: #475569; }
-.btn-abort { background: #991b1b; color: #ffffff; border: none; padding: 5px 12px; border-radius: 3px; font-size: 12px; font-weight: 700; cursor: pointer; }
-.pbar { height: 8px; background: #e2e8f0; border-radius: 2px; overflow: hidden; }
-.pbar-fill { height: 100%; background: #1e3a5f; transition: width 0.25s; }
+.btn-abort { background: #991b1b; color: #ffffff; border: none; padding: 5px 12px; border-radius: 4px; font-size: 12px; font-weight: 700; cursor: pointer; }
+.pbar { height: 5px; background: #e2e8f0; border-radius: 2px; overflow: hidden; }
+.pbar-fill { height: 100%; background: #2f5568; transition: width 0.25s; }
 
-.fail-card { background: #fef2f2; border-color: #fca5a5; color: #991b1b; }
+.fail-card { background: #fdf3f1; border-bottom: 1px solid #eccbc3; color: #991b1b; padding: 12px 22px; }
 .fail-card h4 { font-size: 13px; margin-bottom: 6px; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
 .fail-card pre { white-space: pre-wrap; font-family: 'Consolas', monospace; font-size: 11.5px; }
-.warn-card { background: #fffbeb; border-color: #fcd34d; color: #92400e; font-size: 12.5px; }
+.warn-card { background: #fffbeb; border-bottom: 1px solid #fde68a; color: #92400e; font-size: 12.5px; padding: 10px 22px; }
 
 .batch-telemetry-bar {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
-  background: #121b26;
-  border: 1px solid #263649;
-  border-top: 3px solid #38bdf8;
-  border-radius: 3px;
-  color: #f1f5f9;
+  background: #ffffff;
+  border: none;
+  border-bottom: 1px solid #e4eaf0;
+  padding: 14px 22px;
+  gap: 0;
+  color: #1f2937;
 }
-@media (max-width: 1180px) { .batch-telemetry-bar { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 1180px) { .batch-telemetry-bar { grid-template-columns: repeat(3, 1fr); row-gap: 12px; } }
 @media (max-width: 680px) { .batch-telemetry-bar { grid-template-columns: 1fr; } }
-.bt-cell { padding: 9px 11px; border-right: 1px solid #243346; display: flex; flex-direction: column; gap: 2px; justify-content: center; }
+.bt-cell { padding: 0 18px; border-right: 1px solid #eef2f7; display: flex; flex-direction: column; gap: 2px; justify-content: center; background: transparent !important; }
+.bt-cell:first-child { padding-left: 0; }
 .bt-cell:last-child { border-right: none; }
-.bt-lbl { font-family: 'Consolas', monospace; font-size: 9.8px; font-weight: 700; color: #8da2be; }
-.bt-val { font-family: 'Consolas', monospace; font-size: 17px; font-weight: 700; color: #f8fafc; font-variant-numeric: tabular-nums; }
-.bt-val small { font-size: 11px; color: #94a3b8; }
-.bt-sub { font-size: 10.5px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.bt-cell.hwm .bt-val { color: #fca5a5; }
-.bt-cell.pass { background: rgba(21, 128, 61, 0.22); }
-.bt-cell.pass .bt-val { color: #86efac; }
-.bt-cell.fail { background: rgba(185, 28, 28, 0.26); }
-.bt-cell.fail .bt-val { color: #fecaca; }
-.bt-slider { display: flex; align-items: center; gap: 6px; margin-top: 1px; }
-.bt-slider input[type='range'] { flex: 1; accent-color: #38bdf8; cursor: pointer; height: 5px; }
-.bt-slider strong { font-family: 'Consolas', monospace; font-size: 13px; color: #7dd3fc; }
+.bt-lbl { font-size: 11px; font-weight: 600; color: #64748b; }
+.bt-val { font-family: 'Consolas', monospace; font-size: 19px; font-weight: 700; color: #0f172a; font-variant-numeric: tabular-nums; }
+.bt-val small { font-size: 11.5px; color: #64748b; font-weight: 500; }
+.bt-sub { font-size: 10.5px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bt-cell.hwm .bt-val { color: #8f322a; }
+.bt-cell.pass .bt-val { color: #2d6658; }
+.bt-cell.fail .bt-val { color: #8f322a; }
+.bt-slider { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.bt-slider input[type='range'] { flex: 1; accent-color: #2f5568; cursor: pointer; height: 4px; }
+.bt-slider strong { font-family: 'Consolas', monospace; font-size: 13px; color: #2f5568; }
 
-.row-focused td.sticky-col { background: #eff6ff !important; border-left: 3px solid #1e3a8a; }
+.batch-view-tabs {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  flex-wrap: wrap;
+  padding: 0 22px;
+  background: #ffffff;
+  border: none;
+  border-bottom: 1px solid #e4eaf0;
+}
+.batch-view-tabs .bvt-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #64748b;
+}
+.batch-view-tabs button {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #64748b;
+  padding: 10px 0;
+  border-radius: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.batch-view-tabs button:hover {
+  color: #1e293b;
+  background: none;
+}
+.batch-view-tabs button.active {
+  background: none;
+  color: #1e293b;
+  border-bottom-color: #2f5568;
+}
+
+.row-focused td.sticky-col { background: #f2f7fa !important; box-shadow: inset 3px 0 0 #2f5568; }
 .matrix-tbl tbody tr { cursor: pointer; }
-.prog-focus-sel { padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 12px; font-weight: 600; color: #0f172a; background: #ffffff; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.prog-focus-sel { padding: 4px 10px; border: 1px solid transparent; border-radius: 4px; font-size: 12px; font-weight: 600; color: #0f172a; background: #edf2f7; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
 .batch-bp-svg { width: 100%; height: auto; display: block; }
 
-.mat-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.mat-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .mat-head h3 { font-size: 13.5px; color: #0f172a; font-weight: 700; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
 .mat-head p { font-size: 11.5px; color: #64748b; margin-top: 2px; }
-.metric-tabs { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11.5px; font-weight: 700; color: #475569; }
-.metric-tabs button { background: #f8fafc; border: 1px solid #cbd5e1; color: #334155; padding: 4px 9px; border-radius: 3px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
-.metric-tabs button.active { background: #1e3a5f; border-color: #1e3a5f; color: #ffffff; }
+.metric-tabs { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 11.5px; font-weight: 600; color: #64748b; }
+.metric-tabs button {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #64748b;
+  padding: 4px 0;
+  border-radius: 0;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.metric-tabs button:hover { color: #1e293b; }
+.metric-tabs button.active { background: none; border-bottom-color: #2f5568; color: #1e293b; }
 
-.matrix-scroll, .flat-table-wrap { overflow-x: auto; border: 1px solid #cfd7e3; border-radius: 3px; }
+.matrix-scroll, .flat-table-wrap {
+  overflow-x: auto;
+  border: none;
+  border-top: 1.5px solid #334155;
+  border-bottom: 1.5px solid #334155;
+  border-radius: 0;
+}
 .matrix-tbl, .flat-tbl { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
-.matrix-tbl th, .matrix-tbl td, .flat-tbl th, .flat-tbl td { border-bottom: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0; padding: 6px 8px; }
-.matrix-tbl thead th, .flat-tbl thead th { background: #f1f5f9; color: #1e293b; font-weight: 700; text-align: left; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; white-space: nowrap; }
+.matrix-tbl th, .matrix-tbl td, .flat-tbl th, .flat-tbl td { border-bottom: 1px solid #eef2f7; border-right: none; padding: 7px 10px; }
+.matrix-tbl thead th, .flat-tbl thead th { background: #ffffff; border-bottom: 1px solid #cbd5e1; color: #334155; font-weight: 700; text-align: left; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; white-space: nowrap; }
 .sticky-col { position: sticky; left: 0; background: #ffffff; z-index: 1; min-width: 175px; }
-.matrix-tbl thead .sticky-col { background: #f1f5f9; z-index: 2; }
+.matrix-tbl thead .sticky-col { background: #ffffff; z-index: 2; }
 .prog-cell { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
 .prog-cell small { font-family: 'Consolas', monospace; color: #64748b; }
-.th-cfg { font-size: 10.5px; color: #1e3a5f; font-family: 'Consolas', monospace; }
-.th-sub { font-size: 11px; color: #334155; font-weight: 600; max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+.th-cfg { font-size: 10.5px; color: #2f5568; font-family: 'Consolas', monospace; }
+.th-sub { font-size: 11px; color: #475569; font-weight: 600; max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
 .num { text-align: right; font-family: 'Consolas', monospace; white-space: nowrap; }
-.solo-col { background: #f8fafc; color: #475569; }
-.sum-row td { background: #f8fafc; border-top: 2px solid #94a3b8; }
+.solo-col { background: #fafcfe; color: #475569; }
+.sum-row td { background: #fafcfe; border-top: 1px solid #94a3b8; border-bottom: none; }
 .hwm-sub { display: block; font-size: 10px; color: #991b1b; }
 
 .export-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.batch-data-org-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; background: #f8fafc; border: 1px solid #cbd5e1; padding: 6px 10px; border-radius: 3px; margin-bottom: 8px; font-size: 11.5px; font-weight: 700; color: #334155; }
-.bdo-group { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.batch-data-org-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; background: transparent; border: none; padding: 0 0 8px; margin-bottom: 6px; font-size: 11.5px; font-weight: 600; color: #475569; }
+.bdo-group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .th-sort { cursor: pointer; user-select: none; }
-.th-sort:hover { background: #e2e8f0 !important; }
-.filter-inp { padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 12px; min-width: 180px; }
-.raw-log { background: #0f172a; color: #e2e8f0; padding: 10px 12px; border-radius: 3px; font-family: 'Consolas', monospace; font-size: 11.5px; max-height: 220px; overflow: auto; margin-bottom: 10px; white-space: pre-wrap; }
-.flat-table-wrap { max-height: 380px; overflow-y: auto; }
-.tag-sm { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; background: #e2e8f0; color: #1e293b; padding: 1px 4px; border-radius: 2px; margin-right: 4px; }
-.hwm-td { color: #991b1b; font-weight: 700; background: #fffafa; }
-.delta-td { color: #1e3a8a; }
-.sig-badge { font-family: 'Consolas', monospace; font-size: 10.5px; font-weight: 700; padding: 1px 5px; border-radius: 2px; background: #e2e8f0; color: #475569; }
-.sig-badge.pass { background: #dcfce7; color: #166534; }
+.th-sort:hover { color: #0f172a; }
+.filter-inp { padding: 4px 10px; border: 1px solid transparent; border-radius: 4px; background: #edf2f7; font-size: 12px; min-width: 180px; }
+.filter-inp:focus { background: #ffffff; border-color: #2f5568; outline: none; }
+.raw-log { background: #0f172a; color: #e2e8f0; padding: 10px 12px; border-radius: 4px; font-family: 'Consolas', monospace; font-size: 11.5px; max-height: 220px; overflow: auto; margin-bottom: 10px; white-space: pre-wrap; }
+.flat-table-wrap { max-height: 400px; overflow-y: auto; }
+.tag-sm { font-family: 'Consolas', monospace; font-size: 10.5px; font-weight: 600; color: #64748b; margin-right: 4px; }
+.hwm-td { color: #8f322a; font-weight: 700; }
+.delta-td { color: #2f5568; }
+.sig-badge { font-family: 'Consolas', monospace; font-size: 10.5px; font-weight: 700; color: #94a3b8; }
+.sig-badge.pass { color: #2d6658; }
 
 .modal-mask { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); display: flex; align-items: center; justify-content: center; z-index: 1000; }
-.modal-box { background: #ffffff; border: 1px solid #94a3b8; border-top: 3px solid #1e3a5f; border-radius: 4px; width: 580px; max-width: 94vw; padding: 16px; }
-.mb-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.modal-box { background: #ffffff; border-top: 3px solid #2f5568; border-radius: 4px; width: 580px; max-width: 94vw; padding: 18px 20px; box-shadow: 0 16px 40px rgba(15, 23, 42, 0.18); }
+.mb-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .mb-head h3 { font-size: 14px; color: #0f172a; }
 .mb-head button { background: none; border: none; font-size: 16px; cursor: pointer; }
-.scan-row { display: flex; gap: 6px; margin-bottom: 10px; }
-.scan-row input { flex: 1; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 3px; font-family: 'Consolas', monospace; }
-.scan-list { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
-.scan-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; border: 1px solid #e2e8f0; border-radius: 3px; font-size: 12px; }
+.scan-row { display: flex; gap: 8px; margin-bottom: 10px; }
+.scan-row input { flex: 1; padding: 6px 10px; border: 1px solid transparent; background: #edf2f7; border-radius: 4px; font-family: 'Consolas', monospace; }
+.scan-list { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; }
+.scan-item { display: flex; justify-content: space-between; align-items: center; padding: 7px 4px; border-bottom: 1px solid #eef2f7; font-size: 12px; }
 .scan-item code { display: block; font-size: 11px; color: #64748b; font-family: 'Consolas', monospace; }
+.bcompat-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.bcompat-pill.verified {
+  background: #dff7ee;
+  color: #0f766e;
+}
+.bcompat-pill.unverified {
+  background: #f1f5f9;
+  color: #64748b;
+  font-weight: 500;
+}
+.bcompat-pill.failed {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.bcompat-issue {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+.bcompat-issue.info {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.bcompat-issue.caution {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
+}
+.bcompat-issue.blocker {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
 </style>

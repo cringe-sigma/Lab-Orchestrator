@@ -20,7 +20,9 @@ from app.services.autotune_engine import MODE_TO_ID, PRIM_TO_ID
 from app.services.board_discovery import parse_hw_info_json
 from app.services.board_manager import board_manager
 from app.services.c_library_service import list_all_c_programs
+from app.services.code_param_tags import inject_tag_params_into_c_body
 from app.services.contention_engine import get_scenario_presets
+from app.services.gcc_opt_inspector import gcc_flags_to_pragma_tokens, sanitize_gcc_flags
 from app.services.scheduler import utc_now_naive, verify_board_exclusive_access
 
 
@@ -66,6 +68,7 @@ class BatchSweepRequest(BaseModel):
         "ws_llc_sweep",
         "duty_sweep",
         "stride_sweep",
+        "mode_sweep",
         "orthogonal_channels",
     ] = "preset_pack"
     llc_kb: int = Field(default=1024, ge=64, le=65536)
@@ -96,6 +99,7 @@ class BatchLaunchRequest(BaseModel):
     rounds_per_pair: int = Field(default=6, ge=2, le=20)
     cooldown_ms: int = Field(default=200, ge=0, le=5000)
     stop_on_error: bool = False
+    program_tag_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 def _mk_core_spec(
@@ -258,14 +262,47 @@ def generate_sweep_configs(req: BatchSweepRequest) -> list[dict[str, Any]]:
         return out
 
     if req.sweep_type == "stride_sweep":
-        strides = [
-            (64, "64B 缓存行连续"),
-            (256, "256B 跨四行"),
-            (4096, "4KiB 跨物理页"),
-            (8192, "8KiB 跨 DRAM 行"),
-            (16384, "16KiB 跨双行/Bank"),
-        ]
-        ws_for_stride = max(default_ws, llc * 2)
+        stride_map: dict[str, list[tuple[int, str]]] = {
+            "memory": [
+                (64, "64B ★推荐 连续突发流"),
+                (128, "128B 双缓存行步进"),
+                (256, "256B 四缓存行步进"),
+                (512, "512B 八缓存行步进"),
+            ],
+            "row_buffer": [
+                (4096, "4KiB 单页边界"),
+                (8192, "8KiB ★推荐 同Bank跨行"),
+                (16384, "16KiB 同Bank双倍行距"),
+                (32768, "32KiB 跨存储体边界"),
+            ],
+            "tlb": [
+                (4096, "4KiB ★推荐 逐物理页触达"),
+                (8192, "8KiB 隔页跳跃"),
+                (12288, "12KiB 跨三页"),
+                (16384, "16KiB 跨四页粒度"),
+            ],
+            "ss_ptr_chase": [
+                (64, "64B ★固定 单环缓存行槽位"),
+            ],
+            "bus_coherency": [
+                (64, "64B ★推荐 逐行伴随扫掠"),
+                (128, "128B 双行扫掠"),
+                (256, "256B 四行扫掠"),
+                (512, "512B 八行扫掠"),
+                (1024, "1KiB 稀疏扫掠"),
+            ],
+        }
+        strides = stride_map.get(
+            prim,
+            [
+                (64, "64B ★推荐 缓存行连续"),
+                (128, "128B 双缓存行"),
+                (256, "256B 防相邻行预取"),
+                (1024, "1KiB 跨16行"),
+                (4096, "4KiB 同Set组冲突/跨页"),
+            ],
+        )
+        ws_for_stride = max(default_ws, llc * 2 if prim in ("memory", "row_buffer", "tlb") else llc)
         for st_b, st_desc in strides:
             cores = _build_homogeneous_cores(
                 bg_cores, act, prim, ws_for_stride, stride_bytes=st_b
@@ -275,6 +312,37 @@ def generate_sweep_configs(req: BatchSweepRequest) -> list[dict[str, Any]]:
                     "id": f"stride_{prim}_{act}c_{st_b}b",
                     "label": f"步长扫描 {st_desc} · {act}C {prim_cn}",
                     "source_tag": "SWEEP-STRIDE",
+                    "summary": summarize_batch_config_cores(cores),
+                    "interferers": cores,
+                }
+            )
+        return out
+
+    if req.sweep_type == "mode_sweep":
+        mode_map: dict[str, list[tuple[str, str]]] = {
+            "row_buffer": [("random", "RANDOM ★推荐 随机跨行"), ("write", "WRITE 顺序跨行")],
+            "tlb": [("read_write", "RMW ★推荐 置页脏位"), ("write", "WRITE 跨页写"), ("read", "READ 跨页读")],
+            "bus_coherency": [("read_write", "RMW ★固定 ACQ_REL原子锁")],
+            "tim_duty_mixer": [("write", "WRITE ★推荐 复合写"), ("read_write", "RMW 复合读改写")],
+        }
+        modes = mode_map.get(
+            prim,
+            [
+                ("write", "WRITE ★推荐 脏行回写"),
+                ("read_write", "RMW 读改写混合"),
+                ("read", "READ 纯只读流"),
+                ("random", "RANDOM 伪随机访问"),
+            ],
+        )
+        for md_key, md_desc in modes:
+            cores = _build_homogeneous_cores(
+                bg_cores, act, prim, default_ws, access_mode=md_key
+            )
+            out.append(
+                {
+                    "id": f"mode_{prim}_{act}c_{md_key}",
+                    "label": f"模式对比 {md_desc} · {act}C {prim_cn}",
+                    "source_tag": "SWEEP-MODE",
                     "summary": summarize_batch_config_cores(cores),
                     "interferers": cores,
                 }
@@ -362,15 +430,23 @@ def _build_batch_runner_c(
         iters = max(1, min(100, int(p.get("default_iters") or 4)))
 
         if stype in ("c_snippet", "builtin") and p.get("c_code"):
+            injected_c = inject_tag_params_into_c_body(p["c_code"], p.get("tag_overrides"))
+            p_opt = sanitize_gcc_flags(p.get("compile_flags") or "-O2", "-O2")
+            p_prag = gcc_flags_to_pragma_tokens(p_opt)
             prog_funcs.append(
                 f"""
-static uint64_t run_batch_prog_{idx}(uint8_t *vbuf, size_t vlen) {{
+/* Batch Prog #{idx} ({p.get('name', idx)}): 独立优化域 gcc {p_opt} */
+#pragma GCC push_options
+#pragma GCC optimize({p_prag})
+static __attribute__((noinline)) uint64_t run_batch_prog_{idx}(uint8_t *vbuf, size_t vlen) {{
     uint64_t checksum = 0;
     for (int iter = 0; iter < {iters}; ++iter) {{
-        {p["c_code"]}
+        int rep = iter; (void)rep;
+        {injected_c}
     }}
     return checksum;
-}}"""
+}}
+#pragma GCC pop_options"""
             )
         elif stype == "full_c_file":
             bin_cmd = f"taskset -c 0 {shlex.quote(work_dir + f'/ext_prog_{idx}')} {p.get('run_args', '')}".strip()
@@ -921,7 +997,8 @@ def _encode_batch_cli_spec(
             continue
         prim_key = str(c.get("primitive", "cache"))
         if prim_key == "custom_c":
-            code = str(c.get("custom_c_code") or "").strip()
+            raw_code = str(c.get("custom_c_code") or "").strip()
+            code = inject_tag_params_into_c_body(raw_code, c.get("tag_params"))
             pr = custom_snippet_to_id.get(code, 0)
         else:
             pr = PRIM_TO_ID.get(prim_key, 0)
@@ -973,9 +1050,13 @@ async def start_batch_job(
 
     all_progs = await list_all_c_programs(db)
     by_key = {p["key"]: p for p in all_progs}
-    selected_progs: list[dict[str, Any]] = [
-        by_key[k] for k in req.program_keys if k in by_key
-    ]
+    selected_progs: list[dict[str, Any]] = []
+    for k in req.program_keys:
+        if k in by_key:
+            p_copy = dict(by_key[k])
+            if req.program_tag_overrides and k in req.program_tag_overrides:
+                p_copy["tag_overrides"] = req.program_tag_overrides[k]
+            selected_progs.append(p_copy)
 
     for idx, adhoc in enumerate(req.adhoc_targets, start=1):
         cmd_clean = adhoc.command.strip()
@@ -1125,7 +1206,8 @@ async def start_batch_job(
                 for cm in cfg_meta:
                     for ic in cm["interferers"]:
                         if ic.get("enabled") and ic.get("primitive") == "custom_c":
-                            code = str(ic.get("custom_c_code") or "").strip()
+                            raw_code = str(ic.get("custom_c_code") or "").strip()
+                            code = inject_tag_params_into_c_body(raw_code, ic.get("tag_params"))
                             if code and code not in snippet_to_id:
                                 snippet_to_id[code] = 100 + len(custom_snippets)
                                 custom_snippets.append(code)

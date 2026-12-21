@@ -157,11 +157,11 @@ async function reviewRequest(reqId: number, action: string) {
 <template>
   <div class="admin-page">
     <div class="admin-head">
-      <div>
-        <h2>🛡️ 管理后台</h2>
-        <p class="subtitle">团队成员管理、权限审批与全量板卡操作审计</p>
+      <div style="display: flex; align-items: center; gap: 10px">
+        <h2 style="margin: 0">管理后台</h2>
+        <span class="rvs-info-dot" data-hover-tip="团队成员角色配置、权限审批与全量板卡操作审计日志">说明</span>
       </div>
-      <button class="btn-sm" @click="loadAll">🔄 刷新</button>
+      <button class="btn-sm" @click="loadAll">刷新</button>
     </div>
 
     <div v-if="loading" class="loading">加载中...</div>
@@ -175,7 +175,7 @@ async function reviewRequest(reqId: number, action: string) {
           权限审批 ({{ permReqs.filter((r) => r.status === 'pending').length }})
         </button>
         <button :class="{ active: activeTab === 'audit' }" @click="activeTab = 'audit'">
-          📋 操作审计日志 ({{ auditLogs.length }})
+          操作审计日志 ({{ auditLogs.length }})
         </button>
       </div>
 
@@ -214,7 +214,7 @@ async function reviewRequest(reqId: number, action: string) {
               </td>
               <td class="time-cell">{{ new Date(u.created_at).toLocaleDateString() }}</td>
               <td>
-                <button class="btn-sm btn-perm" @click="openPermModal(u)">🔐 权限</button>
+                <button class="btn-sm btn-perm" @click="openPermModal(u)">权限配置</button>
                 <button
                   v-if="u.is_active"
                   class="btn-sm btn-warn"
@@ -256,15 +256,15 @@ async function reviewRequest(reqId: number, action: string) {
             />
             <div class="review-btns">
               <button class="btn-sm btn-approve" @click="reviewRequest(rq.id, 'approve')">
-                ✅ 通过
+                通过
               </button>
               <button class="btn-sm btn-reject" @click="reviewRequest(rq.id, 'reject')">
-                ❌ 拒绝
+                拒绝
               </button>
             </div>
           </div>
           <div v-else-if="rq.review_comment" class="review-comment">
-            💬 审批意见: {{ rq.review_comment }}
+            审批意见: {{ rq.review_comment }}
           </div>
         </div>
       </div>
@@ -288,7 +288,9 @@ async function reviewRequest(reqId: number, action: string) {
               <td><strong>{{ log.username }}</strong> (#{{ log.user_id }})</td>
               <td><code class="action-tag">{{ log.action }}</code></td>
               <td>{{ log.board_name ? `${log.board_name} (#${log.board_id})` : '—' }}</td>
-              <td class="detail-cell">{{ log.details }}</td>
+              <td class="detail-cell" :title="log.details">
+                {{ log.details && log.details.length > 64 ? log.details.slice(0, 64) + '…' : log.details }}
+              </td>
             </tr>
           </tbody>
         </table>
@@ -299,7 +301,7 @@ async function reviewRequest(reqId: number, action: string) {
     <div v-if="permModalUser" class="modal-overlay" @click.self="permModalUser = null">
       <div class="perm-modal">
         <div class="modal-header">
-          <h3>🔐 权限管理: {{ permModalUser.username }}</h3>
+          <h3>权限管理: {{ permModalUser.username }}</h3>
           <span>角色: {{ roleLabels[permModalUser.role] || permModalUser.role }}</span>
           <button class="close-btn" @click="permModalUser = null">✕</button>
         </div>
@@ -318,7 +320,7 @@ async function reviewRequest(reqId: number, action: string) {
           >
             <span class="perm-key">{{ d.key }}</span>
             <span>{{ d.label }}</span>
-            <span>{{ d.has ? '✅' : '❌' }}</span>
+            <span>{{ d.has ? '已授权' : '未授权' }}</span>
             <span>
               <span v-if="d.overridden" class="tag" :class="d.has ? 'granted' : 'revoked'">
                 {{ d.has ? '额外授予' : '已被收回' }}
@@ -359,12 +361,12 @@ async function reviewRequest(reqId: number, action: string) {
 .admin-head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
 .subtitle { color: #888; margin-top: 4px; font-size: 14px; }
 
-.tabs { display: flex; gap: 4px; margin-bottom: 16px; background: #fff; padding: 4px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06); }
-.tabs button { flex: 1; padding: 10px; border: none; background: transparent; border-radius: 6px; font-size: 14px; cursor: pointer; color: #666; }
-.tabs button.active { background: #1a1a2e; color: #fff; }
+.tabs { display: flex; gap: 4px; margin-bottom: 14px; background: #f1f4f8; border: 1px solid #c8d1dd; padding: 4px; border-radius: 3px; }
+.tabs button { flex: 1; padding: 7px 10px; border: none; background: transparent; border-radius: 2px; font-size: 13px; font-weight: 600; cursor: pointer; color: #475569; }
+.tabs button.active { background: #2b4c7e; color: #fff; }
 
-.card { background: #fff; border-radius: 10px; padding: 20px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06); margin-bottom: 12px; }
-.user-table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06); }
+.card { background: #fbfcfd; border: 1px solid #cfd6e0; border-radius: 3px; padding: 14px 16px; margin-bottom: 10px; }
+.user-table { width: 100%; border-collapse: collapse; background: #fbfcfd; border: 1px solid #cfd6e0; border-radius: 3px; overflow: hidden; }
 .user-table th { background: #f8f9fa; padding: 12px 14px; text-align: left; font-size: 13px; color: #666; border-bottom: 1px solid #eee; }
 .user-table td { padding: 11px 14px; font-size: 13px; border-bottom: 1px solid #f0f0f0; }
 .user-table select { padding: 4px 8px; border: 1px solid #ddd; border-radius: 4px; font-size: 13px; }

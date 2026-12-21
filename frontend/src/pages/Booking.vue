@@ -124,11 +124,11 @@ function peerName(id: number): string {
 <template>
   <div class="booking-page">
     <div class="page-header">
-      <h2>📅 预约管理</h2>
+      <h2>预约记录管理</h2>
       <div class="header-btns">
-        <button class="btn-sm" @click="loadData">🔄 刷新</button>
+        <button class="btn-sm" @click="loadData">刷新</button>
         <button class="btn-primary" @click="showForm = !showForm">
-          {{ showForm ? '取消' : '+ 新建预约' }}
+          {{ showForm ? '收起表单' : '+ 新建预约' }}
         </button>
       </div>
     </div>
@@ -156,6 +156,8 @@ function peerName(id: number): string {
         <button type="button" class="btn-xs" @click="fillQuickNow(1)">立即开始 · 1 小时</button>
         <button type="button" class="btn-xs" @click="fillQuickNow(2)">立即开始 · 2 小时</button>
         <button type="button" class="btn-xs" @click="fillQuickNow(4)">立即开始 · 4 小时</button>
+        <button type="button" class="btn-xs" @click="fillQuickNow(8)">立即开始 · 8 小时 (夜间批跑)</button>
+        <button type="button" class="btn-xs" @click="fillQuickNow(24)">立即开始 · 24 小时 (全天)</button>
       </div>
 
       <div class="form-row">
@@ -189,7 +191,7 @@ function peerName(id: number): string {
           <div>
             <span class="booking-title">{{ bk.title || '实验预约' }}</span>
             <span v-if="bk.user_id !== userStore.userInfo?.id" class="shared-tag">
-              🤝 来自 {{ peerName(bk.user_id) }} 的共享
+              来自 {{ peerName(bk.user_id) }} 的共享
             </span>
           </div>
           <span class="booking-status" :class="bk.status">
@@ -205,7 +207,7 @@ function peerName(id: number): string {
         <div class="booking-actions">
           <span class="board-ref">{{ boardName(bk.board_id) }}</span>
           <div class="action-btns" v-if="(bk.status === 'pending' || bk.status === 'active') && (bk.user_id === userStore.userInfo?.id || userStore.isAdmin)">
-            <button class="btn-sm" @click="shareTarget = bk; shareUserId = 0">🤝 共享给队友</button>
+            <button class="btn-sm" @click="shareTarget = bk; shareUserId = 0">共享给队友</button>
             <button class="btn-sm btn-cancel" @click="cancelBooking(bk.id)">取消</button>
           </div>
         </div>
@@ -215,7 +217,7 @@ function peerName(id: number): string {
     <!-- 共享弹窗 -->
     <div v-if="shareTarget" class="modal-overlay" @click.self="shareTarget = null">
       <div class="modal">
-        <h3>🤝 共享预约：{{ shareTarget.title }}</h3>
+        <h3>共享预约：{{ shareTarget.title }}</h3>
         <select v-model.number="shareUserId" class="share-select">
           <option :value="0" disabled>— 选择要共享的团队成员 —</option>
           <option
@@ -238,7 +240,7 @@ function peerName(id: number): string {
 <style scoped>
 .page-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
 .header-btns { display: flex; gap: 10px; }
-.card { background: #fff; border-radius: 10px; padding: 20px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06); margin-bottom: 16px; }
+.card { background: #fbfcfd; border: 1px solid #cfd6e0; border-radius: 4px; padding: 14px 16px; margin-bottom: 12px; }
 .booking-form { display: flex; flex-direction: column; gap: 12px; }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .form-group { display: flex; flex-direction: column; gap: 4px; }
@@ -265,7 +267,7 @@ function peerName(id: number): string {
 .action-btns { display: flex; gap: 8px; }
 .board-ref { font-size: 12px; color: #888; }
 
-.btn-primary { background: #1a1a2e; color: #fff; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+.btn-primary { background: #2b4c7e; color: #fff; border: none; padding: 7px 14px; border-radius: 3px; cursor: pointer; font-size: 13px; font-weight: 600; }
 .btn-primary:disabled { background: #aaa; cursor: not-allowed; }
 .btn-sm { background: #f0f2f5; border: 1px solid #ddd; padding: 4px 12px; border-radius: 4px; font-size: 13px; cursor: pointer; }
 .btn-cancel { background: #fff; border: 1px solid #e74c3c; color: #e74c3c; }

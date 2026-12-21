@@ -317,9 +317,14 @@ function providerLabel(ptype: string): string {
 <template>
   <div class="ai-page">
     <div class="page-header">
-      <div>
-        <h2>🤖 AI 实验助手（多模型通用版）</h2>
-        <p class="sub-caption">支持 DeepSeek / 通义千问 Qwen / Google Gemini / OpenAI / 本地 Ollama 等任意大模型受控操作开发板</p>
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+        <h2 style="margin: 0">节点诊断与 AI 助手</h2>
+        <span
+          class="rvs-info-dot"
+          data-hover-tip="支持 DeepSeek / 通义千问 Qwen / Google Gemini / OpenAI / 本地 Ollama 等大模型调用受控板端诊断工具。"
+        >
+          支持模型
+        </span>
       </div>
 
       <div class="toolbar-controls">
@@ -327,28 +332,28 @@ function providerLabel(ptype: string): string {
           <label>目标板卡：</label>
           <select v-model.number="selectedBoardId">
             <option v-for="b in boards" :key="b.id" :value="b.id">
-              {{ b.name }} ({{ b.status }}{{ b.locked_by_name ? ' · 🔒' + b.locked_by_name : '' }})
+              {{ b.name }} ({{ b.status }}{{ b.locked_by_name ? ' · 锁定:' + b.locked_by_name : '' }})
             </option>
           </select>
         </div>
 
         <div class="ctrl-item">
-          <label>当前模型：</label>
+          <label>模型：</label>
           <select v-if="llmConfigs.length > 0" v-model="selectedConfigId" class="model-select">
             <option v-for="c in llmConfigs" :key="c.id" :value="c.id">
-              {{ c.is_default ? '⭐ ' : '' }}{{ c.name }} ({{ c.model_name }})
+              {{ c.is_default ? '★ ' : '' }}{{ c.name }} ({{ c.model_name }})
             </option>
           </select>
           <span v-else-if="envFallback" class="env-badge">
             {{ envFallback.display_name }}
           </span>
           <button v-else class="btn-warn-cfg" @click="openSettingsModal">
-            ⚠️ 未配置模型 · 点击接入
+            未配置模型 · 点击接入
           </button>
         </div>
 
-        <button class="btn-cfg" @click="openSettingsModal">⚙️ 模型设置</button>
-        <button class="btn-clear" @click="clearChat" :disabled="!messages.length">🧹 清空对话</button>
+        <button class="btn-cfg" @click="openSettingsModal">模型设置</button>
+        <button class="btn-clear" @click="clearChat" :disabled="!messages.length">清空对话</button>
       </div>
     </div>
 
@@ -359,36 +364,35 @@ function providerLabel(ptype: string): string {
           <div v-if="messages.length === 0" class="chat-hint">
             <div v-if="!hasAnyModel" class="no-model-banner">
               <strong>尚未接入大模型 API：</strong>
-              请先点击右上角 <button class="inline-btn" @click="openSettingsModal">⚙️ 模型设置</button>，一键选择
-              DeepSeek、通义千问、Gemini、硅基流动或本地 Ollama 并保存配置。
+              请点击右上角 <button class="inline-btn" @click="openSettingsModal">模型设置</button> 选择模型并保存。
             </div>
-            <p>💡 点击下方快捷指令可直接让当前大模型调用板卡工具：</p>
+            <p>快捷诊断指令：</p>
             <div class="quick-prompts">
               <button @click="sendPromptText(`诊断板子 #${selectedBoardId} 当前是否被其他外部应用、SSH 会话或高负载进程占用`)">
-                🔍 诊断板端外部应用与 CPU 占用
+                诊断外部应用与 CPU 占用
               </button>
               <button @click="sendPromptText(`检查板子 #${selectedBoardId} 的 CPU 核数、调频策略 (governor) 与当前芯片温度`)">
-                🌡️ 检查定频策略与实时温度
+                检查定频策略与实时温度
               </button>
               <button @click="sendPromptText(`读取板子 #${selectedBoardId} 的片上各级缓存 (LLC) 容量与 /dev/shm 可用空间`)">
-                💾 查看 LLC 缓存与 /dev/shm 容量
+                查看 LLC 缓存与 /dev/shm
               </button>
               <button @click="sendPromptText(`帮我在板子 #${selectedBoardId} 上创建一个多核争用前环境预检实验计划`)">
-                🧪 生成多核争用环境预检计划
+                生成争用环境预检计划
               </button>
             </div>
           </div>
 
           <div v-for="(msg, i) in messages" :key="i" class="msg" :class="msg.role">
             <div class="msg-meta">
-              <span class="msg-label">{{ msg.role === 'user' ? '🧑 你' : '🤖 AI 助手' }}</span>
+              <span class="msg-label">{{ msg.role === 'user' ? '研究员' : '诊断助手' }}</span>
               <span v-if="msg.model" class="model-tag">{{ msg.model }}</span>
             </div>
             <div class="msg-content">{{ msg.content }}</div>
           </div>
 
           <div v-if="sending" class="msg assistant">
-            <div class="msg-meta"><span class="msg-label">🤖 AI 助手</span></div>
+            <div class="msg-meta"><span class="msg-label">诊断助手</span></div>
             <div class="msg-content thinking">正在推理与调用板端受控工具...</div>
           </div>
         </div>
@@ -422,19 +426,25 @@ function providerLabel(ptype: string): string {
           <div class="bm-line">{{ currentBoard.username }}@{{ currentBoard.host }}</div>
           <div class="bm-line" v-if="currentBoard.hw_info?.model">{{ currentBoard.hw_info.model }}</div>
           <div class="bm-metrics" v-if="currentBoard.hw_info?.temp_c !== undefined">
-            <span>🌡️ {{ currentBoard.hw_info.temp_c }}°C</span>
-            <span>⚡ {{ currentBoard.hw_info.governor || '—' }}</span>
+            <span>{{ currentBoard.hw_info.temp_c }}°C</span>
+            <span>{{ currentBoard.hw_info.governor || '—' }}</span>
             <span v-if="currentBoard.hw_info.llc_kb">LLC {{ currentBoard.hw_info.llc_kb }}K</span>
           </div>
         </div>
         <p v-else class="no-board">请先在板子管理中同步或添加板子</p>
 
-        <h4>多模型与防冲突说明</h4>
-        <ul>
-          <li>支持随时在多个大模型间无缝切换，共享同一会话上下文</li>
-          <li>SSH 支持您与大模型同时并发连接；内置<strong>外部进程占用诊断工具</strong>，可随时排查是否有其他程序占着 CPU</li>
-          <li>高危操作将被自动拦截，需在<router-link to="/experiments">实验管理</router-link>手动输入“我确认执行”</li>
-        </ul>
+        <details class="rvs-fold" style="margin-top: 10px">
+          <summary>
+            <span class="rvs-fold-title">多模型切换与安全控制说明</span>
+          </summary>
+          <div class="rvs-fold-body">
+            <ul style="margin: 0; padding-left: 16px; font-size: 12px; color: #475569; line-height: 1.55">
+              <li>支持随时在多个大模型间切换，共享当前会话上下文。</li>
+              <li>内置外部进程占用诊断工具，可排查外部程序占用 CPU。</li>
+              <li>高危操作自动拦截，需在<router-link to="/experiments">脚本流水线</router-link>手动二次确认。</li>
+            </ul>
+          </div>
+        </details>
       </div>
     </div>
 

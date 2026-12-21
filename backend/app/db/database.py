@@ -33,6 +33,25 @@ async def _ensure_board_columns(conn) -> None:
             await conn.execute(text(f"ALTER TABLE boards ADD COLUMN {col_name} {col_def}"))
 
 
+async def _ensure_c_program_columns(conn) -> None:
+    """对既有 SQLite custom_c_programs 表执行幂等补列，保留所有已有自定义受测程序"""
+    if not settings.DATABASE_URL.startswith("sqlite"):
+        return
+    res = await conn.execute(text("PRAGMA table_info(custom_c_programs)"))
+    existing_cols = {row[1] for row in res.fetchall()}
+    if not existing_cols:
+        return
+    migrations = [
+        ("author", "VARCHAR(100) DEFAULT ''"),
+        ("prog_type", "VARCHAR(60) DEFAULT ''"),
+        ("shared_resources", "VARCHAR(240) DEFAULT ''"),
+        ("extra_tags", "VARCHAR(240) DEFAULT ''"),
+    ]
+    for col_name, col_def in migrations:
+        if col_name not in existing_cols:
+            await conn.execute(text(f"ALTER TABLE custom_c_programs ADD COLUMN {col_name} {col_def}"))
+
+
 async def init_db() -> None:
     """创建所有表并自动补齐新增列"""
     async with engine.begin() as conn:
@@ -47,13 +66,17 @@ async def init_db() -> None:
         from app.models.contention_run import ContentionRun  # noqa: F401
         from app.models.c_program import (  # noqa: F401
             CustomCProgram,
+            UserFavoriteCProgram,
             AutoTuneJob,
             BatchContentionJob,
             ExperimentCuration,
+            ContentionScheme,
+            ProgramBoardVerification,
         )
 
         await conn.run_sync(Base.metadata.create_all)
         await _ensure_board_columns(conn)
+        await _ensure_c_program_columns(conn)
 
 
 async def get_db():

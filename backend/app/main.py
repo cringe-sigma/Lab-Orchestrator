@@ -4,13 +4,18 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import os
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from app.config import settings
 from app.db.database import init_db, async_session_factory
 from app.api import auth, boards, experiments, bookings, llm, contention, ws_boards, ws_terminal, ws_ssh_terminal, ws_bridge_terminal
+from app.services.network_access import build_public_access_info
+from app.services.tunnel_manager import tunnel_manager
 
 
 async def _booking_sync_loop() -> None:
@@ -53,9 +58,11 @@ async def lifespan(app: FastAPI):
 
     booking_task = asyncio.create_task(_booking_sync_loop())
     maint_task = asyncio.create_task(_board_maintenance_loop())
+    tunnel_manager.start_background_watchdog(local_port=8088)
     try:
         yield
     finally:
+        tunnel_manager.shutdown()
         for t in (booking_task, maint_task):
             t.cancel()
         for t in (booking_task, maint_task):
@@ -70,19 +77,17 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.APP_NAME,
-    version="0.3.0",
+    version="0.1.0",
     lifespan=lifespan,
 )
 
-# CORS — 允许前端 dev server 跨域访问
+# GZip 压缩 — 公网 4G/5G 或内网穿透访问时将前端静态包与实验 JSON 体积压缩约 70%
+app.add_middleware(GZipMiddleware, minimum_size=500)
+
+# CORS — 支持本机、实验室局域网、公网 IPv6 及反向代理跨端访问
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5173",
-        "http://127.0.0.1:5174",
-    ],
+    allow_origin_regex=r"^https?://.*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -109,3 +114,63 @@ if os.path.isdir(static_dir):
 @app.get("/api/health")
 async def health():
     return {"status": "ok", "app": settings.APP_NAME}
+
+
+class PublicTunnelConfigureBody(BaseModel):
+    enabled: bool | None = None
+    mode: str | None = None
+    cf_token: str | None = None
+    custom_domain_url: str | None = None
+    vps_host: str | None = None
+    vps_user: str | None = None
+    vps_ssh_port: int | None = None
+    vps_remote_port: int | None = None
+
+
+@app.get("/api/access-endpoints")
+async def get_access_endpoints(
+    port: int = Query(default=8088, ge=1, le=65535),
+    _user=Depends(auth.get_current_user),
+):
+    """返回当前主机的内置公网隧道状态、公网 IPv6、局域网 IPv4、mDNS 主机名及穿透配置指南"""
+    return build_public_access_info(
+        server_port=port,
+        tunnel_status=tunnel_manager.get_status(),
+    )
+
+
+@app.get("/api/public-tunnel")
+async def get_public_tunnel_status(_user=Depends(auth.get_current_user)):
+    return tunnel_manager.get_status()
+
+
+@app.post("/api/public-tunnel/configure")
+async def configure_public_tunnel(
+    body: PublicTunnelConfigureBody,
+    _user=Depends(auth.get_current_user),
+):
+    payload = body.model_dump(exclude_none=True)
+    return await asyncio.to_thread(tunnel_manager.configure, payload, 9.5)
+
+
+@app.post("/api/public-tunnel/restart")
+async def restart_public_tunnel(_user=Depends(auth.get_current_user)):
+    return await asyncio.to_thread(tunnel_manager.restart, 9.5)
+
+
+# 若已执行 npm run build 生成 frontend/dist，支持直接通过后端单端口 (8088) 托管生产级 SPA 页面
+_frontend_dist = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "dist"))
+if os.path.isdir(_frontend_dist) and os.path.isfile(os.path.join(_frontend_dist, "index.html")):
+    _assets_dir = os.path.join(_frontend_dist, "assets")
+    if os.path.isdir(_assets_dir):
+        app.mount("/assets", StaticFiles(directory=_assets_dir), name="frontend_assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa_fallback(full_path: str):
+        if full_path == "api" or full_path.startswith("api/"):
+            from fastapi import HTTPException
+            raise HTTPException(status_code=404, detail="API endpoint not found")
+        candidate = os.path.abspath(os.path.join(_frontend_dist, full_path))
+        if full_path and candidate.startswith(_frontend_dist) and os.path.isfile(candidate):
+            return FileResponse(candidate)
+        return FileResponse(os.path.join(_frontend_dist, "index.html"))

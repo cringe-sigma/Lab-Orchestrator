@@ -17,28 +17,47 @@ from app.models.contention_run import ContentionRun
 from app.models.audit_log import record_audit_log
 from app.services.board_manager import board_manager
 from app.services.board_discovery import parse_hw_info_json
+from app.services.code_param_tags import inject_tag_params_into_c_body
+from app.services.gcc_opt_inspector import gcc_flags_to_pragma_tokens, sanitize_gcc_flags
 from app.services.paper_analytics import compute_pmu_resource_topology, compute_slow_and_steady_stats
 from app.services.scheduler import utc_now_naive, verify_board_exclusive_access
 
 
 class CoreInterfererConfig(BaseModel):
-    core_id: int = Field(ge=1, le=31)
+    core_id: int = Field(ge=0, le=31)
     enabled: bool = True
-    # cache | memory | row_buffer | tlb | ss_ptr_chase | bus_coherency | tim_duty_mixer | custom_c
+    # synthetic | real
+    source_mode: str = "synthetic"
+    # cache | memory | row_buffer | tlb | ss_ptr_chase | bus_coherency | tim_duty_mixer | asm_micro | custom_c | real_prog | shell_cmd
     primitive: str = "cache"
     working_set_kb: int = Field(default=1024, ge=16, le=65536)
     stride_bytes: int = Field(default=64, ge=8, le=65536)
     access_mode: str = "write"        # write | read | random | read_write
     duty_pct: int = Field(default=100, ge=10, le=100)  # TIM 占空比强度控制 (10%~100%)
-    custom_c_code: str = ""           # 当 primitive == 'custom_c' 时的循环体内 C 代码
+    custom_c_code: str = ""           # 当 primitive in ('custom_c', 'real_prog') 时的循环体内 C 代码
+    real_prog_key: str = ""           # 当加载程序库真实程序作为干扰源时的标识键
+    real_prog_label: str = ""         # 真实干扰程序显示名
+    shell_command: str = ""           # 当 primitive == 'shell_cmd' 时在该核并发执行的板端可执行命令
+    tag_params: dict[str, Any] = Field(default_factory=dict)  # C 源码 @param 标签动态参数覆盖值
 
 
 class VictimWorkloadConfig(BaseModel):
-    kind: str = "sliding_window_2d"   # sliding_window_2d | pointer_chase_lat | stream_triad | page_table_walk | custom_c | shell_cmd
-    working_set_kb: int = Field(default=1024, ge=32, le=65536)
+    core_id: int = Field(default=0, ge=0, le=31)       # 任意物理核均可作为被测计时核 (默认 CPU 0)
+    source_mode: str = "real"                          # real (真实基准/板端命令) | synthetic (合成原语作为被测探针)
+    # sliding_window_2d | pointer_chase_lat | stream_triad | page_table_walk | custom_c | shell_cmd
+    # 或全部合成原语: cache | memory | row_buffer | tlb | ss_ptr_chase | bus_coherency | tim_duty_mixer | asm_micro
+    kind: str = "sliding_window_2d"
+    prog_key: str = ""                # 程序库来源键 (如 builtin:disparity_sad)
+    prog_label: str = ""              # 被测程序显示名
+    working_set_kb: int = Field(default=1024, ge=16, le=65536)
     iterations: int = Field(default=4, ge=1, le=500)
-    custom_c_code: str = ""           # 当 kind == 'custom_c' 时的 Core 0 被测 C 循环体
-    shell_command: str = ""           # 当 kind == 'shell_cmd' 时在 Core 0 执行的外部命令
+    stride_bytes: int = Field(default=64, ge=8, le=65536)
+    access_mode: str = "write"        # 合成原语作为被测探针时的访问模式
+    duty_pct: int = Field(default=100, ge=10, le=100)
+    custom_c_code: str = ""           # 当 kind == 'custom_c' 时的被测 C 循环体
+    shell_command: str = ""           # 当 kind == 'shell_cmd' 时在被测核执行的外部命令
+    compile_flags: str = "-O2"        # 被测核程序独立 GCC 优化参数 (-O0/-O1/-O2/-O3/-Os/-Ofast 等)
+    tag_params: dict[str, Any] = Field(default_factory=dict)  # 被测 C 源码 @param 标签动态参数覆盖值
 
 
 class ContentionExperimentSpec(BaseModel):
@@ -52,115 +71,169 @@ class ContentionExperimentSpec(BaseModel):
     override_full_c_source: str = ""
 
 
-# 内置被测核 (Core 0) 代表性基准程序模板与预设干扰场景
+# 内置被测核 (CPU 0) 代表性基准程序模板与预设干扰场景
 VICTIM_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "sliding_window_2d",
-        "label": "2D 滑动窗口视差规约 (类 disparity · LLC 容量与脏行回写敏感)",
+        "label": "二维滑动窗口计算 (LLC 缓存容量与写回敏感)",
         "default_kb": 1024,
         "default_iters": 4,
-        "channels": ["LLC 容量复用", "缓存行写回"],
+        "channels": ["LLC 缓存容量", "脏缓存行写回"],
     },
     {
         "key": "pointer_chase_lat",
-        "label": "跨行随机指针追踪 (类图遍历 BFS/B-Tree · 行缓冲与访存延迟敏感)",
+        "label": "随机链表指针追逐 (DRAM 行缓冲与访存延迟敏感)",
         "default_kb": 2048,
         "default_iters": 12,
-        "channels": ["DRAM 行缓冲", "LLC 缺失延迟"],
+        "channels": ["DRAM 行缓冲", "LLC 缓存缺失延迟"],
     },
     {
         "key": "stream_triad",
-        "label": "连续访存带宽流 Stream Triad (内存控制器队列与总线带宽敏感)",
+        "label": "连续数组流读写 Stream (内存带宽敏感)",
         "default_kb": 4096,
         "default_iters": 16,
-        "channels": ["片上总线带宽", "DRAM 读写队列"],
+        "channels": ["片上内存总线带宽", "DRAM 读写队列"],
     },
     {
         "key": "page_table_walk",
-        "label": "跨百页稀疏页表扫描 (类 SQLite/LMDB 页寻址 · TLB 页表遍历敏感)",
+        "label": "跨页稀疏内存访问 (TLB 页表缓存敏感)",
         "default_kb": 4096,
         "default_iters": 45,
-        "channels": ["L1/L2 dTLB", "页表遍历访存"],
+        "channels": ["L1/L2 TLB", "页表遍历 (Page Walk)"],
     },
     {
         "key": "custom_c",
-        "label": "自定义编写 Core 0 被测 C 内核代码",
+        "label": "自定义编写 CPU 0 被测 C 代码",
         "default_kb": 1024,
         "default_iters": 15,
-        "channels": ["用户自定义访存路径"],
+        "channels": ["用户自定义访存循环"],
     },
     {
         "key": "shell_cmd",
-        "label": "运行板端已有二进制程序命令 (taskset -c 0)",
+        "label": "运行板端可执行程序 (taskset -c 0)",
         "default_kb": 1024,
         "default_iters": 1,
-        "channels": ["真实应用程序端到端耗时"],
+        "channels": ["外部应用程序端到端耗时"],
     },
 ]
 
 PRIMITIVE_CATALOG: list[dict[str, Any]] = [
     {
         "key": "cache",
-        "label": "Cache 缓存写驱逐",
+        "label": "Cache 共享缓存写替换",
         "color": "#b91c1c",
         "target_hw": "共享末级缓存 (LLC)",
-        "desc": "以缓存行或跨集步长持续改写工作集，驱逐共享末级缓存并触发脏行回写",
+        "desc": "按缓存行步长持续写入工作集，替换共享末级缓存 (LLC) 并触发脏缓存行写回主存",
+        "param_ranges": {
+            "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 1024, "unit": "KiB", "recommended": "1×C_LLC (0.5×~2×C_LLC)"},
+            "stride_bytes": {"min": 64, "max": 4096, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (备选 256 / 4096 B)"},
+            "access_mode": {"options": ["write", "read_write", "read", "random"], "default": "write"},
+            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100% (或 50%~75%)"},
+        },
     },
     {
         "key": "memory",
-        "label": "Memory 主存连续带宽流",
+        "label": "Memory 内存连续带宽流",
         "color": "#1d4ed8",
-        "target_hw": "片上总线与主存控制器",
-        "desc": "以 ≥2×C_LLC 大工作集顺序只读或只写流占满内存控制器请求队列",
+        "target_hw": "片上内存总线与内存控制器",
+        "desc": "以 ≥2×C_LLC 大工作集顺序连续读写，穿透末级缓存并占满内存控制器请求队列",
+        "param_ranges": {
+            "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 2048, "unit": "KiB", "recommended": "★2×C_LLC (2×~4×C_LLC 穿透缓存)"},
+            "stride_bytes": {"min": 64, "max": 512, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (连续缓存行突发流)"},
+            "access_mode": {"options": ["write", "read", "read_write", "random"], "default": "write"},
+            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100% (满载压测)"},
+        },
     },
     {
         "key": "row_buffer",
-        "label": "Row-Buffer 双数组跨行交换",
+        "label": "DRAM 行缓冲冲突 (Row Buffer)",
         "color": "#b45309",
-        "target_hw": "DRAM 存储体与行缓冲",
-        "desc": "双数组跨行交换改写 (A[idx] <-> B[idx]+1)，诱发同一 DRAM Bank 高频预充电与行激活冲突",
+        "target_hw": "DRAM Bank 与行缓冲 (Row Buffer)",
+        "desc": "跨越 DRAM 行边界交替读写同一 Bank 不同行，引发高频行关闭 (Precharge) 与行激活 (Activate) 延迟",
+        "param_ranges": {
+            "working_set_kb": {"min": 256, "max": 16384, "step": 64, "default": 2048, "unit": "KiB", "recommended": "★2×C_LLC (2×~4×C_LLC)"},
+            "stride_bytes": {"min": 4096, "max": 32768, "step": 4096, "default": 8192, "unit": "B", "recommended": "★8192 B (备选 16384 B 跨 DRAM 行)"},
+            "access_mode": {"options": ["random", "write"], "default": "random"},
+            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100%"},
+        },
     },
     {
         "key": "tlb",
-        "label": "TLB 跨百页页表驱逐",
+        "label": "TLB 跨页访问 (Page Walk)",
         "color": "#6d28d9",
-        "target_hw": "MMU / 页表遍历单元",
-        "desc": "以 4KiB 跨页步长高频跳跃数百个虚拟页，迫使硬件页表遍历器争抢共享缓存与总线带宽",
+        "target_hw": "MMU / TLB 页表缓存",
+        "desc": "以 4KiB 页面步长跨越数百个内存页，制造大量 TLB 缺失与硬件页表查询 (Page Table Walk)",
+        "param_ranges": {
+            "working_set_kb": {"min": 256, "max": 16384, "step": 64, "default": 2048, "unit": "KiB", "recommended": "★2048~4096 KiB (512~1024 张 4K页)"},
+            "stride_bytes": {"min": 4096, "max": 16384, "step": 4096, "default": 4096, "unit": "B", "recommended": "★4096 B (每张 4KiB 页访问 1 次)"},
+            "access_mode": {"options": ["read_write", "write", "read"], "default": "read_write"},
+            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100%"},
+        },
     },
     {
         "key": "ss_ptr_chase",
-        "label": "反预取单环随机指针追踪",
+        "label": "随机链表指针追逐 (Pointer Chasing)",
         "color": "#92400e",
-        "target_hw": "LLC 缺失队列 (防硬件预取)",
-        "desc": "单环 Fisher-Yates 随机排列指针追踪 (p=*(uint32_t*)p)，彻底规避硬件步长预取器",
+        "target_hw": "LLC 缓存缺失队列 (MSHR)",
+        "desc": "构造随机单环链表依序解引用 (p = *p)，使下一次访存依赖上一次结果，从而抑制硬件预取器",
+        "param_ranges": {
+            "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 1024, "unit": "KiB", "recommended": "★1×~2×C_LLC"},
+            "stride_bytes": {"min": 64, "max": 64, "step": 64, "default": 64, "unit": "B", "recommended": "★固定 64 B (每缓存行 1 节点)"},
+            "access_mode": {"options": ["random", "read_write", "write", "read"], "default": "random"},
+            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100%"},
+        },
     },
     {
         "key": "bus_coherency",
-        "label": "跨核一致性窥探与原子总线锁",
+        "label": "多线程原子操作与缓存一致性",
         "color": "#0369a1",
-        "target_hw": "一致性互连总线 (bus₁)",
-        "desc": "跨核并发对共享缓存行阵列执行原子读改写叠加私有工作集扫掠，诱发一致性窥探仲裁阻塞",
+        "target_hw": "多核缓存一致性互连总线",
+        "desc": "多核对共享缓存行并发执行原子读改写 (__atomic_fetch_add)，触发跨核缓存一致性失效广播",
+        "param_ranges": {
+            "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 512, "unit": "KiB", "recommended": "★0.5×~1×C_LLC (+共享缓存行)"},
+            "stride_bytes": {"min": 64, "max": 1024, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (备选 128 / 256 B)"},
+            "access_mode": {"options": ["read_write"], "default": "read_write"},
+            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100%"},
+        },
     },
     {
         "key": "tim_duty_mixer",
-        "label": "占空比步进多通道混合器",
+        "label": "按占空比混合访存 (Duty Cycle)",
         "color": "#0f766e",
-        "target_hw": "时分复合共享通道",
-        "desc": "在单核内时分混合缓存、跨行与跨页访存，并按占空比 (10%~100%) 精确控制干扰注入强度",
+        "target_hw": "共享缓存与内存带宽",
+        "desc": "交替执行访存循环与空转等待，通过占空比 (10%~100%) 调节后台核对共享内存带宽的占用比例",
+        "param_ranges": {
+            "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 2048, "unit": "KiB", "recommended": "★2×C_LLC"},
+            "stride_bytes": {"min": 64, "max": 4096, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (内部交织 64B + 4096B)"},
+            "access_mode": {"options": ["write", "read_write"], "default": "write"},
+            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 75, "unit": "%", "recommended": "★75% (避开带宽完全饱和)"},
+        },
     },
     {
         "key": "asm_micro",
-        "label": "ASM 内联汇编微架构直驱",
-        "color": "#4338ca",
-        "target_hw": "PoC 缓存一致性点 / 独占监视器",
-        "desc": "通过 ARM64 dc civac / dsb ish / ldaxr+stlxr / stnp (及 x86 clflush/lock 回退) 绕过编译器合并直驱底层硬件队列",
+        "label": "ARM64 缓存行刷新汇编 (dc civac)",
+        "color": "#be185d",
+        "target_hw": "CPU 缓存刷新与内存屏障队列",
+        "desc": "使用 ARM64 dc civac 缓存清理失效指令、dsb ish 内存屏障与 ldaxr/stlxr 原子读写指令直接产生内存流量",
+        "param_ranges": {
+            "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 1024, "unit": "KiB", "recommended": "★1×C_LLC (512~2048 KiB)"},
+            "stride_bytes": {"min": 64, "max": 4096, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (备选 256 / 4096 B)"},
+            "access_mode": {"options": ["write", "read_write", "random", "read"], "default": "write"},
+            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100%"},
+        },
     },
     {
         "key": "custom_c",
-        "label": "自定义 C / 内联汇编函数",
+        "label": "自定义 C / 内联汇编代码",
         "color": "#334155",
-        "target_hw": "自定义访存与汇编路径",
-        "desc": "直接为该核心编写要植入执行的 C11 或 __asm__ volatile 内联汇编并发干扰循环体",
+        "target_hw": "自定义访存与汇编循环",
+        "desc": "直接为该后台核心编写 C11 或 __asm__ volatile 内联汇编循环体",
+        "param_ranges": {
+            "working_set_kb": {"min": 16, "max": 16384, "step": 64, "default": 1024, "unit": "KiB", "recommended": "★1×C_LLC (len = KiB × 1024)"},
+            "stride_bytes": {"min": 64, "max": 8192, "step": 64, "default": 64, "unit": "B", "recommended": "★代码中 += 64 或 += 4096"},
+            "access_mode": {"options": ["custom_code"], "default": "custom_code"},
+            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100%"},
+        },
     },
 ]
 
@@ -195,8 +268,8 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
     return [
         {
             "key": "hetero_triad",
-            "name": "三维异构复合争用 (Cache + Row-Buffer + TLB)",
-            "desc": f"以 C_LLC={llc_kb}KiB 归一化：Core 1 缓存脏行驱逐 + Core 2 随机跨行冲突 + Core 3 512页 TLB 遍历",
+            "name": "三核异构访存 (缓存 + 行缓冲 + TLB)",
+            "desc": f"按 C_LLC={llc_kb}KiB 配置：CPU 1 共享缓存写替换 + CPU 2 DRAM 行缓冲冲突 + CPU 3 512页 TLB 跨页访问",
             "interferers": _pad_cores(
                 [
                     {
@@ -231,8 +304,8 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "homo_cache_storm",
-            "name": "三核同构共享缓存写风暴 (3× Cache Write)",
-            "desc": f"全部后台核同时对 {full_llc}KiB 共享末级缓存执行 64B 缓存行连续改写，探测峰值回写压力",
+            "name": "三核共享缓存连续写 (3× Cache Write)",
+            "desc": f"全部后台核同时对 {full_llc}KiB 共享末级缓存执行 64B 步长连续写入，测试缓存写回带宽压力",
             "interferers": _pad_cores(
                 [
                     {
@@ -250,8 +323,8 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "single_core_unsat",
-            "name": "单核未饱和局部争用 (1-Core In-LLC)",
-            "desc": f"仅激活 Core 1 运行 {half_llc}KiB (0.5×C_LLC) 缓存内争用，避开内存控制器带宽饱和区",
+            "name": "单核轻量缓存争用 (0.5×LLC)",
+            "desc": f"仅启用 CPU 1 运行 {half_llc}KiB (0.5×C_LLC) 缓存内写入，避免内存带宽饱和",
             "interferers": _pad_cores(
                 [
                     {
@@ -268,8 +341,8 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "dram_bus_saturation",
-            "name": "主存控制器带宽饱和压测 (Beyond-LLC Stream)",
-            "desc": f"多核并发 {two_llc}KiB (2×C_LLC) 超缓存写流 + 随机行缓冲跳跃，复现总线队列打满场景",
+            "name": "内存带宽满载压测 (2×LLC Stream)",
+            "desc": f"多核并发 {two_llc}KiB (2×C_LLC) 连续内存写流 + DRAM 行缓冲冲突，测试内存控制器满队列延迟",
             "interferers": _pad_cores(
                 [
                     {
@@ -305,8 +378,8 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "ss_anti_prefetch_enemy",
-            "name": "三核反预取随机指针追踪 (Random Pointer Ring)",
-            "desc": f"以 {two_llc}KiB 单环随机排列指针链规避硬件预取器并打满缺失队列",
+            "name": "三核随机指针追逐 (Pointer Chasing)",
+            "desc": f"以 {two_llc}KiB 随机单环链表解引用抑制硬件预取器，制造持续的缓存缺失请求",
             "interferers": _pad_cores(
                 [
                     {
@@ -325,8 +398,8 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "polyrhythm_dual_row_tlb",
-            "name": "双数组行缓冲交换 + 页表并发 (Row + TLB)",
-            "desc": "双核双数组同 Bank 跨行交换 (A<->B+1) 叠加 512 页 TLB 跨页遍历",
+            "name": "DRAM 行缓冲冲突 + TLB 跨页并发",
+            "desc": "双核跨 DRAM 行交替读写叠加单核 512 页 TLB 跨页访问",
             "interferers": _pad_cores(
                 [
                     {
@@ -364,8 +437,8 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "tim_coherency_mixer",
-            "name": "一致性原子总线 + 占空比通道混合 (Bus + PWM)",
-            "desc": "组合跨核共享缓存行原子锁总线争用与 75% 占空比多通道步进混合器",
+            "name": "缓存一致性原子锁 + 75% 占空比访存",
+            "desc": "组合多核共享缓存行原子操作争用与 75% 占空比混合访存",
             "interferers": _pad_cores(
                 [
                     {
@@ -422,16 +495,43 @@ static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_
 }}
 """
 
-    if cfg.primitive == "custom_c" and cfg.custom_c_code.strip():
-        user_body = cfg.custom_c_code.strip()
+    if cfg.primitive == "shell_cmd" and cfg.shell_command.strip():
+        escaped_cmd = json.dumps(f"taskset -c {cid} {cfg.shell_command.strip()} >/dev/null 2>&1")
         return f"""
-/* Core {cid}: 用户自定义植入的干扰程序 */
+/* Core {cid}: 真实外部可执行程序并发共运行干扰源 (taskset -c {cid}) */
 static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_flag) {{
+    (void)buf; (void)len;
+    uint64_t runs = 0;
+    while (*phase_flag == 2) {{
+        int rc = system({escaped_cmd});
+        runs += (rc == 0 ? 1ULL : 2ULL);
+    }}
+    g_prevent_opt += runs;
+}}
+"""
+
+    if (cfg.primitive in ("custom_c", "real_prog") or getattr(cfg, "source_mode", "synthetic") == "real") and cfg.custom_c_code.strip():
+        user_body = inject_tag_params_into_c_body(cfg.custom_c_code.strip(), cfg.tag_params)
+        is_real_lib = getattr(cfg, "source_mode", "synthetic") == "real" or cfg.primitive == "real_prog"
+        role_desc = (
+            f"真实基准程序并发共运行 [{cfg.real_prog_label or cfg.real_prog_key or 'Real Benchmark'}]"
+            if is_real_lib
+            else "用户自定义植入的干扰程序（支持 @param 标签宏参数动态注入）"
+        )
+        return f"""
+/* Core {cid}: {role_desc} (working_set={cfg.working_set_kb}KiB) */
+static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_flag) {{
+    uint8_t *vbuf = buf;
+    size_t vlen = len;
     uint64_t sink = 0;
+    uint64_t checksum = 0;
+    int rep = 0;
+    (void)vbuf; (void)vlen; (void)rep;
     while (*phase_flag == 2) {{
         {user_body}
+        rep = (rep + 1) & 1023;
     }}
-    g_prevent_opt += sink;
+    g_prevent_opt += sink + checksum;
 }}
 """
 
@@ -725,9 +825,26 @@ static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_
 
 
 def _generate_victim_fn(victim: VictimWorkloadConfig) -> str:
+    vcid = max(0, int(getattr(victim, "core_id", 0)))
     iters = max(1, victim.iterations)
+    stride = max(8, int(getattr(victim, "stride_bytes", 64) or 64))
+    mode = getattr(victim, "access_mode", "write") or "write"
+    duty = max(10, min(100, int(getattr(victim, "duty_pct", 100) or 100)))
+    clean_opt = sanitize_gcc_flags(getattr(victim, "compile_flags", "-O2"), "-O2")
+    pragma_toks = gcc_flags_to_pragma_tokens(clean_opt)
+
+    def _wrap_opt(comment: str, body_fn: str) -> str:
+        return (
+            f"\n{comment}\n"
+            f"/* Core {vcid} Victim 独立编译优化域: gcc {clean_opt} (后台并发核保持恒定 -O2 压力) */\n"
+            f"#pragma GCC push_options\n"
+            f"#pragma GCC optimize({pragma_toks})\n"
+            f"{body_fn.strip()}\n"
+            f"#pragma GCC pop_options\n"
+        )
+
     if victim.kind == "shell_cmd" and victim.shell_command.strip():
-        escaped_cmd = json.dumps(f"taskset -c 0 {victim.shell_command.strip()}")
+        escaped_cmd = json.dumps(f"taskset -c {vcid} {victim.shell_command.strip()}")
         return f"""
 static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
     (void)vbuf; (void)vlen;
@@ -736,23 +853,257 @@ static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
 }}
 """
 
-    if victim.kind == "custom_c" and victim.custom_c_code.strip():
-        return f"""
-/* Core 0: 用户自定义被测任务内核 */
-static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+    if victim.kind in ("custom_c", "real_prog") and victim.custom_c_code.strip():
+        injected_body = inject_tag_params_into_c_body(victim.custom_c_code.strip(), victim.tag_params)
+        return _wrap_opt(
+            f"/* Core {vcid}: 用户自定义或程序库导入的被测任务内核（支持 @param 标签宏参数动态绑定） */",
+            f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+    uint8_t *buf = vbuf;
+    size_t len = vlen;
     uint64_t checksum = 0;
+    uint64_t sink = 0;
+    (void)buf; (void)len;
     int iters = {iters};
     for (int rep = 0; rep < iters; ++rep) {{
-        {victim.custom_c_code.strip()}
+        {injected_body}
     }}
-    return checksum;
+    return checksum + sink;
 }}
-"""
+""",
+        )
+
+    # 支持将任意合成原语作为被测计时探针 (Synthetic Probe as Timed Victim)
+    if victim.kind == "tlb":
+        page_stride = max(4096, stride)
+        touch_stmt = (
+            "sum += vbuf[off];"
+            if mode == "read"
+            else "vbuf[off] ^= (uint8_t)(rep + 0x5Au); sum += vbuf[off];"
+        )
+        return _wrap_opt(
+            f"/* Core {vcid}: [合成原语被测探针] TLB 页表驱逐延迟探针 (ws={victim.working_set_kb}KiB, page_stride={page_stride}B, mode={mode}) */",
+            f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+    uint64_t sum = 0;
+    for (int rep = 0; rep < {iters * 12}; ++rep) {{
+        for (size_t off = 0; off < vlen; off += {page_stride}) {{
+            {touch_stmt}
+        }}
+    }}
+    return sum;
+}}
+""",
+        )
+
+    if victim.kind == "row_buffer":
+        row_step = max(4096, stride)
+        if mode == "random":
+            return _wrap_opt(
+                f"/* Core {vcid}: [合成原语被测探针] 双数组同 Bank 伪随机跨行冲突探针 (ws={victim.working_set_kb}KiB, row_stride={row_step}B) */",
+                f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+    size_t half = vlen / 2;
+    if (half < (size_t){row_step} * 2ULL) half = vlen;
+    uint8_t *arr_a = vbuf;
+    uint8_t *arr_b = vbuf + (vlen - half);
+    size_t slots = half / (size_t){row_step};
+    if (slots < 1) slots = 1;
+    uint32_t rng = 0x9E3779B9u;
+    uint64_t acc = 0;
+    for (int rep = 0; rep < {iters}; ++rep) {{
+        for (size_t step = 0; step < 4096; ++step) {{
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            size_t idx = ((size_t)(rng % slots)) * (size_t){row_step};
+            if (idx >= half) idx = 0;
+            uint8_t tmp = arr_a[idx];
+            arr_a[idx] = (uint8_t)(arr_b[idx] + 1u);
+            arr_b[idx] = tmp;
+            acc += arr_a[idx];
+        }}
+    }}
+    return acc;
+}}
+""",
+            )
+        return _wrap_opt(
+            f"/* Core {vcid}: [合成原语被测探针] 双数组顺序跨行交换冲突探针 (ws={victim.working_set_kb}KiB, row_stride={row_step}B) */",
+            f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+    size_t half = vlen / 2;
+    if (half < (size_t){row_step} * 2ULL) half = vlen;
+    uint8_t *arr_a = vbuf;
+    uint8_t *arr_b = vbuf + (vlen - half);
+    uint64_t acc = 0;
+    for (int rep = 0; rep < {iters * 16}; ++rep) {{
+        for (size_t idx = 0; idx < half; idx += {row_step}) {{
+            uint8_t tmp = arr_a[idx];
+            arr_a[idx] = (uint8_t)(arr_b[idx] + 1u);
+            arr_b[idx] = tmp;
+            acc += tmp;
+        }}
+    }}
+    return acc;
+}}
+""",
+        )
+
+    if victim.kind == "ss_ptr_chase":
+        write_stmt = "next_idx[(size_t)cur * 16ULL + 1ULL] += 1u;" if mode in ("write", "read_write") else ""
+        return _wrap_opt(
+            f"/* Core {vcid}: [合成原语被测探针] 反硬件预取单环随机指针追踪探针 (ws={victim.working_set_kb}KiB, mode={mode}) */",
+            f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+    size_t n_nodes = vlen / 64;
+    if (n_nodes < 16) n_nodes = 16;
+    uint32_t *next_idx = (uint32_t *)vbuf;
+    static size_t initialized_ss_nodes = 0;
+    if (initialized_ss_nodes != n_nodes) {{
+        uint32_t *perm = (uint32_t *)malloc(n_nodes * sizeof(uint32_t));
+        if (perm) {{
+            for (size_t i = 0; i < n_nodes; ++i) perm[i] = (uint32_t)i;
+            uint32_t seed = 0x6C078965u;
+            for (size_t i = n_nodes - 1; i > 0; --i) {{
+                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+                size_t j = (size_t)(seed % i);
+                uint32_t tmp = perm[i]; perm[i] = perm[j]; perm[j] = tmp;
+            }}
+            for (size_t i = 0; i + 1 < n_nodes; ++i) next_idx[(size_t)perm[i] * 16ULL] = perm[i + 1];
+            next_idx[(size_t)perm[n_nodes - 1] * 16ULL] = perm[0];
+            free(perm);
+        }} else {{
+            for (size_t i = 0; i < n_nodes; ++i) next_idx[i * 16ULL] = (uint32_t)((i + 1ULL) % n_nodes);
+        }}
+        initialized_ss_nodes = n_nodes;
+    }}
+    uint32_t cur = 0;
+    uint64_t sum = 0;
+    for (int rep = 0; rep < {iters}; ++rep) {{
+        for (size_t step = 0; step < n_nodes; ++step) {{
+            cur = next_idx[(size_t)cur * 16ULL];
+            {write_stmt}
+            sum += cur;
+        }}
+    }}
+    return sum;
+}}
+""",
+        )
+
+    if victim.kind == "bus_coherency":
+        return _wrap_opt(
+            f"/* Core {vcid}: [合成原语被测探针] 跨核共享缓存行原子一致性总线探针 (ws={victim.working_set_kb}KiB, stride={stride}B) */",
+            f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+    uint64_t acc = 0;
+    size_t off = 0;
+    for (int rep = 0; rep < {iters * 12}; ++rep) {{
+        for (size_t s = 0; s < 512; ++s) {{
+            size_t cl = (s + {vcid}) & 63;
+            acc += __atomic_fetch_add(&g_shared_coherency[cl * 8], 1ULL, __ATOMIC_ACQ_REL);
+            off = (off + {stride}) % vlen;
+            vbuf[off] ^= (uint8_t)acc;
+        }}
+    }}
+    return acc;
+}}
+""",
+        )
+
+    if victim.kind == "tim_duty_mixer":
+        active_burst = duty * 24
+        pause_burst = (100 - duty) * 60
+        return _wrap_opt(
+            f"/* Core {vcid}: [合成原语被测探针] TIM 占空比步进多通道混合探针 (duty={duty}%, ws={victim.working_set_kb}KiB) */",
+            f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+    size_t half = vlen / 2;
+    if (half < 4096) half = vlen;
+    uint8_t *bank_a = vbuf;
+    uint8_t *bank_b = vbuf + (vlen - half);
+    uint32_t rng = 0x85EBCA6Bu;
+    uint64_t acc = 0;
+    for (int rep = 0; rep < {iters * 4}; ++rep) {{
+        for (int b = 0; b < {active_burst}; ++b) {{
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            size_t row_off = ((size_t)rng % (half / 64)) * 64;
+            uint8_t tmp = bank_a[row_off];
+            bank_a[row_off] = (uint8_t)(bank_b[row_off] + 1u);
+            bank_b[row_off] = tmp;
+            size_t pg_off = ((size_t)(b * 4096)) % vlen;
+            vbuf[pg_off] ^= 0x3Cu;
+            acc += tmp + vbuf[pg_off];
+        }}
+        for (volatile int p = 0; p < {pause_burst}; ++p) {{
+            __asm__ volatile("" ::: "memory");
+        }}
+    }}
+    return acc;
+}}
+""",
+        )
+
+    if victim.kind == "asm_micro":
+        return _wrap_opt(
+            f"/* Core {vcid}: [合成原语被测探针] ARM64 微架构直驱汇编探针 (ws={victim.working_set_kb}KiB, stride={stride}B, mode={mode}) */",
+            f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+    uint64_t acc = 0;
+    size_t step_b = {stride} >= 64 ? {stride} : 64;
+    for (int rep = 0; rep < {iters}; ++rep) {{
+        for (size_t off = 0; off + 64 <= vlen; off += step_b) {{
+            uint8_t *ptr = vbuf + off;
+#if defined(__aarch64__)
+            if ({1 if mode == "read" else 0}) {{
+                uint64_t ld_v = 0;
+                __asm__ volatile("ldr %0, [%1]\\n\\tdsb ishld\\n\\t" : "=r"(ld_v) : "r"(ptr) : "memory");
+                acc += ld_v;
+            }} else {{
+                uint64_t w_val = acc + 1ULL;
+                __asm__ volatile("str %0, [%1]\\n\\tdc civac, %1\\n\\tdsb ish\\n\\t" : : "r"(w_val), "r"(ptr) : "memory");
+                acc = w_val;
+            }}
+#else
+            __atomic_fetch_add((uint64_t *)ptr, 1ULL, __ATOMIC_SEQ_CST);
+            acc += ptr[0];
+#endif
+        }}
+    }}
+    return acc;
+}}
+""",
+        )
+
+    if victim.kind in ("cache", "memory"):
+        loop_body = (
+            "acc += vbuf[i];"
+            if mode == "read"
+            else (
+                "uint8_t v = vbuf[i] + 3u; vbuf[i] = v; acc += v;"
+                if mode == "read_write"
+                else "vbuf[i] = (uint8_t)(vbuf[i] + rep + 1); acc += vbuf[i];"
+            )
+        )
+        return _wrap_opt(
+            f"/* Core {vcid}: [合成原语被测探针] {victim.kind} 步进流探针 (ws={victim.working_set_kb}KiB, stride={stride}B, mode={mode}) */",
+            f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+    uint64_t acc = 0;
+    for (int rep = 0; rep < {iters * 4}; ++rep) {{
+        for (size_t i = 0; i < vlen; i += {stride}) {{
+            {loop_body}
+        }}
+    }}
+    return acc;
+}}
+""",
+        )
 
     if victim.kind == "pointer_chase_lat":
-        return f"""
-/* Core 0: 跨缓存行单环随机指针追踪 (Sattolo 满周期单环，100% 覆盖工作集缓存行，MLP=1) */
-static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+        return _wrap_opt(
+            "/* Core 0: 跨缓存行单环随机指针追踪 (Sattolo 满周期单环，100% 覆盖工作集缓存行，MLP=1) */",
+            f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
     size_t n_nodes = vlen / 64;
     if (n_nodes < 16) n_nodes = 16;
     uint32_t *next_idx = (uint32_t *)vbuf;
@@ -785,12 +1136,14 @@ static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
     }}
     return sum;
 }}
-"""
+""",
+        )
 
     if victim.kind == "stream_triad":
-        return f"""
-/* Core 0: 连续访存带宽流 Stream Triad (A[i] = B[i] + 3 * C[i]) */
-static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+        return _wrap_opt(
+            "/* Core 0: 连续访存带宽流 Stream Triad (A[i] = B[i] + 3 * C[i]) */",
+            f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
     size_t n = (vlen / sizeof(uint64_t)) / 3;
     if (n < 64) n = 64;
     uint64_t *a = (uint64_t *)vbuf;
@@ -805,12 +1158,14 @@ static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
     }}
     return sum;
 }}
-"""
+""",
+        )
 
     if victim.kind == "page_table_walk":
-        return f"""
-/* Core 0: 跨百页稀疏页表探测 (探测 dTLB 容量与页表遍历阻塞) */
-static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+        return _wrap_opt(
+            "/* Core 0: 跨百页稀疏页表探测 (探测 dTLB 容量与页表遍历阻塞) */",
+            f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
     uint64_t sum = 0;
     for (int rep = 0; rep < {iters * 12}; ++rep) {{
         for (size_t off = 0; off < vlen; off += 4096) {{
@@ -821,12 +1176,14 @@ static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
     }}
     return sum;
 }}
-"""
+""",
+        )
 
     # Default: sliding_window_2d (disparity-like 2D window reduction)
-    return f"""
-/* Core 0: 2D 滑动窗口视差规约基准 (类 disparity 局部性复用与缓存容量敏感内核) */
-static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
+    return _wrap_opt(
+        "/* Core 0: 2D 滑动窗口视差规约基准 (类 disparity 局部性复用与缓存容量敏感内核) */",
+        f"""
+static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
     size_t half = vlen / 2;
     uint8_t *left = vbuf;
     uint8_t *right = vbuf + half;
@@ -852,7 +1209,8 @@ static uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
     }}
     return sad_acc;
 }}
-"""
+""",
+    )
 
 
 def generate_contention_c_source(spec: ContentionExperimentSpec) -> str:
@@ -860,10 +1218,16 @@ def generate_contention_c_source(spec: ContentionExperimentSpec) -> str:
     if spec.override_full_c_source.strip():
         return spec.override_full_c_source
 
-    sorted_cores = sorted(spec.interferers, key=lambda c: c.core_id)
+    victim_cid = max(0, int(getattr(spec.victim, "core_id", 0)))
+    dedup_by_cid: dict[int, CoreInterfererConfig] = {}
+    for c in spec.interferers:
+        if c.core_id != victim_cid:
+            dedup_by_cid[c.core_id] = c
+    sorted_cores = [dedup_by_cid[k] for k in sorted(dedup_by_cid.keys())]
     if not sorted_cores:
+        fallback_cid = 1 if victim_cid != 1 else 0
         sorted_cores = [
-            CoreInterfererConfig(core_id=1, enabled=True, primitive="cache", working_set_kb=1024, stride_bytes=64, access_mode="write")
+            CoreInterfererConfig(core_id=fallback_cid, enabled=True, primitive="cache", working_set_kb=1024, stride_bytes=64, access_mode="write")
         ]
 
     per_core_fns = "\n".join(_generate_core_interferer_fn(c) for c in sorted_cores)
@@ -884,7 +1248,7 @@ def generate_contention_c_source(spec: ContentionExperimentSpec) -> str:
  * Lab-Orchestrator Auto-Generated Multicore Contention Runner (C11, PMU-Free)
  * 实验名称: {spec.name}
  * 配对轮数: {spec.rounds} 轮 (每轮依次配对测量 Solo -> Idle-BG 调度开销 O -> Co-Run 争用耗时)
- * 被测核心: Core 0 ({spec.victim.kind}, working_set={spec.victim.working_set_kb}KiB, iters={spec.victim.iterations})
+ * 被测核心: Core {victim_cid} ({spec.victim.kind}, source={getattr(spec.victim, 'source_mode', 'real')}, working_set={spec.victim.working_set_kb}KiB, iters={spec.victim.iterations}, gcc_opt={sanitize_gcc_flags(spec.victim.compile_flags, '-O2')})
  */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -977,7 +1341,7 @@ static void *worker_entry(void *arg) {{
 }}
 
 int main(int argc, char **argv) {{
-    pin_current_thread(0);
+    pin_current_thread({victim_cid});
     int pmu_mode = 0; /* 0: normal paired rounds, 1: pmu-solo probe, 2: pmu-corun probe */
     if (argc >= 2 && strcmp(argv[1], "--pmu-solo") == 0) pmu_mode = 1;
     if (argc >= 2 && strcmp(argv[1], "--pmu-corun") == 0) pmu_mode = 2;
@@ -985,7 +1349,7 @@ int main(int argc, char **argv) {{
     size_t vlen = (size_t){spec.victim.working_set_kb} * 1024ULL;
     uint8_t *vbuf = (uint8_t *)aligned_alloc(4096, ((vlen + 4095ULL) / 4096ULL) * 4096ULL);
     if (!vbuf) {{
-        fprintf(stderr, "无法分配 Core 0 被测缓冲区 (%zu bytes)\\n", vlen);
+        fprintf(stderr, "无法分配 Core {victim_cid} 被测缓冲区 (%zu bytes)\\n", vlen);
         return 2;
     }}
     for (size_t i = 0; i < vlen; i += 64) vbuf[i] = (uint8_t)(i * 13u + 7u);
@@ -1308,12 +1672,13 @@ async def launch_contention_measurement(
 
                 # 2. 先执行纯时基配对测量，再可选执行独立 Solo vs Co-Run PMU 硬件计数器采样（确保计时零探针开销）
                 if spec.collect_pmu:
+                    pmu_vcid = max(0, int(getattr(spec.victim, "core_id", 0)))
                     pmu_ev_list = "cycles,instructions,cache-references,cache-misses,bus-cycles,dTLB-load-misses"
                     exec_cmd = (
                         f"{shlex.quote(work_dir)}/runner 2>&1; RC=$?; "
                         f"if [ $RC -eq 0 ] && command -v perf >/dev/null 2>&1; then "
-                        f"perf stat -C 0 -x, -e {pmu_ev_list} {shlex.quote(work_dir)}/runner --pmu-solo 2> {shlex.quote(work_dir)}/pmu_solo.csv || true; "
-                        f"perf stat -C 0 -x, -e {pmu_ev_list} {shlex.quote(work_dir)}/runner --pmu-corun 2> {shlex.quote(work_dir)}/pmu_corun.csv || true; "
+                        f"perf stat -C {pmu_vcid} -x, -e {pmu_ev_list} {shlex.quote(work_dir)}/runner --pmu-solo 2> {shlex.quote(work_dir)}/pmu_solo.csv || true; "
+                        f"perf stat -C {pmu_vcid} -x, -e {pmu_ev_list} {shlex.quote(work_dir)}/runner --pmu-corun 2> {shlex.quote(work_dir)}/pmu_corun.csv || true; "
                         f"echo '__PMU_SOLO_START__'; cat {shlex.quote(work_dir)}/pmu_solo.csv 2>/dev/null || true; echo '__PMU_SOLO_END__'; "
                         f"echo '__PMU_CORUN_START__'; cat {shlex.quote(work_dir)}/pmu_corun.csv 2>/dev/null || true; echo '__PMU_CORUN_END__'; "
                         f"fi; "
@@ -1380,6 +1745,7 @@ async def launch_contention_measurement(
                     slowdown_ratio=float(summary.get("slowdown_ratio") or 1.0),
                     pmu_solo=pmu_solo or None,
                     pmu_corun=pmu_corun or None,
+                    victim_core_id=max(0, int(getattr(spec.victim, "core_id", 0))),
                 )
                 bg_run.metrics_json = json.dumps(
                     {
@@ -1465,12 +1831,13 @@ async def generate_arm64_asm_listing(
         raise RuntimeError(f"实板 gcc -S 汇编提取失败: {out[:420]}")
 
     v = spec.victim
+    vcid_asm = max(0, int(getattr(v, "core_id", 0)))
     v_bytes = max(16384, v.working_set_kb * 1024)
     lines: list[str] = [
         "// ==========================================================================",
         "// Target ISA : ARMv8-A AArch64 (Cortex-A53 / Cortex-A72 / Cortex-A76)",
         "// Toolchain  : aarch64-linux-gnu-gcc -O2 -std=c11 -mcpu=cortex-a72 -pthread",
-        f"// Victim     : {v.kind} (working_set_kb={v.working_set_kb} KiB = {v_bytes} B, iters={v.iterations})",
+        f"// Victim     : [CPU {vcid_asm}] {v.kind} (working_set_kb={v.working_set_kb} KiB = {v_bytes} B, iters={v.iterations})",
         "// ABI Regs   : x0=buf/vbuf, x1=len/vlen, x2=phase_flag, x3=offset, x4=stride",
         "// ==========================================================================",
         "    .arch armv8-a",
@@ -1478,7 +1845,7 @@ async def generate_arm64_asm_listing(
         "    .text",
         "",
         "// --------------------------------------------------------------------------",
-        f"// [CPU 0] run_victim_once: vlen={v_bytes} ({v.working_set_kb} KiB), iterations={v.iterations}",
+        f"// [CPU {vcid_asm}] run_victim_once: vlen={v_bytes} ({v.working_set_kb} KiB), iterations={v.iterations}",
         "// --------------------------------------------------------------------------",
         "    .align 2",
         "    .type  run_victim_once, %function",

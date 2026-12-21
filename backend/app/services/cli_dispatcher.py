@@ -247,12 +247,27 @@ async def execute_lab_cli_command(
 
     if subcmd == "primitives":
         lines = [
-            f"{'KEY':<18} {'TARGET_HW':<28} {'DESCRIPTION'}",
-            "-" * 96,
+            f"{'KEY':<15} {'WS_VALID(KiB)':<14} {'STRIDE_VALID(B)':<16} {'REC_DEFAULT':<23} {'MODES':<28} {'LABEL'}",
+            "-" * 124,
         ]
         for p in PRIMITIVE_CATALOG:
-            lines.append(f"{p['key']:<18} {p['target_hw'][:27]:<28} {p['label']} — {p['desc']}")
-        lines.append("\nVictim CPU 0 Templates: " + ", ".join(f"{t['key']}({t['default_kb']}KiB)" for t in VICTIM_TEMPLATES))
+            pr = p.get("param_ranges") or {}
+            ws_r = pr.get("working_set_kb") or {}
+            st_r = pr.get("stride_bytes") or {}
+            md_r = pr.get("access_mode") or {}
+            du_r = pr.get("duty_pct") or {}
+            ws_txt = f"{ws_r.get('min', 64)}~{ws_r.get('max', 16384)}"
+            st_min, st_max = st_r.get("min", 64), st_r.get("max", 4096)
+            st_txt = f"{st_min} (fixed)" if st_min == st_max else f"{st_min}~{st_max}"
+            rec_txt = f"{ws_r.get('default', 1024)}K/{st_r.get('default', 64)}B/{du_r.get('default', 100)}%"
+            md_txt = "/".join(md_r.get("options") or ["write"])
+            lines.append(
+                f"{p['key']:<15} {ws_txt:<14} {st_txt:<16} {rec_txt:<23} {md_txt:<28} {p['label']}"
+            )
+        lines.append(
+            "\nVictim CPU 0 Bounds: working_set_kb=32~65536 KiB, iterations=1~500, rounds=3~20 | Templates: "
+            + ", ".join(f"{t['key']}({t['default_kb']}KiB)" for t in VICTIM_TEMPLATES)
+        )
         return {"command": raw_line, "exit_code": 0, "output_lang": "text", "output": "\n".join(lines)}
 
     if subcmd == "presets":

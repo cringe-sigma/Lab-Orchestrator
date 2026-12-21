@@ -94,8 +94,9 @@ export function escapeHtml(raw: string): string {
 }
 
 function highlightCommentParams(commentText: string): string {
-  // Highlight [PARAM] and key=value hardware parameter annotations inside comments safely
-  const COMMENT_PARAM_RE = /(\[PARAM\]|\[[①②③④⑤]\]|\b(?:working_set|working_set_kb|row_stride|page_stride|stride|stride_bytes|duty|duty_pct|iters|iterations|vlen|len|PAGE_STRIDE|CACHE_LINE_STEP|PAGE_SIZE)\s*=\s*[A-Za-z0-9_.%+-]+)/g
+  // Highlight @param tags, [PARAM], and key=value hardware parameter annotations inside comments safely
+  const COMMENT_PARAM_RE =
+    /(@param\b|\[PARAM\]|\[TAG-PARAMS(?:-END)?\]|\[[①②③④⑤]\]|\b(?:default|min|max|step|unit|label|desc|rec|enum|working_set|working_set_kb|row_stride|page_stride|stride|stride_bytes|duty|duty_pct|iters|iterations|vlen|len|PAGE_STRIDE|CACHE_LINE_STEP|PAGE_SIZE)\s*=\s*(?:"[^"]*"|'[^']*'|[A-Za-z0-9_.%+-]+)|\benum\([^)]+\)|\[\s*-?\d+(?:\.\d+)?\s*(?:\.\.|~)\s*-?\d+(?:\.\d+)?\s*\])/g
   let out = ''
   let last = 0
   let m: RegExpExecArray | null
@@ -133,6 +134,20 @@ export interface HighlightResult {
   asmCount: number
 }
 
+function extractCodeDeclaredParamNames(code: string): Set<string> {
+  const names = new Set<string>()
+  const re1 = /^[ \t]*#[ \t]*define[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+[^\s/]+[ \t]*(?:\/\/|\/\*)[ \t]*@param\b/gm
+  let m: RegExpExecArray | null
+  while ((m = re1.exec(code)) !== null) {
+    names.add(m[1])
+  }
+  const re2 = /(?:\/\/|\/\*)[ \t]*@param[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b/gm
+  while ((m = re2.exec(code)) !== null) {
+    names.add(m[1])
+  }
+  return names
+}
+
 export function highlightCodeWithStats(
   code: string,
   lang: 'c' | 'asm' | 'sh' = 'c',
@@ -142,6 +157,8 @@ export function highlightCodeWithStats(
     return { html: '', paramCount: 0, keywordCount: 0, asmCount: 0 }
   }
   const dynParams = normalizeNumericSet(paramValues)
+  const declaredTagNames = lang === 'c' ? extractCodeDeclaredParamNames(code) : new Set<string>()
+  for (const tn of declaredTagNames) dynParams.add(tn)
   let html = ''
   let lastIdx = 0
   let paramCount = 0
@@ -159,7 +176,7 @@ export function highlightCodeWithStats(
 
     if (m[1] !== undefined || m[2] !== undefined) {
       // Block or line comment (for sh, # comments are handled separately below if needed)
-      if (tok.includes('[PARAM]') || /(?:working_set|stride|duty|iters)\s*=/.test(tok)) {
+      if (tok.includes('@param') || tok.includes('[PARAM]') || /(?:working_set|stride|duty|iters)\s*=/.test(tok)) {
         paramCount++
       }
       html += highlightCommentParams(tok)

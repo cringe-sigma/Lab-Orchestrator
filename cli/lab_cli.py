@@ -150,8 +150,22 @@ def _run_offline(subcmd: str, rest: list[str], use_color: bool) -> int:
 
     kv, bool_flags, _ = _extract_flags(rest)
     if subcmd == "primitives":
+        print(f"{'KEY':<15} {'WS_VALID(KiB)':<14} {'STRIDE_VALID(B)':<16} {'REC_DEFAULT':<23} {'MODES':<28} {'LABEL'}")
+        print("-" * 124)
         for p in PRIMITIVE_CATALOG:
-            print(f"{p['key']:<18} {p['target_hw']:<28} {p['label']}")
+            pr = p.get("param_ranges") or {}
+            ws_r = pr.get("working_set_kb") or {}
+            st_r = pr.get("stride_bytes") or {}
+            md_r = pr.get("access_mode") or {}
+            du_r = pr.get("duty_pct") or {}
+            ws_txt = f"{ws_r.get('min', 64)}~{ws_r.get('max', 16384)}"
+            st_min, st_max = st_r.get("min", 64), st_r.get("max", 4096)
+            st_txt = f"{st_min} (fixed)" if st_min == st_max else f"{st_min}~{st_max}"
+            rec_txt = f"{ws_r.get('default', 1024)}K/{st_r.get('default', 64)}B/{du_r.get('default', 100)}%"
+            md_txt = "/".join(md_r.get("options") or ["write"])
+            print(
+                f"{p['key']:<15} {ws_txt:<14} {st_txt:<16} {rec_txt:<23} {md_txt:<28} {p['label']}"
+            )
         return 0
     if subcmd == "presets":
         llc = int(kv.get("llc", "1024"))

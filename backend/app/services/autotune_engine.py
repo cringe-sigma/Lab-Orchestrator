@@ -25,6 +25,7 @@ from app.models.audit_log import record_audit_log
 from app.services.board_manager import board_manager
 from app.services.board_discovery import parse_hw_info_json
 from app.services.c_library_service import list_all_c_programs
+from app.services.code_param_tags import inject_tag_params_into_c_body
 from app.services.paper_analytics import analyze_tim_channel_coupling
 from app.services.scheduler import utc_now_naive, verify_board_exclusive_access
 
@@ -54,6 +55,7 @@ class AutoTuneLaunchRequest(BaseModel):
     suite_size_k: int = Field(default=6, ge=2, le=20)
     rounds_per_eval: int = Field(default=2, ge=1, le=6)
     seed: int = 42
+    program_tag_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 def _config_signature(cores: list[dict[str, Any]]) -> str:
@@ -316,7 +318,7 @@ def _build_parameterized_tuner_c(programs: list[dict[str, Any]], work_dir: str, 
         stype = p.get("source_type", "builtin")
 
         if stype in ("builtin", "c_snippet"):
-            body = p.get("c_code", "").strip()
+            body = inject_tag_params_into_c_body(p.get("c_code", "").strip(), p.get("tag_overrides"))
             prog_funcs.append(
                 f"""
 static uint64_t run_lib_prog_{idx}(uint8_t *vbuf, size_t vlen) {{
@@ -951,7 +953,13 @@ async def start_autotune_job(
 
     all_progs = await list_all_c_programs(db)
     by_key = {p["key"]: p for p in all_progs}
-    selected_progs = [by_key[k] for k in req.program_keys if k in by_key]
+    selected_progs = []
+    for k in req.program_keys:
+        if k in by_key:
+            p_copy = copy.deepcopy(by_key[k])
+            if req.program_tag_overrides and k in req.program_tag_overrides:
+                p_copy["tag_overrides"] = req.program_tag_overrides[k]
+            selected_progs.append(p_copy)
     if not selected_progs:
         raise HTTPException(status_code=400, detail="请至少在 C 程序基准库中勾选 1 个目标 C 程序")
 

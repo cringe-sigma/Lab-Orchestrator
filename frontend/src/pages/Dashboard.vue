@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { boardApi, experimentApi, bookingApi, type BoardData } from '../api/client'
-import { useUserStore } from '../store'
+import {
+  boardApi,
+  bookingApi,
+  contentionApi,
+  type BoardData,
+} from '../api/client'
 
-const user = useUserStore()
 const boards = ref<BoardData[]>([])
-const expCount = ref(0)
-const runningExpCount = ref(0)
+const contentionCount = ref(0)
+const batchCount = ref(0)
+const tuneCount = ref(0)
 const activeBookingCount = ref(0)
 const loading = ref(true)
 const loadError = ref('')
@@ -15,24 +19,51 @@ const onlineBoards = computed(() =>
   boards.value.filter((b) => b.status === 'online' || b.status === 'busy'),
 )
 const lockedCount = computed(() => boards.value.filter((b) => !!b.locked_by).length)
+const totalRuns = computed(() => contentionCount.value + batchCount.value + tuneCount.value)
+
+const quickModules = [
+  {
+    title: '逐核存储层次争用实测',
+    desc: '按 L1/LLC/TLB/AXI总线/DRAM行缓冲配置各核原语，实测实时任务 WCET 与净阻塞 ΔT',
+    to: '/contention',
+  },
+  {
+    title: '微架构参数矩阵扫描',
+    desc: '多基准任务 × 步长/工作集/占空比/核数梯度批跑，量化体系结构响应与时限余量',
+    to: { path: '/contention', query: { tab: 'batch' } },
+  },
+  {
+    title: '多通道异构争用调参',
+    desc: '针对嵌入式 C 基准库自动搜索跨微架构通道最坏实时减速包络套件',
+    to: { path: '/contention', query: { tab: 'autotune' } },
+  },
+  {
+    title: 'WCET 时序分布与 PMU 归因',
+    desc: '联合检验 ETP/ECDF 累积分布、实时截止时限余量 (Slack)、多核泳道与 PMU 硬件事件',
+    to: { path: '/contention', query: { tab: 'analytics' } },
+  },
+]
 
 async function fetchOverview() {
   loading.value = true
   loadError.value = ''
   try {
-    const [bRes, eRes, bkRes] = await Promise.all([
+    const [bRes, bkRes, cRes, batRes, tRes] = await Promise.all([
       boardApi.list(),
-      experimentApi.list(true),
       bookingApi.list(),
+      contentionApi.listRuns().catch(() => ({ data: [] })),
+      contentionApi.listBatchJobs().catch(() => ({ data: [] })),
+      contentionApi.listAutoTuneJobs().catch(() => ({ data: [] })),
     ])
     boards.value = bRes.data
-    expCount.value = eRes.data.length
-    runningExpCount.value = eRes.data.filter((e) => e.status === 'running').length
+    contentionCount.value = cRes.data.length
+    batchCount.value = batRes.data.length
+    tuneCount.value = tRes.data.length
     activeBookingCount.value = bkRes.data.filter(
       (bk) => bk.status === 'active' || bk.status === 'pending',
     ).length
   } catch (err: any) {
-    loadError.value = `加载总览数据失败：${err.response?.data?.detail || err.message}`
+    loadError.value = `读取节点状态失败：${err.response?.data?.detail || err.message}`
   } finally {
     loading.value = false
   }
@@ -42,137 +73,525 @@ onMounted(fetchOverview)
 </script>
 
 <template>
-  <div class="dashboard">
-    <div class="dash-head">
+  <div class="dash-root">
+    <!-- 顶部简洁标题与主操作 -->
+    <header class="dash-header">
       <div>
-        <h2>🔬 实验室总览工作台</h2>
-        <p class="welcome">欢迎回来，{{ user.userInfo?.display_name || user.userInfo?.username }}</p>
+        <h1>嵌入式实时性与多核体系结构实验总控台</h1>
+        <p class="dash-subtitle">管理 ARM 多核开发板锁频/绑核环境，开展片上共享存储层次（LLC / TLB / 总线 / DRAM 行缓冲）争用测量与实时任务 WCET 时限分析</p>
       </div>
-      <button class="btn-refresh" @click="fetchOverview" :disabled="loading">🔄 刷新态势</button>
-    </div>
+      <div class="dash-header-actions">
+        <button type="button" class="btn-ghost" :disabled="loading" @click="fetchOverview">
+          {{ loading ? '刷新中...' : '刷新状态' }}
+        </button>
+        <router-link to="/contention" class="btn-primary">开始争用实验 →</router-link>
+      </div>
+    </header>
 
-    <div v-if="loadError" class="err-banner">❌ {{ loadError }}</div>
+    <div v-if="loadError" class="err-strip">{{ loadError }}</div>
 
-    <div v-if="loading" class="loading">加载中...</div>
-
-    <template v-else>
-      <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-number">{{ boards.length }}</div>
-          <div class="stat-label">已纳管开发板</div>
+    <!-- 四格清爽大字号状态概览（鼠标悬停展示分项明细） -->
+    <section class="stat-cards">
+      <div class="stat-card rvs-tip-host">
+        <span class="stat-label">在线开发板 <span class="rvs-info-dot">悬停详情</span></span>
+        <div class="stat-value">
+          <strong class="ok">{{ onlineBoards.length }}</strong>
+          <small>/ {{ boards.length }} 台</small>
         </div>
-        <div class="stat-card online">
-          <div class="stat-number">{{ onlineBoards.length }}</div>
-          <div class="stat-label">
-            在线可用{{ lockedCount > 0 ? `（${lockedCount} 台独占中）` : '' }}
-          </div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-number">{{ expCount }}</div>
-          <div class="stat-label">
-            实验记录{{ runningExpCount > 0 ? `（${runningExpCount} 项运行中）` : '' }}
-          </div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-number">{{ activeBookingCount }}</div>
-          <div class="stat-label">进行中 / 待开始预约</div>
+        <div class="rvs-tip-pop">
+          <strong>节点连通性概览</strong>
+          <div class="rvs-tip-row"><span>已登记节点总数</span><span>{{ boards.length }} 台</span></div>
+          <div class="rvs-tip-row"><span>在线就绪节点</span><span>{{ onlineBoards.length }} 台</span></div>
+          <div class="rvs-tip-row"><span>离线或未响应</span><span>{{ Math.max(0, boards.length - onlineBoards.length) }} 台</span></div>
         </div>
       </div>
 
-      <!-- 在线板卡一键直达操作区 -->
-      <div class="live-boards-sec">
-        <h3>⚡ 在线开发板快速连板</h3>
-        <div v-if="onlineBoards.length === 0" class="empty-live">
-          当前暂无在线板卡，请前往 <router-link to="/boards">板子管理</router-link> 同步 SSH 配置或排查连接原因。
+      <div class="stat-card rvs-tip-host">
+        <span class="stat-label">当前排他占用</span>
+        <div class="stat-value">
+          <strong>{{ lockedCount }}</strong>
+          <small>台锁定中</small>
         </div>
-        <div v-else class="live-grid">
-          <div v-for="b in onlineBoards" :key="b.id" class="live-card">
-            <div class="lc-top">
-              <div>
-                <strong>{{ b.name }}</strong>
-                <span class="lc-host">{{ b.username ? b.username + '@' : '' }}{{ b.host || b.serial_port }}</span>
+        <div class="rvs-tip-pop">
+          <strong>排他静默保护机制</strong>
+          <div>锁定期间自动暂停后台 SSH 周期巡检，避免外部进程干扰微秒级配对计时。</div>
+        </div>
+      </div>
+
+      <div class="stat-card rvs-tip-host">
+        <span class="stat-label">累计争用实验 <span class="rvs-info-dot">分项</span></span>
+        <div class="stat-value">
+          <strong>{{ totalRuns }}</strong>
+          <small>组记录</small>
+        </div>
+        <div class="rvs-tip-pop">
+          <strong>历史实验归档构成</strong>
+          <div class="rvs-tip-row"><span>逐核单次精测</span><span>{{ contentionCount }} 组</span></div>
+          <div class="rvs-tip-row"><span>批量矩阵批跑</span><span>{{ batchCount }} 批</span></div>
+          <div class="rvs-tip-row"><span>自动调参套件</span><span>{{ tuneCount }} 项</span></div>
+        </div>
+      </div>
+
+      <div class="stat-card rvs-tip-host">
+        <span class="stat-label">活跃时段预约</span>
+        <div class="stat-value">
+          <strong>{{ activeBookingCount }}</strong>
+          <small>项排期</small>
+        </div>
+        <div class="rvs-tip-pop align-right">
+          <strong>多人防冲突预约</strong>
+          <div>团队成员可提前预约板卡独占测量窗口，避免多核争用实验互相干扰。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 当前接入开发板（高留白清爽卡片，悬停显示完整硬件与系统参数） -->
+    <section class="dash-section">
+      <div class="sec-head">
+        <h2>接入开发板</h2>
+        <router-link to="/boards" class="sec-link">设备维护与 SSH 同步 →</router-link>
+      </div>
+
+      <div v-if="loading" class="empty-box">正在读取开发板状态...</div>
+      <div v-else-if="boards.length === 0" class="empty-box">
+        暂未接入开发板，请前往 <router-link to="/boards">开发板管理</router-link> 同步 SSH 配置。
+      </div>
+      <div v-else class="board-grid">
+        <div v-for="b in boards" :key="b.id" class="board-card" :class="b.status">
+          <div class="bc-top">
+            <div class="bc-title rvs-tip-host">
+              <span class="status-dot" :class="b.status"></span>
+              <h3>{{ b.name }}</h3>
+              <span class="bc-host">{{ b.username ? `${b.username}@` : '' }}{{ b.host || b.serial_port }}</span>
+              <span class="rvs-info-dot">硬件详情</span>
+              <div class="rvs-tip-pop">
+                <strong>{{ b.hw_info?.model || b.name }}</strong>
+                <div class="rvs-tip-row"><span>连接方式</span><span>{{ b.conn_type.toUpperCase() }} (端口 {{ b.port || 22 }})</span></div>
+                <div class="rvs-tip-row"><span>拓扑核数</span><span>{{ b.hw_info?.cpu_cores || 4 }} 核 (1 受测 + {{ Math.max(1, (b.hw_info?.cpu_cores || 4) - 1) }} 干扰)</span></div>
+                <div class="rvs-tip-row"><span>共享末级缓存</span><span>{{ b.hw_info?.llc_kb || 1024 }} KiB</span></div>
+                <div class="rvs-tip-row"><span>系统负载 LoadAvg</span><span>{{ b.hw_info?.load_avg || '0.00' }}</span></div>
               </div>
-              <span class="lc-badge" :class="b.status">
-                {{ b.locked_by ? `🔒 ${b.locked_by_name || '独占中'}` : '🟢 空闲就绪' }}
-              </span>
             </div>
-            <div class="lc-tele" v-if="b.hw_info">
-              <span v-if="b.hw_info.model">{{ b.hw_info.model }}</span>
-              <span v-if="b.hw_info.temp_c !== undefined">🌡️ {{ b.hw_info.temp_c }}°C</span>
-              <span v-if="b.hw_info.governor">⚡ {{ b.hw_info.governor }}</span>
-              <span v-if="b.hw_info.llc_kb">LLC {{ b.hw_info.llc_kb }} KiB</span>
+            <span class="status-pill" :class="{ online: b.status === 'online', locked: !!b.locked_by }">
+              {{
+                b.locked_by
+                  ? `${b.locked_by_name || '成员'}占用中`
+                  : b.status === 'online'
+                    ? '在线空闲'
+                    : '离线'
+              }}
+            </span>
+          </div>
+
+          <div class="bc-metrics">
+            <div class="bcm-item">
+              <span>处理器</span>
+              <strong>{{ b.hw_info?.cpu_cores || 4 }} 核 ({{ b.hw_info?.arch || 'ARM64' }})</strong>
             </div>
-            <div class="lc-actions">
-              <router-link
-                v-if="b.conn_type === 'ssh'"
-                :to="'/ssh-terminal/' + b.id"
-                class="btn-go primary"
-              >
-                💻 打开 SSH 终端
-              </router-link>
-              <router-link
-                v-else-if="b.conn_type === 'serial'"
-                :to="'/terminal/' + b.id"
-                class="btn-go primary"
-              >
-                🖥️ 打开串口终端
-              </router-link>
-              <router-link to="/contention" class="btn-go accent">⚡ 多核干扰测量</router-link>
-              <router-link to="/experiments" class="btn-go">🧪 通用实验</router-link>
-              <router-link to="/ai-agent" class="btn-go">🤖 AI 助手诊断</router-link>
+            <div class="bcm-item">
+              <span>共享 LLC</span>
+              <strong>{{ b.hw_info?.llc_kb || 1024 }} KiB</strong>
             </div>
+            <div class="bcm-item">
+              <span>调频策略</span>
+              <strong :class="{ ok: b.hw_info?.governor === 'performance' }">
+                {{ b.hw_info?.governor || '—' }}
+              </strong>
+            </div>
+            <div class="bcm-item">
+              <span>核心温度</span>
+              <strong :class="{ warn: (b.hw_info?.temp_c || 0) >= 65 }">
+                {{ b.hw_info?.temp_c !== undefined ? `${b.hw_info.temp_c} °C` : '—' }}
+              </strong>
+            </div>
+          </div>
+
+          <div class="bc-actions">
+            <router-link to="/contention" class="btn-card primary">进入争用实验</router-link>
+            <router-link
+              v-if="b.conn_type === 'ssh'"
+              :to="'/ssh-terminal/' + b.id"
+              class="btn-card"
+            >
+              SSH 终端
+            </router-link>
+            <router-link
+              v-else-if="b.conn_type === 'serial'"
+              :to="'/terminal/' + b.id"
+              class="btn-card"
+            >
+              串口终端
+            </router-link>
+            <router-link :to="{ path: '/contention', query: { tab: 'batch' } }" class="btn-card">
+              批量批跑
+            </router-link>
           </div>
         </div>
       </div>
+    </section>
 
-      <div class="quick-links">
-        <h3>功能导航</h3>
-        <div class="links-grid">
-          <router-link to="/contention" class="quick-card">⚡ 多核干扰编排与可视化</router-link>
-          <router-link to="/boards" class="quick-card">📟 板子自动维护中心</router-link>
-          <router-link to="/calendar" class="quick-card">📅 预约排期日历</router-link>
-          <router-link to="/manual" class="quick-card">📖 产品特性与使用手册</router-link>
-        </div>
+    <!-- 四个清晰宽敞的常用实验入口 -->
+    <section class="dash-section">
+      <div class="sec-head">
+        <h2>快速入口</h2>
+        <router-link to="/manual" class="sec-link">查看图文使用手册 →</router-link>
       </div>
-    </template>
+
+      <div class="quick-grid">
+        <router-link v-for="qm in quickModules" :key="qm.title" :to="qm.to" class="quick-card">
+          <div class="qc-top">
+            <h3>{{ qm.title }}</h3>
+            <span class="qc-arrow">→</span>
+          </div>
+          <p>{{ qm.desc }}</p>
+        </router-link>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.dash-head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 18px; }
-h2 { margin-bottom: 4px; }
-.welcome { color: #718096; font-size: 14px; }
-.btn-refresh { background: #fff; border: 1px solid #d0d7de; padding: 6px 14px; border-radius: 6px; font-size: 13px; cursor: pointer; }
-.err-banner { background: #fdecea; color: #b71c1c; border: 1px solid #f5c6cb; padding: 10px 14px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; }
-.loading { text-align: center; padding: 40px; color: #888; }
+.dash-root {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  max-width: 1280px;
+}
 
-.stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 28px; }
-.stat-card { background: #fff; padding: 22px 16px; border-radius: 10px; text-align: center; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06); }
-.stat-card.online .stat-number { color: #27ae60; }
-.stat-number { font-size: 30px; font-weight: 700; color: #1a1a2e; }
-.stat-label { font-size: 13px; color: #666; margin-top: 4px; }
+.dash-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+}
+.dash-header h1 {
+  font-size: 21px;
+  font-weight: 700;
+  color: #1e293b;
+  letter-spacing: -0.2px;
+}
+.dash-subtitle {
+  font-size: 13.5px;
+  color: #556272;
+  margin-top: 4px;
+}
+.dash-header-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
 
-.live-boards-sec { margin-bottom: 28px; }
-.live-boards-sec h3, .quick-links h3 { margin-bottom: 12px; font-size: 16px; color: #1a1a2e; }
-.empty-live { background: #fff; padding: 20px; border-radius: 10px; font-size: 13px; color: #666; }
-.live-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
-.live-card { background: #fff; border: 1px solid #e6ebf2; border-radius: 10px; padding: 16px 18px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05); display: flex; flex-direction: column; gap: 10px; }
-.lc-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.lc-host { margin-left: 8px; font-family: 'Consolas', monospace; font-size: 12px; color: #666; }
-.lc-badge { font-size: 12px; padding: 2px 9px; border-radius: 10px; font-weight: 600; background: #d4edda; color: #155724; }
-.lc-badge.busy { background: #fff3cd; color: #856404; }
-.lc-tele { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: #4a5568; background: #f8fafd; padding: 7px 10px; border-radius: 6px; }
-.lc-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.btn-go { text-decoration: none; font-size: 12px; padding: 6px 12px; border-radius: 6px; border: 1px solid #d0d7de; color: #2d3748; background: #fff; font-weight: 500; }
-.btn-go.primary { background: #1a1a2e; color: #fff; border-color: #1a1a2e; font-weight: 600; }
-.btn-go.accent { background: #ecfdf5; color: #065f46; border-color: #6ee7b7; font-weight: 700; }
+.btn-primary {
+  background: #2b4c7e;
+  color: #ffffff;
+  border: 1px solid #24406b;
+  padding: 8px 16px;
+  border-radius: 3px;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.btn-primary:hover {
+  background: #203a61;
+}
+.btn-ghost {
+  background: #f8fafc;
+  color: #2b3440;
+  border: 1px solid #c3cdd9;
+  padding: 8px 14px;
+  border-radius: 3px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-ghost:hover:not(:disabled) {
+  background: #eef2f7;
+}
 
-.links-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
-.quick-card { background: #fff; padding: 20px; border-radius: 10px; text-align: center; text-decoration: none; color: #333; font-size: 14px; font-weight: 600; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06); transition: transform 0.2s, box-shadow 0.2s; }
-.quick-card:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1); }
+.err-strip {
+  background: #f6eceb;
+  border: 1px solid #ddbdbc;
+  color: #7f2d2a;
+  padding: 10px 14px;
+  border-radius: 3px;
+  font-size: 13px;
+}
 
+/* 四格状态卡：大字号、充足留白 */
+.stat-cards {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+}
 @media (max-width: 900px) {
-  .stats-grid, .links-grid { grid-template-columns: repeat(2, 1fr); }
-  .live-grid { grid-template-columns: 1fr; }
+  .stat-cards {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+.stat-card {
+  background: #fbfcfd;
+  border: 1px solid #c9d2de;
+  border-top: 2px solid #2b4c7e;
+  border-radius: 3px;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.stat-label {
+  font-size: 13px;
+  color: #556272;
+  font-weight: 600;
+}
+.stat-value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.stat-value strong {
+  font-size: 28px;
+  font-weight: 700;
+  color: #1e293b;
+  font-family: 'Consolas', 'Segoe UI', sans-serif;
+  line-height: 1;
+}
+.stat-value strong.ok {
+  color: #2e6258;
+}
+.stat-value small {
+  font-size: 13px;
+  color: #64748b;
+}
+
+/* 分区容器 */
+.dash-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sec-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.sec-head h2 {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #1e293b;
+}
+.sec-link {
+  font-size: 13px;
+  font-weight: 600;
+  color: #2b4c7e;
+  text-decoration: none;
+}
+.sec-link:hover {
+  text-decoration: underline;
+}
+
+.empty-box {
+  background: #fbfcfd;
+  border: 1px dashed #c3cdd9;
+  padding: 28px;
+  text-align: center;
+  color: #556272;
+  font-size: 13.5px;
+  border-radius: 3px;
+}
+
+/* 开发板卡片网格 */
+.board-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 16px;
+}
+@media (max-width: 640px) {
+  .board-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.board-card {
+  background: #fbfcfd;
+  border: 1px solid #c9d2de;
+  border-radius: 3px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.board-card.offline {
+  opacity: 0.78;
+}
+.bc-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.bc-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bc-title h3 {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #1e293b;
+}
+.bc-host {
+  font-family: 'Consolas', monospace;
+  font-size: 12.5px;
+  color: #556272;
+  background: #eef2f6;
+  padding: 2px 8px;
+  border-radius: 2px;
+}
+.status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+.status-dot.online {
+  background: #2e6258;
+}
+.status-dot.busy {
+  background: #876240;
+}
+.status-pill {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 2px;
+  background: #eef2f6;
+  color: #556272;
+}
+.status-pill.online {
+  background: #e8f2ef;
+  color: #2e6258;
+}
+.status-pill.locked {
+  background: #f5efe6;
+  color: #7c5829;
+}
+
+.bc-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  background: #f2f5f9;
+  border: 1px solid #dce3ec;
+  border-radius: 2px;
+  padding: 12px 14px;
+}
+@media (max-width: 640px) {
+  .bc-metrics {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+.bcm-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bcm-item span {
+  font-size: 11.5px;
+  color: #64748b;
+}
+.bcm-item strong {
+  font-size: 13.5px;
+  color: #1e293b;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.bcm-item strong.ok {
+  color: #2e6258;
+}
+.bcm-item strong.warn {
+  color: #823832;
+}
+
+.bc-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.btn-card {
+  background: #f4f7fa;
+  border: 1px solid #c3cdd9;
+  color: #2b3440;
+  padding: 6px 13px;
+  border-radius: 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.btn-card:hover {
+  background: #e8eef5;
+  border-color: #9aa7b8;
+}
+.btn-card.primary {
+  background: #2b4c7e;
+  border-color: #2b4c7e;
+  color: #ffffff;
+}
+.btn-card.primary:hover {
+  background: #203a61;
+}
+
+/* 快速入口四卡片 */
+.quick-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+}
+@media (max-width: 1024px) {
+  .quick-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@media (max-width: 560px) {
+  .quick-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.quick-card {
+  background: #fbfcfd;
+  border: 1px solid #c9d2de;
+  border-radius: 3px;
+  padding: 16px 18px;
+  text-decoration: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.15s, background 0.15s;
+}
+.quick-card:hover {
+  border-color: #2b4c7e;
+  background: #f4f8fc;
+}
+.qc-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.qc-top h3 {
+  font-size: 15px;
+  font-weight: 700;
+  color: #1e293b;
+}
+.qc-arrow {
+  color: #2b4c7e;
+  font-weight: 700;
+  font-size: 14px;
+}
+.quick-card p {
+  font-size: 13px;
+  color: #556272;
+  line-height: 1.5;
 }
 </style>

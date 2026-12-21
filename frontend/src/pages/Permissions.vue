@@ -56,7 +56,7 @@ const sourceLabel: Record<string,string> = { role:'角色默认', grant:'额外�
 
 <template>
   <div class="perm-page">
-    <h2>🔐 权限管理</h2>
+    <h2>权限与角色</h2>
 
     <div v-if="loading" class="loading">加载中...</div>
 
@@ -86,7 +86,7 @@ const sourceLabel: Record<string,string> = { role:'角色默认', grant:'额外�
           <div v-for="d in data.details" :key="d.key" class="perm-row" :class="{ 'has-perm': d.has, 'no-perm': !d.has }">
             <span class="perm-key">{{ d.key }}</span>
             <span>{{ d.label }}</span>
-            <span>{{ d.has ? '✅' : '❌' }}</span>
+            <span>{{ d.has ? '已具备' : '未具备' }}</span>
             <span class="source-tag" :class="d.source||''">{{ sourceLabel[d.source||''] || '—' }}</span>
           </div>
         </div>
@@ -149,16 +149,16 @@ const sourceLabel: Record<string,string> = { role:'角色默认', grant:'额外�
 <style scoped>
 .role-card { display:flex; align-items:center; gap:16px; }
 .role-badge { padding:6px 16px; border-radius:20px; font-size:14px; font-weight:600; }
-.role-badge.admin { background:#1a1a2e; color:#fff; }
+.role-badge.admin { background:#2b4c7e; color:#fff; }
 .role-badge.user { background:#d4edda; color:#155724; }
 .role-badge.viewer { background:#e2e3e5; color:#383d41; }
 .role-desc { color:#666; font-size:14px; }
 
-.tabs { display:flex; gap:4px; margin:16px 0; background:#fff; padding:4px; border-radius:8px; box-shadow:0 1px 4px rgba(0,0,0,.06); }
-.tabs button { flex:1; padding:10px; border:none; background:transparent; border-radius:6px; font-size:14px; cursor:pointer; color:#666; }
-.tabs button.active { background:#1a1a2e; color:#fff; }
+.tabs { display:flex; gap:4px; margin:14px 0; background:#f1f4f8; border:1px solid #c8d1dd; padding:4px; border-radius:3px; }
+.tabs button { flex:1; padding:8px; border:none; background:transparent; border-radius:2px; font-size:13px; font-weight:600; cursor:pointer; color:#475569; }
+.tabs button.active { background:#2b4c7e; color:#fff; }
 
-.card { background:#fff; border-radius:10px; padding:20px; box-shadow:0 1px 4px rgba(0,0,0,.06); margin-bottom:12px; }
+.card { background:#fbfcfd; border:1px solid #cfd6e0; border-radius:3px; padding:14px 16px; margin-bottom:12px; }
 
 .perm-table { display:flex; flex-direction:column; }
 .perm-row { display:grid; grid-template-columns: 200px 1fr 60px 100px; padding:10px 0; border-bottom:1px solid #f0f0f0; font-size:14px; align-items:center; }
@@ -180,7 +180,7 @@ const sourceLabel: Record<string,string> = { role:'角色默认', grant:'额外�
 .form-group label { font-size:13px; color:#666; }
 .form-group select,.form-group textarea { padding:8px 10px; border:1px solid #ddd; border-radius:6px; font-size:14px; }
 
-.btn-primary { background:#1a1a2e; color:#fff; border:none; padding:10px 20px; border-radius:6px; cursor:pointer; font-size:14px; }
+.btn-primary { background:#2b4c7e; color:#fff; border:none; padding:8px 18px; border-radius:3px; cursor:pointer; font-size:13px; font-weight:600; }
 .btn-primary:disabled { background:#ccc; cursor:not-allowed; }
 .success { color:#27ae60; font-size:14px; }
 .error { color:#e74c3c; font-size:14px; }

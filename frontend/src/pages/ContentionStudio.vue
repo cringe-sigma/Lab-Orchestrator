@@ -1,15 +1,33 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AutoTunePanel from '../components/AutoTunePanel.vue'
 import BatchRunnerPanel from '../components/BatchRunnerPanel.vue'
+import MultiBoardScenarioPanel from '../components/MultiBoardScenarioPanel.vue'
 import DataWorkbookPanel from '../components/DataWorkbookPanel.vue'
 import MultiChartGallery from '../components/MultiChartGallery.vue'
 import PaperAnalyticsPanel from '../components/PaperAnalyticsPanel.vue'
 import PmuResourceDiagram from '../components/PmuResourceDiagram.vue'
 import InterferenceCodeVisualizer from '../components/InterferenceCodeVisualizer.vue'
 import HighlightedCodePane from '../components/HighlightedCodePane.vue'
+import CodeParamTagsBar from '../components/CodeParamTagsBar.vue'
+import GccOptInspector from '../components/GccOptInspector.vue'
 import LinuxCliConsole from '../components/LinuxCliConsole.vue'
+import ParamImpactExplorer from '../components/ParamImpactExplorer.vue'
+import SchemeLibraryDrawer from '../components/SchemeLibraryDrawer.vue'
+import ContentionStepDirectory, { type GuideStepItem } from '../components/ContentionStepDirectory.vue'
+import ManualEnvProtocolStage from '../components/ManualEnvProtocolStage.vue'
+import { getPrimitiveParamSpec, type PrimitiveParamSpec } from '../utils/primitiveRanges'
+import { buildDefaultTagValues, parseCodeParamTags } from '../utils/codeParamTags'
+import {
+  SHARED_RESOURCE_OPTIONS,
+  filterAndSortPrograms,
+  formatCompatHoverTip,
+  matchesCompatPreset,
+  resolveProgramMeta,
+  sharedResourceTone,
+  type CompatFilterPreset,
+} from '../utils/programLibraryFilter'
 import {
   boardApi,
   contentionApi,
@@ -21,13 +39,17 @@ import {
   type PmuResourceTopology,
   type BatchQueuedConfig,
   type DataLedgerRow,
+  type ContentionSchemeItem,
+  type CProgramLibraryItem,
 } from '../api/client'
 
 const route = useRoute()
-type StudioTabKey = 'manual' | 'batch' | 'autotune' | 'analytics' | 'workbook' | 'cli'
+const router = useRouter()
+type StudioTabKey = 'manual' | 'batch' | 'autotune' | 'multiboard' | 'analytics' | 'workbook' | 'cli'
 function resolveTabFromQuery(q: unknown): StudioTabKey {
   if (q === 'batch') return 'batch'
   if (q === 'autotune') return 'autotune'
+  if (q === 'multiboard') return 'multiboard'
   if (q === 'analytics') return 'analytics'
   if (q === 'workbook') return 'workbook'
   if (q === 'cli') return 'cli'
@@ -39,13 +61,33 @@ const studioTab = ref<StudioTabKey>(
 watch(
   () => route.query.tab,
   (q) => {
-    if (q) studioTab.value = resolveTabFromQuery(q)
+    const next = resolveTabFromQuery(q)
+    if (studioTab.value !== next) studioTab.value = next
   },
 )
+watch(studioTab, (tab) => {
+  const curQ = resolveTabFromQuery(route.query.tab)
+  if (tab !== curQ) {
+    router.replace({
+      path: '/contention',
+      query: tab === 'manual' ? {} : { tab },
+    })
+  }
+})
 const batchQueue = ref<BatchQueuedConfig[]>([])
 const selectedAutoTuneMode = ref<string>('mucotest_suite')
-const manualChartMode = ref<'standard' | 'gallery'>('standard')
+const manualChartMode = ref<'split' | 'standard' | 'gallery'>('split')
 const singleRoundSubChart = ref<'trace' | 'ecdf' | 'box'>('trace')
+const splitInspectorTab = ref<'etp' | 'ecdf_overlay' | 'trace_overlay' | 'decomp'>('etp')
+const splitEtpMode = ref<'hist' | 'kde' | 'cdf'>('hist')
+const splitZoomKey = ref<'full' | 'solo' | 'corun'>('full')
+const splitDecompNorm = ref<boolean>(false)
+const studioFullscreenChart = ref<boolean>(false)
+const overlayRunIds = ref<number[]>([])
+const etpHoverMs = ref<number | null>(null)
+const cursorAMs = ref<number | null>(null)
+const cursorBMs = ref<number | null>(null)
+const OVERLAY_PALETTE = ['#2f5568', '#b8624b', '#386b5e', '#675c87', '#87653e', '#4b768c', '#526071']
 const collectPmu = ref(false)
 const appliedTuneToast = ref('')
 
@@ -54,22 +96,59 @@ const selectedBoardId = ref<number>(0)
 const runName = ref('RPi4 三核异构共享存储争用实测')
 const rounds = ref<number>(6)
 
-// 目录与自适应预设
-const primitives = ref<Array<{ key: string; label: string; color: string; target_hw: string; desc: string }>>([])
-const victimTemplates = ref<Array<{ key: string; label: string; default_kb: number; default_iters: number; channels: string[] }>>([])
-const presets = ref<ContentionPreset[]>([])
+// 目录与自适应预设（提供前端内置兜底，保证即使后端重启瞬间或离线时各下拉框与各核卡片也绝不为空）
+const FALLBACK_PRIMITIVES = [
+  { key: 'cache', label: 'Cache 共享缓存写替换', color: '#b91c1c', target_hw: '共享末级缓存 (LLC)', desc: '按缓存行步长持续写入工作集，替换共享末级缓存 (LLC)' },
+  { key: 'memory', label: 'Memory 内存连续带宽流', color: '#1d4ed8', target_hw: '片上内存总线与内存控制器', desc: '以 ≥2×C_LLC 大工作集顺序连续读写占满内存控制器队列' },
+  { key: 'row_buffer', label: 'DRAM 行缓冲冲突 (Row Buffer)', color: '#b45309', target_hw: 'DRAM Bank 与行缓冲', desc: '跨越 DRAM 行边界交替读写同一 Bank 不同行' },
+  { key: 'tlb', label: 'TLB 跨页访问 (Page Walk)', color: '#6d28d9', target_hw: 'MMU / TLB 页表缓存', desc: '以 4KiB 页面步长跨越数百个内存页触发页表查询' },
+  { key: 'ss_ptr_chase', label: '随机链表指针追逐 (Pointer Chasing)', color: '#92400e', target_hw: 'LLC 缓存缺失队列', desc: '构造随机单环链表依序解引用抑制硬件预取器' },
+  { key: 'bus_coherency', label: '多线程原子操作与缓存一致性', color: '#0369a1', target_hw: '多核缓存一致性互连总线', desc: '多核对共享缓存行并发执行原子读改写' },
+  { key: 'tim_duty_mixer', label: '按占空比混合访存 (Duty Cycle)', color: '#0f766e', target_hw: '共享缓存与内存带宽', desc: '通过占空比 (10%~100%) 调节共享内存带宽占用比例' },
+  { key: 'asm_micro', label: 'ARM64 缓存行刷新汇编 (dc civac)', color: '#be185d', target_hw: 'CPU 缓存刷新与内存屏障队列', desc: '使用 ARM64 dc civac 缓存刷新与内存屏障指令' },
+  { key: 'custom_c', label: '自定义 C / 内联汇编代码', color: '#334155', target_hw: '自定义访存与汇编循环', desc: '直接为该后台核心编写 C11 或内联汇编循环体' },
+]
 
-// Core 0 被测程序配置
+const FALLBACK_VICTIMS = [
+  { key: 'sliding_window_2d', label: '二维滑动窗口计算 (LLC 缓存容量与写回敏感)', default_kb: 1024, default_iters: 4, channels: ['LLC 缓存容量', '脏缓存行写回'] },
+  { key: 'pointer_chase_lat', label: '随机链表指针追逐 (DRAM 行缓冲与访存延迟敏感)', default_kb: 2048, default_iters: 12, channels: ['DRAM 行缓冲', 'LLC 缓存缺失延迟'] },
+  { key: 'stream_triad', label: '连续数组流读写 Stream (内存带宽敏感)', default_kb: 4096, default_iters: 16, channels: ['片上内存总线带宽', 'DRAM 读写队列'] },
+  { key: 'page_table_walk', label: '跨页稀疏内存访问 (TLB 页表缓存敏感)', default_kb: 4096, default_iters: 45, channels: ['L1/L2 TLB', '页表遍历 (Page Walk)'] },
+  { key: 'custom_c', label: '自定义编写 CPU 0 被测 C 代码', default_kb: 1024, default_iters: 15, channels: ['用户自定义访存循环'] },
+  { key: 'shell_cmd', label: '运行板端可执行程序 (taskset -c 0)', default_kb: 1024, default_iters: 1, channels: ['外部应用程序端到端耗时'] },
+]
+
+const primitives = ref<Array<{ key: string; label: string; color: string; target_hw: string; desc: string }>>([...FALLBACK_PRIMITIVES])
+const victimTemplates = ref<Array<{ key: string; label: string; default_kb: number; default_iters: number; channels: string[] }>>([...FALLBACK_VICTIMS])
+const presets = ref<ContentionPreset[]>([])
+const cLibraryPrograms = ref<CProgramLibraryItem[]>([])
+const quickLibImportKey = ref<string>('')
+const importedVictimTitle = ref<string>('')
+
+// 被测计时核配置（支持任意物理核 core_id = 0..N-1，支持真实程序或合成原语探针）
+const frameworkProfile = ref<'mucotest' | 'tim' | 'polyrhythm' | 'slow_steady' | 'real_corun'>('mucotest')
+
 const victim = ref<VictimWorkloadSpec>({
+  core_id: 0,
+  source_mode: 'real',
   kind: 'sliding_window_2d',
+  prog_key: '',
+  prog_label: '',
   working_set_kb: 1024,
   iterations: 4,
-  custom_c_code: `/* vbuf: 已对齐内存指针, vlen: 字节长度, checksum: 防止编译器死代码消除 */
-for (size_t i = 0; i + 64 < vlen; i += 64) {
-    vbuf[i] = (uint8_t)(vbuf[i] + vbuf[i + 32] + 1);
+  stride_bytes: 64,
+  access_mode: 'write',
+  duty_pct: 100,
+  compile_flags: '-O2',
+  custom_c_code: `#define WIN_STEP 64 // @param enum(32,64,128,256) default=64 unit="B" label="滑动步长" desc="控制缓存行空间局部性访问步幅"
+#define NEIGHBOR_OFF 32 // @param [8..128] step=8 unit="B" label="邻域复用偏移" desc="窗口内二次读取偏移"
+/* vbuf: 已对齐内存指针, vlen: 字节长度, checksum: 防止编译器死代码消除 */
+for (size_t i = 0; i + 128 < vlen; i += WIN_STEP) {
+    vbuf[i] = (uint8_t)(vbuf[i] + vbuf[i + NEIGHBOR_OFF] + 1);
     checksum += vbuf[i];
 }`,
   shell_command: '',
+  tag_params: { WIN_STEP: 64, NEIGHBOR_OFF: 32 },
 })
 
 // Core 1..N-1 后台干扰核配置
@@ -88,21 +167,194 @@ const useCustomFullSource = ref(false)
 const loadingCode = ref(false)
 const loadingAsm = ref(false)
 
-// 各干扰核与被测核的可展开代码机理直观图示开关 (默认展开 Core 1 便于直观查看)
-const expandedCoreVisuals = ref<Record<number, boolean>>({ 1: true })
+// 各干扰核与被测核的可展开代码机理直观图示开关 (默认收起保持首屏四核总览紧凑，按需一键展开)
+// 右侧主观测舞台无框标签页 ('env_proto' | 'timing' | 'code_cfg' | 'topology' | 'charts' | 'cli')
+type StageViewKey = 'env_proto' | 'timing' | 'code_cfg' | 'topology' | 'charts' | 'cli'
+const stageView = ref<StageViewKey>('env_proto')
+const envProtoFocus = ref<'env' | 'launch'>('env')
+const probingBoardTelemetry = ref(false)
+
+// 非强制目录步骤引导状态（支持任意步骤随时自由点击跳转、也可一键收起操作条）
+const manualStep = ref<number>(1)
+const subTabStep = ref<Record<string, number>>({
+  autotune: 1,
+  batch: 1,
+  multiboard: 1,
+})
+const guideDetailExpanded = ref<boolean>(
+  typeof localStorage !== 'undefined' ? localStorage.getItem('lo_step_guide_open') === '1' : false,
+)
+
+function toggleGuideDetail() {
+  guideDetailExpanded.value = !guideDetailExpanded.value
+  try {
+    localStorage.setItem('lo_step_guide_open', guideDetailExpanded.value ? '1' : '0')
+  } catch {}
+}
+const inspectedCoreId = ref<number | 'gcc_opt' | 'full_asm' | 'full_c' | 'atlas'>(0)
+
+function openCodeStageForCore(target: number | 'gcc_opt' | 'full_asm' | 'full_c' | 'atlas') {
+  inspectedCoreId.value = target
+  stageView.value = 'code_cfg'
+  if (target === 'full_asm' || target === 'full_c') {
+    codeDrawerMode.value = target === 'full_asm' ? 'c_asm' : 'c_diff'
+    refreshCodePreview()
+  }
+}
+
+const expandedCoreVisuals = ref<Record<number, boolean>>({})
+const showTopologyDrawer = ref(false)
+const benchLeftTab = ref<'rounds' | 'runs'>('rounds')
 const showPrimitiveAtlas = ref(false)
+const showParamImpactCharts = ref(false)
+const showPmuDiagram = ref(false)
+const showSchemeDrawer = ref(false)
+const schemeDrawerRef = ref<InstanceType<typeof SchemeLibraryDrawer> | null>(null)
+const schemeCounts = ref({ all: 0, mine: 0, shared_to_me: 0, platform: 0 })
+const savedSchemesList = ref<ContentionSchemeItem[]>([])
 const atlasPrimitiveKey = ref<string>('cache')
 
+// 左侧多核共享存储层次拓扑交互选中状态 ('all' | 'cpu0'..'cpu3' | 'tlb' | 'llc' | 'bus' | 'dram')
+type TopoSelectKey = 'all' | 'cpu0' | 'cpu1' | 'cpu2' | 'cpu3' | 'tlb' | 'llc' | 'bus' | 'dram'
+const selectedTopoNode = ref<TopoSelectKey>('all')
+
+function selectTopoNode(key: TopoSelectKey) {
+  selectedTopoNode.value = selectedTopoNode.value === key ? 'all' : key
+}
+
+function handleSchemesSynced(payload: {
+  counts: { all: number; mine: number; shared_to_me: number; platform: number }
+  schemes: ContentionSchemeItem[]
+}) {
+  schemeCounts.value = payload.counts
+  savedSchemesList.value = payload.schemes
+}
+
+function openSaveCurrentSingleScheme() {
+  schemeDrawerRef.value?.openSaveDialog({
+    name: runName.value || '自定义多核争用方案',
+    schemeType: 'single',
+    refLlcKb: boardLlcKb.value,
+    refCores: boardCores.value,
+    rounds: rounds.value,
+    collectPmu: collectPmu.value,
+    payload: {
+      victim: JSON.parse(JSON.stringify(victim.value)),
+      interferers: JSON.parse(JSON.stringify(interferers.value)),
+      override_full_c_source: useCustomFullSource.value ? previewCode.value : '',
+    },
+  })
+}
+
+function handleSaveBatchQueueScheme() {
+  if (!batchQueue.value.length) return
+  schemeDrawerRef.value?.openSaveDialog({
+    name: `自定义批量争用套件 (${batchQueue.value.length}组)`,
+    tags: '批量套件,自定义队列',
+    schemeType: 'suite',
+    refLlcKb: boardLlcKb.value,
+    refCores: boardCores.value,
+    rounds: rounds.value,
+    payload: {
+      configs: batchQueue.value.map((c) => ({
+        id: c.id,
+        label: c.label,
+        source_tag: c.source_tag || 'SAVED',
+        interferers: JSON.parse(JSON.stringify(c.interferers)),
+      })),
+    },
+  })
+}
+
+function handleSaveAutoTuneSuiteScheme(payload: {
+  suite: Array<{ label: string; interferers: CoreInterfererSpec[] }>
+  jobName: string
+}) {
+  schemeDrawerRef.value?.openSaveDialog({
+    name: `${payload.jobName} · 优选套件 (${payload.suite.length}组)`,
+    tags: '自动调参,优选套件',
+    schemeType: 'suite',
+    refLlcKb: boardLlcKb.value,
+    refCores: boardCores.value,
+    rounds: rounds.value,
+    payload: {
+      configs: payload.suite.map((c, idx) => ({
+        id: `autotune_${idx + 1}`,
+        label: c.label,
+        source_tag: 'AUTOTUNE',
+        interferers: JSON.parse(JSON.stringify(c.interferers)),
+      })),
+    },
+  })
+}
+
+function handleApplySavedSingleScheme(payload: {
+  name: string
+  rounds: number
+  collectPmu: boolean
+  victim?: VictimWorkloadSpec
+  interferers: CoreInterfererSpec[]
+  overrideFullCSource?: string
+}) {
+  runName.value = payload.name
+  rounds.value = payload.rounds || 6
+  collectPmu.value = Boolean(payload.collectPmu)
+  if (payload.victim && payload.victim.kind) {
+    victim.value = {
+      ...victim.value,
+      ...payload.victim,
+      custom_c_code: payload.victim.custom_c_code || victim.value.custom_c_code,
+    }
+  }
+  if (payload.interferers?.length) {
+    interferers.value = payload.interferers.map((it) => ({
+      ...it,
+      custom_c_code:
+        it.custom_c_code ||
+        `for (size_t i = 0; i < len; i += 64) {\n    buf[i] = (uint8_t)(buf[i] + 1);\n    sink += buf[i];\n}`,
+    }))
+  }
+  if (payload.overrideFullCSource) {
+    previewCode.value = payload.overrideFullCSource
+    useCustomFullSource.value = true
+  } else {
+    useCustomFullSource.value = false
+    if (showCodeDrawer.value) refreshCodePreview()
+  }
+  studioTab.value = 'manual'
+  appliedTuneToast.value = `已载入争用方案「${payload.name}」至逐核干扰实测台`
+}
+
+function handleEnqueueSavedScheme(payload: {
+  schemeName: string
+  configs: BatchQueuedConfig[]
+}) {
+  batchQueue.value = [...batchQueue.value, ...payload.configs]
+  studioTab.value = 'batch'
+  appliedTuneToast.value = `已将方案「${payload.schemeName}」(${payload.configs.length} 组配置) 导入批量批跑队列`
+}
+
+function toggleOrJumpParamImpact() {
+  if (!showParamImpactCharts.value) {
+    showParamImpactCharts.value = true
+    setTimeout(() => {
+      document.getElementById('param-impact-zone')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 40)
+  } else {
+    showParamImpactCharts.value = false
+  }
+}
+
 const atlasPrimList = [
-  { key: 'cache', label: 'Cache 写驱逐', wsMult: 1, stride: 64, mode: 'write', duty: 100 },
-  { key: 'memory', label: 'Memory 带宽流', wsMult: 2, stride: 64, mode: 'write', duty: 100 },
-  { key: 'row_buffer', label: '双数组跨行冲突', wsMult: 2, stride: 8192, mode: 'random', duty: 100 },
-  { key: 'tlb', label: 'TLB 页表驱逐', wsMult: 2, stride: 4096, mode: 'read_write', duty: 100 },
-  { key: 'ss_ptr_chase', label: '反预取指针追踪', wsMult: 1, stride: 64, mode: 'random', duty: 100 },
-  { key: 'bus_coherency', label: '一致性总线锁', wsMult: 1, stride: 64, mode: 'read_write', duty: 100 },
-  { key: 'tim_duty_mixer', label: '占空比通道混合器', wsMult: 2, stride: 64, mode: 'write', duty: 75 },
-  { key: 'asm_micro', label: 'ASM 内联汇编直驱', wsMult: 1, stride: 64, mode: 'write', duty: 100 },
-  { key: 'custom_c', label: '自定义 C 解析', wsMult: 1, stride: 64, mode: 'write', duty: 100 },
+  { key: 'cache', label: 'Cache 缓存写替换', wsMult: 1, stride: 64, mode: 'write', duty: 100 },
+  { key: 'memory', label: 'Memory 内存带宽流', wsMult: 2, stride: 64, mode: 'write', duty: 100 },
+  { key: 'row_buffer', label: 'DRAM 行缓冲冲突', wsMult: 2, stride: 8192, mode: 'random', duty: 100 },
+  { key: 'tlb', label: 'TLB 跨页访问', wsMult: 2, stride: 4096, mode: 'read_write', duty: 100 },
+  { key: 'ss_ptr_chase', label: '随机指针追逐', wsMult: 1, stride: 64, mode: 'random', duty: 100 },
+  { key: 'bus_coherency', label: '缓存一致性原子锁', wsMult: 1, stride: 64, mode: 'read_write', duty: 100 },
+  { key: 'tim_duty_mixer', label: '访存占空比调节', wsMult: 2, stride: 64, mode: 'write', duty: 75 },
+  { key: 'asm_micro', label: 'ARM64 缓存刷新汇编', wsMult: 1, stride: 64, mode: 'write', duty: 100 },
+  { key: 'custom_c', label: '自定义 C 代码', wsMult: 1, stride: 64, mode: 'write', duty: 100 },
 ]
 
 function toggleCoreVisual(coreId: number) {
@@ -114,31 +366,35 @@ function openAtlasForPrimitive(pKey: string) {
   showPrimitiveAtlas.value = true
 }
 
-// 被测程序与逐核干扰函数的左右对照参考模板
+// 被测程序与逐核干扰函数的左右对照参考模板（原生内置 @param 代码标签示范）
 const victimRefKey = ref<'sliding' | 'ptr' | 'stream'>('sliding')
 const victimRefMap: Record<string, { title: string; code: string }> = {
   sliding: {
-    title: '标准 2D 滑动窗口局部复用基准',
-    code: `/* vbuf: 已对齐内存指针, vlen: 字节长度, checksum: 防死代码消除 */
-for (size_t i = 0; i + 64 < vlen; i += 64) {
-    vbuf[i] = (uint8_t)(vbuf[i] + vbuf[i + 32] + 1);
+    title: '标准 2D 滑动窗口局部复用基准 (@param)',
+    code: `#define WIN_STEP 64 // @param enum(32,64,128,256) default=64 unit="B" label="滑动步长"
+#define NEIGHBOR_OFF 32 // @param [8..128] step=8 unit="B" label="邻域复用偏移"
+/* vbuf: 已对齐内存指针, vlen: 字节长度, checksum: 防死代码消除 */
+for (size_t i = 0; i + 128 < vlen; i += WIN_STEP) {
+    vbuf[i] = (uint8_t)(vbuf[i] + vbuf[i + NEIGHBOR_OFF] + 1);
     checksum += vbuf[i];
 }`,
   },
   ptr: {
-    title: '跨缓存行间接寻址延迟探针',
-    code: `/* 模拟稀疏指针跳跃访存 */
+    title: '跨缓存行间接寻址延迟探针 (@param)',
+    code: `#define HASH_PRIME 7919 // @param [131..16381] step=256 label="散列跳步素数"
+/* 模拟稀疏指针跳跃访存 */
 size_t slots = vlen / 64;
 for (size_t s = 0; s < slots; ++s) {
-    size_t off = ((s * 7919u) % slots) * 64;
+    size_t off = ((s * (size_t)HASH_PRIME) % slots) * 64;
     checksum += vbuf[off];
 }`,
   },
   stream: {
-    title: '连续大块顺序流读写探针',
-    code: `/* 模拟连续带宽敏感读写流 */
+    title: '连续大块顺序流读写探针 (@param)',
+    code: `#define STREAM_GAIN 3 // @param [1..15] step=1 label="乘加系数"
+/* 模拟连续带宽敏感读写流 */
 for (size_t i = 0; i + 128 < vlen; i += 64) {
-    vbuf[i] = (uint8_t)(vbuf[i + 64] * 3u + 1u);
+    vbuf[i] = (uint8_t)(vbuf[i + 64] * (uint8_t)STREAM_GAIN + 1u);
     checksum += vbuf[i];
 }`,
   },
@@ -147,18 +403,20 @@ for (size_t i = 0; i + 128 < vlen; i += 64) {
 const interfererRefKey = ref<'cache_w' | 'dual_row' | 'ptr_ring' | 'page_walk' | 'asm_civac' | 'asm_llsc'>('cache_w')
 const interfererRefMap: Record<string, { title: string; code: string }> = {
   cache_w: {
-    title: '缓存行连续脏写驱逐模板',
-    code: `/* buf: 该核独占缓冲区, len: 字节数, sink: 防优化累加器 */
-for (size_t i = 0; i < len; i += 64) {
+    title: '缓存行连续脏写驱逐模板 (@param)',
+    code: `#define LINE_STEP 64 // @param enum(64,128,256,512) default=64 unit="B" label="脏写步长"
+/* buf: 该核独占缓冲区, len: 字节数, sink: 防优化累加器 */
+for (size_t i = 0; i < len; i += LINE_STEP) {
     buf[i] = (uint8_t)(buf[i] + 1);
     sink += buf[i];
 }`,
   },
   dual_row: {
-    title: '双数组同 Bank 跨行交换模板',
-    code: `/* 前后半区双数组跨行交换改写，触发高频行预充电 */
+    title: '双数组同 Bank 跨行交换模板 (@param)',
+    code: `#define ROW_GAP 8192 // @param enum(4096,8192,16384,32768) default=8192 unit="B" label="跨行间距"
+/* 前后半区双数组跨行交换改写，触发高频行预充电 */
 size_t half = len / 2;
-for (size_t off = 0; off + 64 < half; off += 8192) {
+for (size_t off = 0; off + 64 < half; off += ROW_GAP) {
     uint8_t tmp = buf[off];
     buf[off] = (uint8_t)(buf[half + off] + 1u);
     buf[half + off] = tmp;
@@ -260,27 +518,61 @@ const highExternalLoad = computed(() => {
 })
 
 const primColorMap: Record<string, string> = {
-  cache: '#e53935',
-  memory: '#1e88e5',
-  row_buffer: '#fb8c00',
-  tlb: '#8e24aa',
-  ss_ptr_chase: '#d97706',
-  bus_coherency: '#0284c7',
-  tim_duty_mixer: '#0d9488',
-  asm_micro: '#be185d',
-  custom_c: '#00897b',
+  cache: '#2f5568',
+  memory: '#4b768c',
+  row_buffer: '#b8624b',
+  tlb: '#675c87',
+  ss_ptr_chase: '#87653e',
+  bus_coherency: '#3d6d78',
+  tim_duty_mixer: '#386b5e',
+  asm_micro: '#4b5a6a',
+  custom_c: '#386b5e',
+  real_prog: '#6b21a8',
+  shell_cmd: '#334155',
 }
 
 const primShortLabel: Record<string, string> = {
-  cache: 'Cache 写驱逐',
+  cache: 'Cache 缓存写',
   memory: 'Memory 带宽流',
-  row_buffer: '双数组跨行冲突',
-  tlb: 'TLB 页表驱逐',
-  ss_ptr_chase: '反预取指针追踪',
-  bus_coherency: '一致性总线锁',
-  tim_duty_mixer: '占空比混合器',
-  asm_micro: 'ASM 内联汇编直驱',
-  custom_c: '自定义 C 干扰',
+  row_buffer: 'DRAM 行缓冲',
+  tlb: 'TLB 跨页访问',
+  ss_ptr_chase: '随机指针追逐',
+  bus_coherency: '一致性原子锁',
+  tim_duty_mixer: '占空比混合',
+  asm_micro: 'ARM64 缓存汇编',
+  custom_c: '自定义 C 代码',
+  real_prog: '真实基准程序',
+  shell_cmd: '板端真实进程',
+}
+
+const SYNTHETIC_PRIM_KEYS = [
+  'cache',
+  'memory',
+  'row_buffer',
+  'tlb',
+  'ss_ptr_chase',
+  'bus_coherency',
+  'tim_duty_mixer',
+  'asm_micro',
+]
+
+const victimCoreId = computed(() =>
+  Math.max(0, Math.min(boardCores.value - 1, Number(victim.value.core_id ?? 0))),
+)
+const physicalCoreIds = computed(() =>
+  Array.from({ length: boardCores.value }, (_, idx) => idx),
+)
+const victimIsSyntheticMode = computed(
+  () => victim.value.source_mode === 'synthetic' || SYNTHETIC_PRIM_KEYS.includes(victim.value.kind),
+)
+
+function isInterfererRealMode(ic: CoreInterfererSpec | undefined | null): boolean {
+  if (!ic) return false
+  return ic.source_mode === 'real' || ic.primitive === 'real_prog' || ic.primitive === 'shell_cmd'
+}
+
+function getInterfererForCore(cid: number): CoreInterfererSpec | undefined {
+  return interferers.value.find((c) => c.core_id === cid)
 }
 
 const studioParamHighlightValues = computed(() => {
@@ -289,12 +581,659 @@ const studioParamHighlightValues = computed(() => {
     victim.value.working_set_kb * 1024,
     victim.value.iterations,
     rounds.value,
+    ...Object.values(victim.value.tag_params || {}),
   ]
   for (const ic of interferers.value) {
-    vals.push(ic.working_set_kb, ic.working_set_kb * 1024, ic.stride_bytes, ic.duty_pct || 100)
+    vals.push(
+      ic.working_set_kb,
+      ic.working_set_kb * 1024,
+      ic.stride_bytes,
+      ic.duty_pct || 100,
+      ...Object.values(ic.tag_params || {}),
+    )
   }
   return vals
 })
+
+const firstActiveCoRunnerPrim = computed(() => {
+  const act = interferers.value.find((c) => c.enabled)
+  return act?.primitive || 'row_buffer'
+})
+
+function handleApplyVictimFromLibrary(payload: {
+  key?: string
+  name: string
+  cCode: string
+  workingSetKb: number
+  iterations: number
+  compileFlags?: string
+  tagParams: Record<string, number | string>
+}) {
+  victim.value.source_mode = 'real'
+  victim.value.kind = 'custom_c'
+  victim.value.prog_key = payload.key || ''
+  const shortName = payload.name.split(' ')[0]
+  victim.value.prog_label = shortName
+  victim.value.custom_c_code = payload.cCode
+  victim.value.working_set_kb = payload.workingSetKb
+  victim.value.iterations = payload.iterations
+  victim.value.compile_flags = payload.compileFlags || '-O2'
+  victim.value.tag_params = { ...payload.tagParams }
+  expandedCoreVisuals.value[victimCoreId.value] = true
+  studioTab.value = 'manual'
+  if (payload.key) quickLibImportKey.value = payload.key
+  importedVictimTitle.value = shortName
+  runName.value = `${shortName}_C${victimCoreId.value}多核争用实测`
+  appliedTuneToast.value = `已将真实程序「${shortName}」及其 @param 标签参数载入 ★CPU ${victimCoreId.value} 受测核`
+}
+
+// 全核共享程序库无框内联多维检索与收藏选择器（支持任意 CPU 作为被测或干扰时直接选程序！）
+const openLibPickerCoreId = ref<number | null>(null)
+const showCpu0LibPicker = computed({
+  get: () => openLibPickerCoreId.value === victimCoreId.value,
+  set: (v: boolean) => {
+    openLibPickerCoreId.value = v ? victimCoreId.value : null
+  },
+})
+const cpu0LibQuery = ref('')
+const cpu0OnlyFavs = ref(false)
+const cpu0ResFilter = ref('')
+const cpu0CompatPreset = ref<CompatFilterPreset>('')
+
+const studioFavCount = computed(() => cLibraryPrograms.value.filter((p) => p.is_favorite).length)
+const studioVerifiedCount = computed(
+  () => cLibraryPrograms.value.filter((p) => matchesCompatPreset(p, 'verified')).length,
+)
+const cpu0FilteredLibrary = computed(() =>
+  filterAndSortPrograms(cLibraryPrograms.value, {
+    query: cpu0LibQuery.value,
+    onlyFavorites: cpu0OnlyFavs.value,
+    sharedResource: cpu0ResFilter.value,
+    compatPreset: cpu0CompatPreset.value,
+    favoritesFirst: true,
+  }),
+)
+
+const activeCpu0LibItem = computed(
+  () => cLibraryPrograms.value.find((p) => p.key === quickLibImportKey.value) || null,
+)
+
+const cpu0ActiveTagSummary = computed(() => {
+  if (activeCpu0LibItem.value && victim.value.kind === 'custom_c') {
+    const m = resolveProgramMeta(activeCpu0LibItem.value)
+    return {
+      prog: activeCpu0LibItem.value,
+      author: m.author,
+      progType: m.progType,
+      paramLabel: `@${parseCodeParamTags(victim.value.custom_c_code || '').length}参`,
+      sharedResources: m.sharedResources,
+    }
+  }
+  const tplMetaMap: Record<string, { author: string; progType: string; res: string[] }> = {
+    sliding_window_2d: { author: '内置模板', progType: '2D 滑窗计算型', res: ['Shared LLC', '总线一致性'] },
+    pointer_chase_lat: { author: '内置模板', progType: '随机指针追踪型', res: ['DRAM 行缓冲', 'Shared LLC'] },
+    stream_triad: { author: '内置模板', progType: '顺序带宽流密集型', res: ['主存带宽', 'Shared LLC'] },
+    page_table_walk: { author: '内置模板', progType: '跨页随机探测型', res: ['dTLB 页表', 'DRAM 行缓冲'] },
+    custom_c: { author: '用户定制', progType: '自定义 C 片段', res: ['Shared LLC'] },
+    shell_cmd: { author: '板端目标', progType: '板端可执行程序', res: ['Shared LLC', '主存带宽'] },
+  }
+  const tm = tplMetaMap[victim.value.kind] || { author: '内置模板', progType: '受测负载', res: ['Shared LLC'] }
+  const pCnt = victim.value.kind === 'custom_c' ? parseCodeParamTags(victim.value.custom_c_code || '').length : 0
+  return {
+    prog: null,
+    author: tm.author,
+    progType: tm.progType,
+    paramLabel: pCnt > 0 ? `@${pCnt}参` : '2项基础参数',
+    sharedResources: tm.res,
+  }
+})
+
+function loadLibraryProgramOntoInterferer(ic: CoreInterfererSpec, prog: CProgramLibraryItem) {
+  ic.enabled = true
+  ic.source_mode = 'real'
+  const shortName = prog.name.split(' ')[0]
+  ic.real_prog_key = prog.key
+  ic.real_prog_label = shortName
+  if (prog.c_code) {
+    const tags = parseCodeParamTags(prog.c_code)
+    ic.primitive = 'real_prog'
+    ic.custom_c_code = prog.c_code
+    ic.working_set_kb = prog.working_set_kb || boardLlcKb.value
+    ic.tag_params = buildDefaultTagValues(tags)
+  } else if (prog.board_path) {
+    ic.primitive = 'shell_cmd'
+    ic.shell_command = `${prog.board_path} ${prog.run_args || ''}`.trim()
+  }
+}
+
+function pickLibraryProgramForCore(cid: number, prog: CProgramLibraryItem) {
+  if (cid === victimCoreId.value) {
+    quickLibImportKey.value = prog.key
+    onQuickImportCLibraryToCpu0()
+  } else {
+    const ic = getInterfererForCore(cid)
+    if (ic) {
+      loadLibraryProgramOntoInterferer(ic, prog)
+      appliedTuneToast.value = `✓ 已将真实基准程序「${prog.name.split(' ')[0]}」作为并发干扰注入源载入 CPU ${cid}`
+    }
+  }
+  openLibPickerCoreId.value = null
+}
+
+function pickCpu0LibraryProgram(prog: CProgramLibraryItem) {
+  pickLibraryProgramForCore(victimCoreId.value, prog)
+}
+
+function toggleLibPickerForCore(cid: number) {
+  openLibPickerCoreId.value = openLibPickerCoreId.value === cid ? null : cid
+}
+
+function onInterfererRealSelectChange(ic: CoreInterfererSpec, selectedKey: string) {
+  if (selectedKey === '__shell__') {
+    ic.source_mode = 'real'
+    ic.primitive = 'shell_cmd'
+    ic.real_prog_key = ''
+    ic.real_prog_label = '板端进程'
+    if (!ic.shell_command) ic.shell_command = '/bin/true'
+    return
+  }
+  const prog = cLibraryPrograms.value.find((p) => p.key === selectedKey)
+  if (prog) {
+    loadLibraryProgramOntoInterferer(ic, prog)
+  }
+}
+
+function applyVictimSyntheticProbe(primKey: string) {
+  const sp = getPrimitiveParamSpec(primKey, boardLlcKb.value)
+  victim.value.source_mode = 'synthetic'
+  victim.value.kind = primKey
+  victim.value.prog_key = ''
+  victim.value.prog_label = primShortLabel[primKey] || primKey
+  importedVictimTitle.value = ''
+  victim.value.working_set_kb = sp.wsDefault
+  victim.value.stride_bytes = sp.strideDefault
+  victim.value.access_mode = sp.modeDefault
+  victim.value.duty_pct = sp.dutyDefault
+  victim.value.iterations = primKey === 'tlb' || primKey === 'bus_coherency' ? 4 : 8
+}
+
+function setVictimCore(targetCid: number) {
+  const n = boardCores.value
+  if (targetCid < 0 || targetCid >= n || targetCid === victimCoreId.value) return
+  const oldCid = victimCoreId.value
+  const prevOnTarget = interferers.value.find((c) => c.core_id === targetCid)
+  const rebuilt: CoreInterfererSpec[] = []
+  for (let cid = 0; cid < n; cid++) {
+    if (cid === targetCid) continue
+    if (cid === oldCid) {
+      if (prevOnTarget) {
+        rebuilt.push({ ...JSON.parse(JSON.stringify(prevOnTarget)), core_id: oldCid })
+      } else {
+        rebuilt.push(buildDefaultInterferers(n, boardLlcKb.value, targetCid)[0])
+      }
+    } else {
+      const keep = interferers.value.find((c) => c.core_id === cid)
+      if (keep) rebuilt.push(keep)
+    }
+  }
+  interferers.value = rebuilt.sort((a, b) => a.core_id - b.core_id)
+  victim.value.core_id = targetCid
+  if (inspectedCoreId.value === oldCid) {
+    inspectedCoreId.value = targetCid
+  }
+  appliedTuneToast.value = `✓ 已将 ★被测计时核迁移至 CPU ${targetCid}（CPU ${oldCid} 已自动转为后台干扰核）`
+}
+
+function toggleCoreEnabledById(cid: number) {
+  if (cid === victimCoreId.value) return
+  const ic = getInterfererForCore(cid)
+  if (ic) ic.enabled = !ic.enabled
+}
+
+function setCoreSourceMode(cid: number, sourceMode: 'real' | 'synthetic') {
+  if (cid === victimCoreId.value) {
+    if (sourceMode === 'synthetic') {
+      if (!SYNTHETIC_PRIM_KEYS.includes(victim.value.kind)) {
+        applyVictimSyntheticProbe('ss_ptr_chase')
+      } else {
+        victim.value.source_mode = 'synthetic'
+      }
+      appliedTuneToast.value = `✓ ★CPU ${cid} 被测核已切换为「合成原语探针」模式 (${victim.value.kind})`
+    } else {
+      victim.value.source_mode = 'real'
+      if (SYNTHETIC_PRIM_KEYS.includes(victim.value.kind)) {
+        if (quickLibImportKey.value && cLibraryPrograms.value.some((p) => p.key === quickLibImportKey.value)) {
+          onQuickImportCLibraryToCpu0()
+        } else if (cLibraryPrograms.value.length > 0) {
+          quickLibImportKey.value = cLibraryPrograms.value[0].key
+          onQuickImportCLibraryToCpu0()
+        } else {
+          victim.value.kind = 'sliding_window_2d'
+          onVictimKindChange()
+        }
+      }
+      appliedTuneToast.value = `✓ ★CPU ${cid} 被测核已切换为「真实基准程序」模式`
+    }
+    return
+  }
+
+  const ic = getInterfererForCore(cid)
+  if (!ic) return
+  ic.enabled = true
+  ic.source_mode = sourceMode
+  if (sourceMode === 'real') {
+    if (ic.primitive !== 'real_prog' && ic.primitive !== 'shell_cmd') {
+      const pool = cLibraryPrograms.value
+      if (pool.length > 0) {
+        const prog = pool[cid % pool.length]
+        loadLibraryProgramOntoInterferer(ic, prog)
+      } else {
+        ic.primitive = 'real_prog'
+        ic.real_prog_label = 'sliding_win'
+      }
+    }
+    appliedTuneToast.value = `✓ CPU ${cid} 干扰核已切换为「真实程序并发共运行」(${ic.real_prog_label || '真实程序'})`
+  } else {
+    if (ic.primitive === 'real_prog' || ic.primitive === 'shell_cmd') {
+      const fallbackPrims = ['cache', 'row_buffer', 'tlb', 'memory']
+      ic.primitive = fallbackPrims[cid % fallbackPrims.length]
+      applyCoreRecommended(ic)
+    }
+    appliedTuneToast.value = `✓ CPU ${cid} 干扰核已切换为「合成干扰原语」(${ic.primitive})`
+  }
+}
+
+function handleApplyRoleTemplate(
+  tplKey: 'std_1v3i' | 'unsat_1v1i' | 'unsat_1v2i' | 'cpu2_victim' | 'swap_v_i',
+) {
+  if (tplKey === 'std_1v3i') {
+    setVictimCore(0)
+    interferers.value.forEach((ic) => {
+      ic.enabled = true
+    })
+    appliedTuneToast.value = '✓ 已设置：CPU 0 被测 + 其余全部核心并发干扰'
+  } else if (tplKey === 'unsat_1v1i') {
+    interferers.value.forEach((ic, idx) => {
+      ic.enabled = idx === 0
+    })
+    appliedTuneToast.value = `✓ 已设置：1被测 (CPU ${victimCoreId.value}) + 1干扰单通道隔离模式`
+  } else if (tplKey === 'unsat_1v2i') {
+    interferers.value.forEach((ic, idx) => {
+      ic.enabled = idx < 2
+    })
+    appliedTuneToast.value = `✓ 已设置：1被测 (CPU ${victimCoreId.value}) + 2干扰未饱和高区分度模式`
+  } else if (tplKey === 'cpu2_victim') {
+    const target = Math.min(2, boardCores.value - 1)
+    setVictimCore(target)
+    interferers.value.forEach((ic) => {
+      ic.enabled = true
+    })
+  } else if (tplKey === 'swap_v_i') {
+    const partner = interferers.value.find((c) => c.enabled) || interferers.value[0]
+    if (!partner) return
+    const oldVic = JSON.parse(JSON.stringify(victim.value)) as VictimWorkloadSpec
+    const oldVicCid = victimCoreId.value
+    const oldVicEffectiveC = victimEffectiveCode.value
+    const oldVicTitle = importedVictimTitle.value || victimShortDisplay.value
+    const partnerSnap = JSON.parse(JSON.stringify(partner)) as CoreInterfererSpec
+    const newVicCid = partnerSnap.core_id
+
+    // 1) 原 partner 晋升为新的被测核
+    if (isInterfererRealMode(partnerSnap)) {
+      victim.value = {
+        ...victim.value,
+        core_id: newVicCid,
+        source_mode: 'real',
+        kind: partnerSnap.primitive === 'shell_cmd' ? 'shell_cmd' : 'custom_c',
+        prog_key: partnerSnap.real_prog_key || '',
+        prog_label: partnerSnap.real_prog_label || '真实程序',
+        working_set_kb: partnerSnap.working_set_kb || boardLlcKb.value,
+        iterations: 6,
+        custom_c_code: partnerSnap.custom_c_code || victim.value.custom_c_code,
+        shell_command: partnerSnap.shell_command || '',
+        tag_params: { ...(partnerSnap.tag_params || {}) },
+      }
+      importedVictimTitle.value = partnerSnap.real_prog_label || '真实程序'
+      if (partnerSnap.real_prog_key) quickLibImportKey.value = partnerSnap.real_prog_key
+    } else {
+      victim.value = {
+        ...victim.value,
+        core_id: newVicCid,
+        source_mode: 'synthetic',
+        kind: partnerSnap.primitive === 'custom_c' ? 'custom_c' : partnerSnap.primitive,
+        prog_key: '',
+        prog_label: primShortLabel[partnerSnap.primitive] || partnerSnap.primitive,
+        working_set_kb: partnerSnap.working_set_kb || boardLlcKb.value,
+        stride_bytes: partnerSnap.stride_bytes || 64,
+        access_mode: partnerSnap.access_mode || 'write',
+        duty_pct: partnerSnap.duty_pct ?? 100,
+        iterations: 8,
+        custom_c_code: partnerSnap.custom_c_code || victim.value.custom_c_code,
+      }
+      importedVictimTitle.value = ''
+    }
+
+    // 2) 原被测核降为 oldVicCid 上的干扰注入核并保留其原有真实/合成负载
+    const demotedIf: CoreInterfererSpec =
+      oldVic.source_mode === 'synthetic' || SYNTHETIC_PRIM_KEYS.includes(oldVic.kind)
+        ? {
+            core_id: oldVicCid,
+            enabled: true,
+            source_mode: 'synthetic',
+            primitive: SYNTHETIC_PRIM_KEYS.includes(oldVic.kind) ? oldVic.kind : 'cache',
+            working_set_kb: oldVic.working_set_kb || boardLlcKb.value,
+            stride_bytes: oldVic.stride_bytes || 64,
+            access_mode: oldVic.access_mode || 'write',
+            duty_pct: oldVic.duty_pct ?? 100,
+            custom_c_code: oldVic.custom_c_code || partnerSnap.custom_c_code,
+            tag_params: { ...(oldVic.tag_params || {}) },
+          }
+        : {
+            core_id: oldVicCid,
+            enabled: true,
+            source_mode: 'real',
+            primitive: oldVic.kind === 'shell_cmd' ? 'shell_cmd' : 'real_prog',
+            working_set_kb: oldVic.working_set_kb || boardLlcKb.value,
+            stride_bytes: 64,
+            access_mode: 'write',
+            duty_pct: 100,
+            real_prog_key: oldVic.prog_key || quickLibImportKey.value || '',
+            real_prog_label: oldVicTitle,
+            custom_c_code: oldVicEffectiveC,
+            shell_command: oldVic.shell_command || '',
+            tag_params: { ...(oldVic.tag_params || {}) },
+          }
+
+    interferers.value = interferers.value
+      .map((c) => (c.core_id === newVicCid ? demotedIf : c))
+      .sort((a, b) => a.core_id - b.core_id)
+
+    appliedTuneToast.value = `✓ 已互换角色与负载：★CPU ${newVicCid} 现为被测核，CPU ${oldVicCid} 现作为并发干扰核运行原被测负载`
+  }
+}
+
+function handleApplyFramework(
+  fwKey: 'mucotest' | 'tim' | 'polyrhythm' | 'slow_steady' | 'real_corun',
+) {
+  frameworkProfile.value = fwKey
+  const llc = boardLlcKb.value || 1024
+  if (fwKey === 'mucotest') {
+    rounds.value = 6
+    const triad = [
+      { prim: 'cache', ws: llc, st: 64, md: 'write', dt: 100 },
+      { prim: 'row_buffer', ws: llc * 2, st: 8192, md: 'random', dt: 100 },
+      { prim: 'tlb', ws: Math.max(2048, llc * 2), st: 4096, md: 'read_write', dt: 100 },
+    ]
+    interferers.value.forEach((ic, idx) => {
+      const t = triad[idx % triad.length]
+      ic.enabled = true
+      ic.source_mode = 'synthetic'
+      ic.primitive = t.prim
+      ic.working_set_kb = t.ws
+      ic.stride_bytes = t.st
+      ic.access_mode = t.md
+      ic.duty_pct = t.dt
+    })
+    runName.value = 'MuCoTest_三核跨通道异构争用实测'
+    appliedTuneToast.value = '✓ 已套用 MuCoTest 框架：跨通道异构争用 (Cache + RowBuffer + TLB) · 6轮配对 t 检验'
+  } else if (fwKey === 'tim') {
+    rounds.value = 6
+    interferers.value.forEach((ic, idx) => {
+      ic.source_mode = 'synthetic'
+      if (idx === 0) {
+        ic.enabled = true
+        ic.primitive = 'tim_duty_mixer'
+        ic.working_set_kb = llc * 2
+        ic.stride_bytes = 64
+        ic.access_mode = 'write'
+        ic.duty_pct = 75
+      } else if (idx === 1) {
+        ic.enabled = true
+        ic.primitive = 'bus_coherency'
+        ic.working_set_kb = Math.max(256, Math.round(llc * 0.5))
+        ic.stride_bytes = 64
+        ic.access_mode = 'read_write'
+        ic.duty_pct = 75
+      } else {
+        ic.enabled = false
+      }
+    })
+    runName.value = 'TIM_75pct占空比通道耦合实测'
+    appliedTuneToast.value = '✓ 已套用 TIM 框架：75% 未饱和占空比混合 + 一致性原子锁 + 留白防总线堵死'
+  } else if (fwKey === 'polyrhythm') {
+    rounds.value = 6
+    interferers.value.forEach((ic) => {
+      ic.enabled = true
+      ic.source_mode = 'synthetic'
+      ic.primitive = 'row_buffer'
+      ic.working_set_kb = llc * 2
+      ic.stride_bytes = 8192
+      ic.access_mode = 'random'
+      ic.duty_pct = 100
+    })
+    runName.value = 'PolyRhythm_三核同构满载峰值压测'
+    appliedTuneToast.value = '✓ 已套用 PolyRhythm 框架：全后台核 100% 同构双数组跨行冲击经验 WCET 上界'
+  } else if (fwKey === 'slow_steady') {
+    rounds.value = 10
+    interferers.value.forEach((ic, idx) => {
+      ic.enabled = true
+      ic.source_mode = 'synthetic'
+      ic.primitive = idx < 2 ? 'ss_ptr_chase' : 'bus_coherency'
+      ic.working_set_kb = idx === 0 ? llc * 2 : llc
+      ic.stride_bytes = 64
+      ic.access_mode = idx === 0 ? 'random' : 'read_write'
+      ic.duty_pct = 100
+    })
+    runName.value = 'SlowSteady_反预取指针环10轮分位数实测'
+    appliedTuneToast.value = '✓ 已套用 Slow & Steady 框架：反预取随机指针环 + 10 轮采样检验 P95 置信区间'
+  } else if (fwKey === 'real_corun') {
+    rounds.value = 6
+    const lib = cLibraryPrograms.value
+    if (lib.length > 0) {
+      const vicProg = lib.find((p) => p.key === 'builtin:disparity_sad') || lib[0]
+      pickLibraryProgramForCore(victimCoreId.value, vicProg)
+      const bgKeys = ['builtin:wal_page_commit', 'builtin:bfs_csr_traverse', 'builtin:packet_dma_stream']
+      interferers.value.forEach((ic, idx) => {
+        const bgProg = lib.find((p) => p.key === bgKeys[idx % bgKeys.length]) || lib[(idx + 1) % lib.length]
+        loadLibraryProgramOntoInterferer(ic, bgProg)
+      })
+    }
+    runName.value = '真实多任务全核混部共运行实测'
+    appliedTuneToast.value = '✓ 已套用真实多任务混部模式：被测核与全部并发干扰核均运行真实 C 基准程序'
+  }
+}
+
+function handleInjectInterfererPrim(payload: { primKey: string; scope: 'one' | 'all' }) {
+  if (payload.scope === 'all') {
+    interferers.value.forEach((ic) => {
+      ic.enabled = true
+      ic.source_mode = 'synthetic'
+      ic.primitive = payload.primKey
+      applyCoreRecommended(ic)
+    })
+    appliedTuneToast.value = `✓ 已将全部干扰核设为合成原语「${primShortLabel[payload.primKey] || payload.primKey}」`
+  } else {
+    const target =
+      interferers.value.find((c) => !c.enabled) ||
+      interferers.value[0]
+    if (target) {
+      target.enabled = true
+      target.source_mode = 'synthetic'
+      target.primitive = payload.primKey
+      applyCoreRecommended(target)
+      appliedTuneToast.value = `✓ 已在 CPU ${target.core_id} 注入合成干扰原语「${primShortLabel[payload.primKey] || payload.primKey}」`
+    }
+  }
+}
+
+function handleInjectInterfererReal(payload: { progKey: string; scope: 'one' | 'all' }) {
+  const prog = cLibraryPrograms.value.find((p) => p.key === payload.progKey)
+  if (!prog) return
+  if (payload.scope === 'all') {
+    interferers.value.forEach((ic) => {
+      loadLibraryProgramOntoInterferer(ic, prog)
+    })
+    appliedTuneToast.value = `✓ 已将全部干扰核设为真实并发程序「${prog.name.split(' ')[0]}」`
+  } else {
+    const target =
+      interferers.value.find((c) => !c.enabled) ||
+      interferers.value.find((c) => !isInterfererRealMode(c)) ||
+      interferers.value[0]
+    if (target) {
+      loadLibraryProgramOntoInterferer(target, prog)
+      appliedTuneToast.value = `✓ 已在 CPU ${target.core_id} 注入真实并发干扰程序「${prog.name.split(' ')[0]}」`
+    }
+  }
+}
+
+function handleApplyParamScale(payload: { param: 'ws' | 'stride' | 'duty' | 'mode'; value: number | string }) {
+  let count = 0
+  interferers.value.forEach((ic) => {
+    if (!ic.enabled) return
+    if (payload.param === 'ws') {
+      ic.working_set_kb = Number(payload.value)
+      count++
+    } else if (!isInterfererRealMode(ic)) {
+      if (payload.param === 'stride') ic.stride_bytes = Number(payload.value)
+      else if (payload.param === 'duty') ic.duty_pct = Number(payload.value)
+      else if (payload.param === 'mode') ic.access_mode = String(payload.value)
+      count++
+    }
+  })
+  if (count === 0 && interferers.value[0]) {
+    interferers.value[0].enabled = true
+    if (payload.param === 'ws') interferers.value[0].working_set_kb = Number(payload.value)
+    else if (payload.param === 'stride') interferers.value[0].stride_bytes = Number(payload.value)
+    else if (payload.param === 'duty') interferers.value[0].duty_pct = Number(payload.value)
+    else if (payload.param === 'mode') interferers.value[0].access_mode = String(payload.value)
+  }
+  appliedTuneToast.value = `✓ 已按标尺同步激活干扰核参数 (${payload.param.toUpperCase()} = ${payload.value})`
+}
+
+// 从任意受测程序一键跳转至程序库左右对照编辑器（并支持保存后一键返回原工作面）
+const pendingEditProgKey = ref<string>('')
+const editReturnFromTab = ref<StudioTabKey | null>(null)
+
+const editReturnTabLabel = computed(() => {
+  if (editReturnFromTab.value === 'manual') return '逐核实测'
+  if (editReturnFromTab.value === 'batch') return '批量扫描'
+  return ''
+})
+
+function resolveCurrentCpu0LibraryKey(): string {
+  if (quickLibImportKey.value && cLibraryPrograms.value.some((p) => p.key === quickLibImportKey.value)) {
+    return quickLibImportKey.value
+  }
+  const tplToLibMap: Record<string, string> = {
+    sliding_window_2d: 'builtin:disparity_sad',
+    pointer_chase_lat: 'builtin:bfs_csr_traverse',
+    stream_triad: 'builtin:packet_dma_stream',
+    page_table_walk: 'builtin:hash_page_probe',
+  }
+  return tplToLibMap[victim.value.kind] || cLibraryPrograms.value[0]?.key || '__new__'
+}
+
+function jumpToEditProgramInLibrary(progKey?: string) {
+  const targetKey = progKey || resolveCurrentCpu0LibraryKey()
+  if (studioTab.value !== 'autotune') {
+    editReturnFromTab.value = studioTab.value
+  }
+  showCpu0LibPicker.value = false
+  pendingEditProgKey.value = targetKey
+  studioTab.value = 'autotune'
+  router.replace({ path: '/contention', query: { tab: 'autotune' } })
+}
+
+function editCpu0CodeOnRightStage() {
+  if (victim.value.kind !== 'custom_c' && victim.value.kind !== 'shell_cmd') {
+    const code = victimEffectiveCode.value
+    if (code) victim.value.custom_c_code = code
+    victim.value.kind = 'custom_c'
+  }
+  openCodeStageForCore(0)
+}
+
+function handleReturnFromProgramEdit(savedProgram?: CProgramLibraryItem) {
+  contentionApi
+    .listCLibrary(selectedBoardId.value || undefined)
+    .then((r) => {
+      cLibraryPrograms.value = r.data.programs || []
+      if (savedProgram) {
+        const latest = cLibraryPrograms.value.find((x) => x.key === savedProgram.key) || savedProgram
+        if (editReturnFromTab.value === 'manual' && latest.c_code) {
+          quickLibImportKey.value = latest.key
+          onQuickImportCLibraryToCpu0()
+        }
+      }
+    })
+    .catch(() => {})
+
+  const backTab = editReturnFromTab.value || 'manual'
+  editReturnFromTab.value = null
+  studioTab.value = backTab
+  router.replace({
+    path: '/contention',
+    query: backTab === 'manual' ? {} : { tab: backTab },
+  })
+}
+
+async function toggleStudioProgFavorite(prog: CProgramLibraryItem) {
+  const prev = Boolean(prog.is_favorite)
+  const next = !prev
+  prog.is_favorite = next
+  try {
+    const res = await contentionApi.toggleCProgramFavorite(prog.key, next)
+    const favSet = new Set(res.data.favorite_keys || [])
+    cLibraryPrograms.value.forEach((item) => {
+      item.is_favorite = favSet.has(item.key)
+    })
+  } catch (err: any) {
+    prog.is_favorite = prev
+    errorBanner.value = `更新程序收藏失败：${err.response?.data?.detail || err.message}`
+  }
+}
+
+watch(studioTab, (tab) => {
+  if (tab === 'manual') {
+    contentionApi
+      .listCLibrary(selectedBoardId.value || undefined)
+      .then((r) => {
+        cLibraryPrograms.value = r.data.programs || []
+      })
+      .catch(() => {})
+  }
+})
+
+function onQuickImportCLibraryToCpu0() {
+  const prog = cLibraryPrograms.value.find((p) => p.key === quickLibImportKey.value)
+  if (!prog) return
+  if (prog.c_code) {
+    const tags = parseCodeParamTags(prog.c_code)
+    handleApplyVictimFromLibrary({
+      key: prog.key,
+      name: prog.name,
+      cCode: prog.c_code,
+      workingSetKb: prog.working_set_kb,
+      iterations: prog.default_iters,
+      compileFlags: prog.compile_flags || '-O2',
+      tagParams: buildDefaultTagValues(tags),
+    })
+  } else if (prog.board_path) {
+    victim.value.kind = 'shell_cmd'
+    victim.value.shell_command = `${prog.board_path} ${prog.run_args || ''}`.trim()
+    appliedTuneToast.value = `已载入板端程序「${prog.name}」至 CPU 0`
+  }
+}
+
+function insertTagLineToVictim(line: string) {
+  const cur = victim.value.custom_c_code || ''
+  victim.value.custom_c_code = cur.trim() ? `${line}\n${cur}` : line
+}
+
+function insertTagLineToInterferer(ic: CoreInterfererSpec, line: string) {
+  const cur = ic.custom_c_code || ''
+  ic.custom_c_code = cur.trim() ? `${line}\n${cur}` : line
+}
 
 const victimEffectiveCode = computed(() => {
   if (victim.value.kind === 'custom_c') return victim.value.custom_c_code
@@ -308,10 +1247,12 @@ for (size_t r = 1; r + 2 < rows; ++r) {
 }`
   }
   if (victim.value.kind === 'pointer_chase_lat') {
-    return `void **p = (void **)ring_head;
+    return `uint32_t *adj = (uint32_t *)vbuf;
+size_t slots = vlen / 64;
+uint32_t cur = 0;
 for (size_t step = 0; step < slots; ++step) {
-    p = (void **)(*p); // 随机单环跨行解引用
-    checksum += (uintptr_t)p;
+    cur = adj[(cur * 16) % (vlen / 4)]; // 随机单环跨缓存行解引用
+    checksum += cur;
 }`
   }
   if (victim.value.kind === 'page_table_walk') {
@@ -352,104 +1293,700 @@ function applyAtlasToCore(coreId: number) {
   expandedCoreVisuals.value[coreId] = true
 }
 
-// 当前激活了哪些片上共享硬件通道（用于点亮 SVG 芯片拓扑图）
-const activeHwLayers = computed(() => {
-  const active = interferers.value.filter((c) => c.enabled)
+// 当前激活了哪些片上共享硬件通道 + 逐核访存路径与四层实时资源使用率（随左侧参数实时联动，区分五级资源使用强度）
+type HwLayerKey = 'tlb' | 'llc' | 'bus' | 'dram'
+type UsageDegreeTier = 't1' | 't2' | 't3' | 't4' | 't5'
+
+function tierOfUsagePct(pct: number) {
+  if (pct >= 80) {
+    return {
+      level: 't5' as UsageDegreeTier,
+      levelText: '重度饱和',
+      barColor: '#a84a38',
+      boxFill: '#faf1ef',
+      boxStroke: '#a84a38',
+      strokeW: 2.0,
+      dash: 'none',
+      textColor: '#8c3727',
+    }
+  }
+  if (pct >= 60) {
+    return {
+      level: 't4' as UsageDegreeTier,
+      levelText: '高度争用',
+      barColor: '#b3823e',
+      boxFill: '#faf5ec',
+      boxStroke: '#b3823e',
+      strokeW: 1.7,
+      dash: 'none',
+      textColor: '#875d21',
+    }
+  }
+  if (pct >= 35) {
+    return {
+      level: 't3' as UsageDegreeTier,
+      levelText: '中度使用',
+      barColor: '#2f5568',
+      boxFill: '#edf2f7',
+      boxStroke: '#2f5568',
+      strokeW: 1.45,
+      dash: 'none',
+      textColor: '#244354',
+    }
+  }
+  if (pct >= 15) {
+    return {
+      level: 't2' as UsageDegreeTier,
+      levelText: '轻度使用',
+      barColor: '#6c8ca1',
+      boxFill: '#f4f7fa',
+      boxStroke: '#93aab9',
+      strokeW: 1.2,
+      dash: 'none',
+      textColor: '#476275',
+    }
+  }
   return {
-    tlb: active.some((c) => c.primitive === 'tlb' || c.primitive === 'tim_duty_mixer' || c.stride_bytes >= 4096),
-    llc: active.some(
-      (c) =>
-        ['cache', 'ss_ptr_chase', 'bus_coherency', 'tim_duty_mixer', 'asm_micro', 'custom_c'].includes(c.primitive) ||
-        c.working_set_kb <= boardLlcKb.value,
+    level: 't1' as UsageDegreeTier,
+    levelText: '微弱空闲',
+    barColor: '#94a3b8',
+    boxFill: '#f9fbfd',
+    boxStroke: '#cbd5e1',
+    strokeW: 1.0,
+    dash: '3 2',
+    textColor: '#64748b',
+  }
+}
+
+function getCoreTouchedLayers(coreId: number): HwLayerKey[] {
+  const llc = boardLlcKb.value || 1024
+  if (coreId === victimCoreId.value) {
+    const vk = victim.value.kind
+    const vws = victim.value.working_set_kb || llc
+    const vst = victim.value.stride_bytes || 64
+    if (vk === 'page_table_walk' || vk === 'tlb' || vk === 'tim_duty_mixer') return ['tlb', 'llc', 'bus', 'dram']
+    if (vk === 'row_buffer') return ['tlb', 'llc', 'bus', 'dram']
+    if (vk === 'pointer_chase_lat' || vk === 'ss_ptr_chase') return vws >= 1536 ? ['tlb', 'llc', 'bus', 'dram'] : ['llc', 'bus', 'dram']
+    if (vk === 'stream_triad' || vk === 'memory' || vk === 'asm_micro') return vst >= 4096 ? ['tlb', 'llc', 'bus', 'dram'] : ['llc', 'bus', 'dram']
+    if (vk === 'bus_coherency') return vws > llc ? ['llc', 'bus', 'dram'] : ['llc', 'bus']
+    const vLayers: HwLayerKey[] = []
+    if (vst >= 4096) vLayers.push('tlb')
+    vLayers.push('llc', 'bus')
+    if (vws > llc) vLayers.push('dram')
+    return vLayers
+  }
+  const ic = interferers.value.find((c) => c.core_id === coreId)
+  if (!ic || !ic.enabled) return []
+  const pr = ic.primitive
+  const ws = ic.working_set_kb || llc
+  const st = ic.stride_bytes || 64
+  if (isInterfererRealMode(ic)) {
+    const k = ic.real_prog_key || ''
+    if (k.includes('hash_page') || k.includes('wal_page')) return ['tlb', 'llc', 'bus', 'dram']
+    if (k.includes('bfs') || k.includes('btree')) return ['llc', 'bus', 'dram']
+    return ws > llc ? ['llc', 'bus', 'dram'] : ['llc', 'bus']
+  }
+  if (pr === 'tlb' || pr === 'tim_duty_mixer' || pr === 'row_buffer') {
+    return ['tlb', 'llc', 'bus', 'dram']
+  }
+  if (pr === 'memory' || pr === 'ss_ptr_chase') {
+    return st >= 4096 ? ['tlb', 'llc', 'bus', 'dram'] : ['llc', 'bus', 'dram']
+  }
+  if (pr === 'bus_coherency') {
+    return ws > llc ? ['llc', 'bus', 'dram'] : ['llc', 'bus']
+  }
+  if (pr === 'asm_micro') {
+    return st >= 4096 ? ['tlb', 'llc', 'bus', 'dram'] : ['llc', 'bus', 'dram']
+  }
+  // cache / custom_c
+  const layers: HwLayerKey[] = []
+  if (st >= 4096) layers.push('tlb')
+  layers.push('llc', 'bus')
+  if (ws > llc) layers.push('dram')
+  return layers
+}
+
+const liveTopoModel = computed(() => {
+  const llc = Math.max(128, boardLlcKb.value || 1024)
+  const vcid = victimCoreId.value
+  const vKey = `cpu${vcid}`
+  const corePaths: Record<string, HwLayerKey[]> = {
+    cpu0: getCoreTouchedLayers(0),
+    cpu1: getCoreTouchedLayers(1),
+    cpu2: getCoreTouchedLayers(2),
+    cpu3: getCoreTouchedLayers(3),
+  }
+  const vPaths = corePaths[vKey] || ['llc', 'bus']
+
+  const layerVisitors: Record<HwLayerKey, string[]> = { tlb: [], llc: [], bus: [], dram: [] }
+  for (const cid of [0, 1, 2, 3]) {
+    const k = `cpu${cid}`
+    for (const ly of corePaths[k] || []) {
+      layerVisitors[ly].push(`CPU ${cid}`)
+    }
+  }
+
+  // 逐核在四类存储组件上的物理使用强度权重 (考虑有效缓存行足迹 effKb = ws * min(1, 64 / stride) 与跨 4KiB 页面率)
+  const coreWeights: Record<number, Record<HwLayerKey, number>> = {
+    0: { tlb: 0, llc: 0, bus: 0, dram: 0 },
+    1: { tlb: 0, llc: 0, bus: 0, dram: 0 },
+    2: { tlb: 0, llc: 0, bus: 0, dram: 0 },
+    3: { tlb: 0, llc: 0, bus: 0, dram: 0 },
+  }
+
+  const vk = victim.value.kind
+  const vws = Math.max(16, victim.value.working_set_kb || llc)
+  const vst = Math.max(
+    8,
+    victim.value.stride_bytes ||
+      (vk === 'page_table_walk' || vk === 'tlb' ? 4096 : vk === 'row_buffer' ? 8192 : 64),
+  )
+  const vEffKb = vws * Math.min(1.0, 64 / Math.max(64, vst))
+  const vEffRatio = vEffKb / llc
+  const vWsRatio = vws / llc
+
+  if (vk === 'page_table_walk' || vk === 'tlb') {
+    coreWeights[vcid] = { tlb: 22, llc: 6, bus: 9, dram: 12 }
+  } else if (vk === 'row_buffer') {
+    coreWeights[vcid] = { tlb: 10, llc: 6.5, bus: 14, dram: 23 }
+  } else if (vk === 'bus_coherency') {
+    coreWeights[vcid] = { tlb: 1.8, llc: 11, bus: 24, dram: vWsRatio > 1 ? 10 : 3 }
+  } else if (vk === 'pointer_chase_lat' || vk === 'ss_ptr_chase') {
+    coreWeights[vcid] = {
+      tlb: vWsRatio >= 1.5 ? 10.5 : 3.8,
+      llc: Math.min(20, 9 + vEffRatio * 9),
+      bus: 12.5,
+      dram: vWsRatio > 0.8 ? 20 : 7.5,
+    }
+  } else if (vk === 'stream_triad' || vk === 'memory') {
+    coreWeights[vcid] = {
+      tlb: vst >= 4096 ? 11 : 3,
+      llc: Math.min(18, 8 + vEffRatio * 7),
+      bus: 19,
+      dram: 18,
+    }
+  } else {
+    coreWeights[vcid] = {
+      tlb: vst >= 4096 ? 13 : 3.5,
+      llc: Math.min(20, 7.5 + vEffRatio * 11),
+      bus: 10,
+      dram: vWsRatio > 1.05 ? Math.min(18, 8 + (vWsRatio - 1) * 9) : 4.2,
+    }
+  }
+
+  let totalBgWs = 0
+  let totalEffBgKb = 0
+
+  for (const ic of interferers.value.filter((c) => c.core_id !== vcid && c.core_id < 4)) {
+    if (!ic.enabled) continue
+    const cid = ic.core_id
+    const duty = Math.max(0.1, Math.min(1.0, (ic.duty_pct ?? 100) / 100))
+    const ws = Math.max(16, ic.working_set_kb || llc)
+    const st = Math.max(8, ic.stride_bytes || 64)
+    const effKb = ws * Math.min(1.0, 64 / Math.max(64, st))
+    const wsRatio = ws / llc
+    const effRatio = effKb / llc
+    const modeBoost =
+      ic.access_mode === 'write' || ic.access_mode === 'read_write'
+        ? 1.16
+        : ic.access_mode === 'random'
+          ? 1.06
+          : 0.86
+
+    totalBgWs += ws
+    totalEffBgKb += Math.round(effKb)
+
+    if (isInterfererRealMode(ic)) {
+      const k = ic.real_prog_key || ''
+      if (k.includes('hash_page') || k.includes('wal_page')) {
+        coreWeights[cid] = { tlb: 25 * duty, llc: 13 * duty, bus: 16 * duty, dram: 19 * duty }
+      } else if (k.includes('bfs') || k.includes('btree')) {
+        coreWeights[cid] = { tlb: 11 * duty, llc: 18 * duty, bus: 18 * duty, dram: 26 * duty }
+      } else if (k.includes('packet') || k.includes('kalman')) {
+        coreWeights[cid] = { tlb: 3.5 * duty, llc: 18 * duty, bus: 23 * duty, dram: 21 * duty }
+      } else {
+        coreWeights[cid] = {
+          tlb: 3.0 * duty,
+          llc: Math.min(26, 11 + Math.min(1.5, effRatio) * 12) * duty,
+          bus: 17 * duty,
+          dram: (wsRatio > 1.0 ? 18 : 5.0) * duty,
+        }
+      }
+    } else if (ic.primitive === 'tlb') {
+      const pages = (ws * 1024) / Math.max(4096, st)
+      coreWeights[cid] = {
+        tlb: Math.min(33, 14 + (pages / 512) * 16) * duty,
+        llc: 3.2 * duty,
+        bus: 6.5 * duty,
+        dram: 12.0 * duty,
+      }
+    } else if (ic.primitive === 'cache') {
+      const spill = Math.max(0, effRatio - 1.0)
+      coreWeights[cid] = {
+        tlb: (st >= 4096 ? 15 : st >= 1024 ? 5 : 1.4) * duty,
+        llc: Math.min(29, (12 + Math.min(1.5, effRatio) * 14) * modeBoost) * duty,
+        bus: (wsRatio > 1.05 ? 20 : 16.5) * modeBoost * duty,
+        dram: (spill > 0.02 ? Math.min(24, 8 + spill * 15) * modeBoost : 2.5) * duty,
+      }
+    } else if (ic.primitive === 'bus_coherency') {
+      coreWeights[cid] = {
+        tlb: 0.9 * duty,
+        llc: 11.5 * duty,
+        bus: 29.5 * duty,
+        dram: (wsRatio > 1.05 ? 11 : 1.8) * duty,
+      }
+    } else if (ic.primitive === 'row_buffer') {
+      coreWeights[cid] = {
+        tlb: 11.0 * duty,
+        llc: 3.4 * duty,
+        bus: 21.0 * duty,
+        dram: (ic.access_mode === 'random' ? 30.5 : 25.0) * duty,
+      }
+    } else if (ic.primitive === 'memory') {
+      coreWeights[cid] = {
+        tlb: (st >= 4096 ? 12 : 2.6) * duty,
+        llc: Math.min(22, 9 + Math.min(1.4, effRatio) * 8) * duty,
+        bus: Math.min(29, (15 + Math.min(2.0, wsRatio) * 6.5) * modeBoost) * duty,
+        dram: Math.min(27, (13 + Math.min(2.0, wsRatio) * 6.0) * modeBoost) * duty,
+      }
+    } else if (ic.primitive === 'ss_ptr_chase') {
+      coreWeights[cid] = {
+        tlb: (wsRatio >= 1.5 ? 9.5 : 3.2) * duty,
+        llc: Math.min(24, 11 + Math.min(1.5, effRatio) * 9) * duty,
+        bus: 15.5 * duty,
+        dram: (wsRatio > 0.8 ? 24.5 : 8.5) * duty,
+      }
+    } else if (ic.primitive === 'tim_duty_mixer') {
+      coreWeights[cid] = {
+        tlb: 14.5 * duty,
+        llc: 16.5 * duty,
+        bus: 18.5 * duty,
+        dram: 17.5 * duty,
+      }
+    } else if (ic.primitive === 'asm_micro') {
+      coreWeights[cid] = {
+        tlb: (st >= 4096 ? 10 : 1.8) * duty,
+        llc: 19.5 * duty,
+        bus: 27.0 * duty,
+        dram: 18.5 * duty,
+      }
+    } else {
+      coreWeights[cid] = {
+        tlb: (st >= 4096 ? 12 : 2.0) * duty,
+        llc: 16.5 * duty,
+        bus: 17.0 * duty,
+        dram: (wsRatio > 1.0 ? 15 : 4.0) * duty,
+      }
+    }
+  }
+
+  let tlbLoad = 0
+  let llcLoad = 0
+  let busLoad = 0
+  let dramLoad = 0
+  for (const cid of [0, 1, 2, 3]) {
+    tlbLoad += coreWeights[cid].tlb
+    llcLoad += coreWeights[cid].llc
+    busLoad += coreWeights[cid].bus
+    dramLoad += coreWeights[cid].dram
+  }
+
+  // 多核并发仲裁非线性放大（仅对本身有显著流量的通道成比例放大，不虚抬空闲通道）
+  tlbLoad *= 1 + 0.05 * Math.max(0, layerVisitors.tlb.length - 1)
+  llcLoad *= 1 + 0.05 * Math.max(0, layerVisitors.llc.length - 2)
+  busLoad *= 1 + 0.06 * Math.max(0, layerVisitors.bus.length - 2)
+  dramLoad *= 1 + 0.05 * Math.max(0, layerVisitors.dram.length - 1)
+
+  const order: HwLayerKey[] = ['tlb', 'llc', 'bus', 'dram']
+  const firstBottleneck =
+    order.find((ly) => vPaths.includes(ly) && layerVisitors[ly].length >= 2) || null
+
+  const mkBar = (
+    key: HwLayerKey,
+    title: string,
+    shortName: string,
+    rawPct: number,
+    detail: string,
+  ) => {
+    const pct = Math.round(Math.min(97, Math.max(4, rawPct)))
+    const contended = layerVisitors[key].includes(`CPU ${vcid}`) && layerVisitors[key].length >= 2
+    const tier = tierOfUsagePct(pct)
+    return {
+      key,
+      title,
+      shortName,
+      pct,
+      contended,
+      isFirstBottleneck: firstBottleneck === key,
+      visitors: layerVisitors[key],
+      level: tier.level,
+      levelText: tier.levelText,
+      barColor: tier.barColor,
+      boxFill: tier.boxFill,
+      boxStroke: tier.boxStroke,
+      strokeW: tier.strokeW,
+      dash: tier.dash,
+      textColor: tier.textColor,
+      detail,
+    }
+  }
+
+  const bars = [
+    mkBar(
+      'tlb',
+      'MMU / dTLB 页表缓存 & 页表遍历器',
+      'dTLB / Page Walk',
+      tlbLoad,
+      layerVisitors.tlb.length >= 2 ? '跨 4KiB 页面高频寻址触发 dTLB 未命中与硬件页表遍历争用' : '驻留常规 4KiB 页表缓存命中区 (微弱页表开销)',
     ),
-    bus: active.some(
-      (c) =>
-        ['memory', 'bus_coherency', 'ss_ptr_chase', 'tim_duty_mixer', 'asm_micro'].includes(c.primitive) ||
-        c.working_set_kb > boardLlcKb.value ||
-        active.length >= 2,
+    mkBar(
+      'llc',
+      `16-Way Shared LLC 末级缓存 (${llc} KiB · MSHR)`,
+      'Shared LLC / MSHR',
+      llcLoad,
+      `有效缓存行足迹 ${totalEffBgKb} KiB (声明工作集 ${totalBgWs} KiB · ${(totalEffBgKb / llc).toFixed(2)}×C_LLC)`,
     ),
-    dram: active.some(
-      (c) => ['row_buffer', 'ss_ptr_chase', 'tim_duty_mixer', 'asm_micro'].includes(c.primitive) || c.working_set_kb >= boardLlcKb.value * 2,
+    mkBar(
+      'bus',
+      'AXI/MOESI 一致性互连 & 内存控制器队列',
+      '一致性总线 / MC 队列',
+      busLoad,
+      `${layerVisitors.bus.length} 核并发发起缓存一致性嗅探、脏行回写或 MC 队列阻塞仲裁`,
     ),
+    mkBar(
+      'dram',
+      'DRAM 多存储体与行缓冲器 (Bank & Row Buffer)',
+      'DRAM 行缓冲',
+      dramLoad,
+      layerVisitors.dram.length >= 2 ? '跨页/溢出流量引发同 Bank 跨行冲突 (t_RP 预充电 + t_RCD 激活延迟)' : '驻留片上缓存层次内，主存行缓冲近乎空闲',
+    ),
+  ]
+
+  return {
+    corePaths,
+    coreWeights,
+    layerVisitors,
+    firstBottleneck,
+    bars,
+    byKey: {
+      tlb: bars[0],
+      llc: bars[1],
+      bus: bars[2],
+      dram: bars[3],
+    },
   }
 })
 
-// 根据当前配置或已选运行记录动态构建 PMU 共享资源与事务路径图数据
+const HW_CHANNEL_BADGE_NAME: Record<HwLayerKey, string> = {
+  tlb: 'dTLB',
+  llc: 'Shared LLC',
+  bus: '总线/MC',
+  dram: 'DRAM行',
+}
+
+function getCoreChannelTraits(cid: number) {
+  const touched = liveTopoModel.value.corePaths[`cpu${cid}`] || []
+  const vLabel = `CPU ${victimCoreId.value}`
+  return touched.map((ly) => {
+    const visitors = liveTopoModel.value.layerVisitors[ly] || []
+    const contended = visitors.length >= 2 && visitors.includes(vLabel)
+    return {
+      key: ly,
+      label: HW_CHANNEL_BADGE_NAME[ly],
+      contended,
+      tip: contended
+        ? `活跃干扰通道 (${visitors.join(' + ')} 并发争用该共享硬件部件) · 点击在拓扑图中查看`
+        : `单核访问该硬件部件 (当前无跨核争用) · 点击在拓扑图中查看`,
+    }
+  })
+}
+
+function isTopoCoreHighlighted(coreId: number): boolean {
+  const sel = selectedTopoNode.value
+  if (sel === 'all') return coreId === victimCoreId.value || Boolean(interferers.value.find((c) => c.core_id === coreId)?.enabled)
+  if (sel === `cpu${coreId}`) return true
+  if (['tlb', 'llc', 'bus', 'dram'].includes(sel)) {
+    return liveTopoModel.value.corePaths[`cpu${coreId}`]?.includes(sel as HwLayerKey) ?? false
+  }
+  return false
+}
+
+function isTopoLayerHighlighted(layer: HwLayerKey): boolean {
+  const sel = selectedTopoNode.value
+  if (sel === 'all') return liveTopoModel.value.byKey[layer].visitors.length >= 2
+  if (sel === layer) return true
+  if (sel.startsWith('cpu')) {
+    return liveTopoModel.value.corePaths[sel]?.includes(layer) ?? false
+  }
+  return false
+}
+
+const pmuTopoSource = ref<'live' | 'run'>('live')
+const activeTopoPreset = ref<'hetero' | 'llc' | 'tlb' | 'bus' | 'dram' | 'custom'>('custom')
+const topoSubTab = ref<'pmu_table' | 'master_slave'>('pmu_table')
+
+function coreWireWidth(cid: number, layer: HwLayerKey): number {
+  const w = liveTopoModel.value.coreWeights[cid]?.[layer] ?? 0
+  return Number((0.95 + Math.min(2.15, (w / 30) * 2.15)).toFixed(2))
+}
+
+function applyChannelStressFromTopo(layer: HwLayerKey, mode: 'single_add' | 'all_isolate') {
+  const llc = boardLlcKb.value || 1024
+  const mapPrim: Record<HwLayerKey, { prim: string; ws: number; st: number; md: string }> = {
+    tlb: { prim: 'tlb', ws: Math.max(2048, llc * 2), st: 4096, md: 'read_write' },
+    llc: { prim: 'cache', ws: llc, st: 64, md: 'write' },
+    bus: { prim: 'bus_coherency', ws: Math.max(256, Math.round(llc * 0.5)), st: 64, md: 'read_write' },
+    dram: { prim: 'row_buffer', ws: llc * 2, st: 8192, md: 'random' },
+  }
+  const spec = mapPrim[layer]
+  pmuTopoSource.value = 'live'
+  const bgPool = interferers.value.filter((c) => c.core_id !== victimCoreId.value)
+  if (mode === 'all_isolate') {
+    activeTopoPreset.value = layer
+    bgPool.forEach((ic, idx) => {
+      ic.enabled = idx < 3
+      ic.source_mode = 'synthetic'
+      ic.primitive = spec.prim
+      ic.working_set_kb = spec.ws
+      ic.stride_bytes = spec.st
+      ic.access_mode = spec.md
+      ic.duty_pct = 100
+    })
+    runName.value = `三核隔离压测_${liveTopoModel.value.byKey[layer].shortName}`
+    appliedTuneToast.value = `已从拓扑图将后台核统一设为「${liveTopoModel.value.byKey[layer].shortName}」隔离争用配置`
+  } else {
+    activeTopoPreset.value = 'custom'
+    const target = bgPool.find((c) => !c.enabled) || bgPool[bgPool.length - 1]
+    if (target) {
+      target.enabled = true
+      target.source_mode = 'synthetic'
+      target.primitive = spec.prim
+      target.working_set_kb = spec.ws
+      target.stride_bytes = spec.st
+      target.access_mode = spec.md
+      target.duty_pct = 100
+      appliedTuneToast.value = `已在 CPU ${target.core_id} 注入针对「${liveTopoModel.value.byKey[layer].shortName}」的推荐干扰参数`
+    }
+  }
+}
+
+function applyTopoContrastPreset(preset: 'hetero' | 'llc' | 'tlb' | 'bus' | 'dram') {
+  pmuTopoSource.value = 'live'
+  if (preset === 'hetero') {
+    activeTopoPreset.value = 'hetero'
+    const llc = boardLlcKb.value || 1024
+    const bgPool = interferers.value.filter((c) => c.core_id !== victimCoreId.value)
+    const specs = [
+      { prim: 'cache', ws: llc, st: 64, md: 'write' },
+      { prim: 'row_buffer', ws: llc * 2, st: 8192, md: 'random' },
+      { prim: 'tlb', ws: Math.max(2048, llc * 2), st: 4096, md: 'read_write' },
+    ]
+    bgPool.forEach((ic, idx) => {
+      const sp = specs[idx % specs.length]
+      ic.enabled = idx < 3
+      ic.source_mode = 'synthetic'
+      ic.primitive = sp.prim
+      ic.working_set_kb = sp.ws
+      ic.stride_bytes = sp.st
+      ic.access_mode = sp.md
+      ic.duty_pct = 100
+    })
+    runName.value = '三核异构通道混合对比'
+    appliedTuneToast.value = '已应用三核异构混合配置 (Cache + RowBuffer + dTLB)'
+    return
+  }
+  applyChannelStressFromTopo(preset, 'all_isolate')
+}
+
+const activeHwLayers = computed(() => {
+  return {
+    tlb: liveTopoModel.value.byKey.tlb.visitors.length >= 2,
+    llc: liveTopoModel.value.byKey.llc.visitors.length >= 2,
+    bus: liveTopoModel.value.byKey.bus.visitors.length >= 2,
+    dram: liveTopoModel.value.byKey.dram.visitors.length >= 2,
+  }
+})
+
+// 根据当前实时编排配置（或用户显式切换的已选运行快照）构建差异化 PMU 共享资源与事务路径图数据
 const activePmuTopology = computed<PmuResourceTopology>(() => {
   const fromRun = selectedRun.value?.metrics?.summary?.pmu_topology
-  if (fromRun) return fromRun
+  if (pmuTopoSource.value === 'run' && fromRun) return fromRun
 
-  const slow = Number(selectedRun.value?.metrics?.summary?.slowdown_ratio || 1.58)
-  const netFactor = Math.max(0.25, slow - 1.0)
-  const llc = boardLlcKb.value || 1024
+  const llc = Math.max(128, boardLlcKb.value || 1024)
+  const vcid = victimCoreId.value
+  const vk = victim.value.kind
+  const vws = Math.max(16, victim.value.working_set_kb || llc)
+  const vst = Math.max(
+    8,
+    victim.value.stride_bytes ||
+      (vk === 'page_table_walk' || vk === 'tlb' ? 4096 : vk === 'row_buffer' ? 8192 : 64),
+  )
 
-  const inits: PmuResourceTopology['initiators'] = [
-    {
-      id: 'cpu0',
-      label: 'CPU 0',
-      sub: '受测主核 (Smart Initiator)',
-      kind: 'SI',
-      active: true,
-      workload: victim.value.kind,
-      target_summary: 'mem1',
-    },
-  ]
-  const txs: PmuResourceTopology['transactions'] = [
-    {
-      initiator: 'cpu0',
-      kind: 'SI',
-      nodes: victim.value.kind === 'page_table_walk' ? ['tlb', 'bus1', 'llc', 'bus2', 'mem1'] : ['bus1', 'llc', 'bus2', 'mem1'],
-      expr: victim.value.kind === 'page_table_walk' ? 'cpu0.(tlb.bus1.llc.bus2.mem1)' : 'cpu0.(bus1.llc.bus2.mem1)',
-    },
-  ]
+  const inits: PmuResourceTopology['initiators'] = []
+  const txs: PmuResourceTopology['transactions'] = []
+  const dmaAct = vk === 'shell_cmd'
 
-  let cacheW = 0
-  let memW = 0
-  let busW = 0
-  let tlbW = 0
-  let beyond = 0
+  let tlbScore = vk === 'page_table_walk' || vk === 'tlb' ? 22.0 : vk === 'tim_duty_mixer' ? 11.0 : 4.5
+  let bus1Score = vk === 'bus_coherency' || vk === 'asm_micro' ? 24.0 : 12.0
+  const vEffKb = vws * Math.min(1.0, 64.0 / Math.max(64.0, vst))
+  let llcScore = Math.min(24.0, 6.0 + (vEffKb / llc) * 13.0)
+  let bus2Score = vws > llc || vk === 'stream_triad' || vk === 'memory' || vk === 'row_buffer' ? 17.0 : 5.5
+  let mem1Score =
+    vk === 'row_buffer' || vk === 'pointer_chase_lat' || vk === 'ss_ptr_chase'
+      ? 21.0
+      : vws > llc
+        ? 13.5
+        : 4.5
+  let mem2Score = dmaAct ? 24.0 : vk === 'page_table_walk' || vk === 'tlb' ? 14.0 : 4.0
 
-  for (let cid = 1; cid <= 3; cid++) {
+  for (let cid = 0; cid < Math.min(4, boardCores.value); cid++) {
+    if (cid === vcid) {
+      let vicNodes = ['bus1', 'llc', 'bus2', 'mem1']
+      if (vk === 'page_table_walk' || vk === 'tlb' || vk === 'tim_duty_mixer' || vst >= 4096) {
+        vicNodes = ['tlb', 'bus1', 'llc', 'bus2', 'mem1']
+      } else if (vk === 'bus_coherency' && vws <= llc) {
+        vicNodes = ['bus1', 'llc']
+      }
+      inits.push({
+        id: `cpu${cid}`,
+        label: `CPU ${cid}`,
+        sub: `★ ${victimShortDisplay.value.slice(0, 6)} ${vws}K`,
+        kind: 'SI',
+        active: true,
+        workload: vk,
+        target_summary: vicNodes[vicNodes.length - 1],
+      })
+      txs.push({
+        initiator: `cpu${cid}`,
+        kind: 'SI',
+        nodes: vicNodes,
+        expr: `cpu${cid}.(${vicNodes.join('.')})`,
+      })
+      continue
+    }
+
     const ic = interferers.value.find((x) => x.core_id === cid)
     const en = Boolean(ic?.enabled)
     const pr = ic?.primitive || 'cache'
-    const wsk = ic?.working_set_kb || llc
+    const wsk = Math.max(16, ic?.working_set_kb || llc)
+    const st = Math.max(8, ic?.stride_bytes || 64)
+    const md = ic?.access_mode || 'write'
+    const duty = Math.max(0.1, Math.min(1.0, (ic?.duty_pct ?? 100) / 100))
+    const wBoost = md === 'write' || md === 'read_write' ? 1.16 : md === 'random' ? 1.06 : 0.86
+    const effKb = wsk * Math.min(1.0, 64.0 / Math.max(64.0, st))
+    const wsRatio = wsk / llc
+    const effRatio = effKb / llc
     let nodes: string[] = []
+
     if (en) {
-      if (wsk > llc) beyond++
-      if (pr === 'cache') {
-        cacheW += 1.0
-        nodes = wsk <= llc ? ['bus1', 'llc'] : ['bus1', 'llc', 'bus2', 'mem1']
+      if (isInterfererRealMode(ic)) {
+        const rk = ic?.real_prog_key || ''
+        if (rk.includes('hash_page') || rk.includes('wal_page')) {
+          tlbScore += 26.0 * duty
+          llcScore += 14.0 * duty
+          bus1Score += 15.0 * duty
+          bus2Score += 18.0 * duty
+          mem1Score += 16.0 * duty
+          mem2Score += 18.0 * duty
+          nodes = ['tlb', 'bus1', 'llc', 'bus2', 'mem1']
+        } else if (rk.includes('bfs') || rk.includes('btree')) {
+          tlbScore += 12.0 * duty
+          llcScore += 19.0 * duty
+          bus1Score += 16.0 * duty
+          bus2Score += 22.0 * duty
+          mem1Score += 27.0 * duty
+          nodes = ['bus1', 'llc', 'bus2', 'mem1']
+        } else if (rk.includes('packet') || rk.includes('kalman')) {
+          tlbScore += 4.0 * duty
+          llcScore += 20.0 * duty
+          bus1Score += 21.0 * duty
+          bus2Score += 25.0 * duty
+          mem1Score += 21.0 * duty
+          nodes = ['bus1', 'llc', 'bus2', 'mem1']
+        } else {
+          tlbScore += 3.2 * duty
+          llcScore += Math.min(26.0, 11.5 + effRatio * 13.0) * duty
+          bus1Score += 18.5 * duty
+          bus2Score += (wsRatio > 0.95 ? 18.0 : 6.5) * duty
+          mem1Score += (wsRatio > 0.95 ? 16.0 : 5.0) * duty
+          nodes = wsk > llc ? ['bus1', 'llc', 'bus2', 'mem1'] : ['bus1', 'llc']
+        }
       } else if (pr === 'tlb') {
-        tlbW += 1.8
+        const pages = (wsk * 1024.0) / Math.max(4096.0, st)
+        tlbScore += Math.min(33.0, 14.0 + (pages / 512.0) * 16.0) * duty
+        llcScore += 3.3 * duty
+        bus1Score += 6.5 * duty
+        bus2Score += 12.5 * duty
+        mem1Score += 6.0 * duty
+        mem2Score += 22.0 * duty
         nodes = ['tlb', 'bus1', 'llc', 'bus2', 'mem2']
+      } else if (pr === 'row_buffer') {
+        tlbScore += 11.0 * duty
+        llcScore += 3.5 * duty
+        bus1Score += 11.5 * duty
+        bus2Score += 24.0 * duty
+        mem1Score += (md === 'random' ? 30.5 : 25.0) * duty
+        mem2Score += 3.0 * duty
+        nodes = ['bus1', 'llc', 'bus2', 'mem1']
       } else if (pr === 'bus_coherency') {
-        busW += 1.6
+        tlbScore += 0.8 * duty
+        llcScore += 13.0 * duty
+        bus1Score += 28.5 * duty
+        bus2Score += 2.2 * duty
+        mem1Score += 1.5 * duty
         nodes = ['bus1', 'llc']
       } else if (pr === 'asm_micro') {
-        busW += 1.5
-        cacheW += 1.15
-        memW += 0.9
+        tlbScore += (st >= 4096 ? 10.0 : 2.0) * duty
+        llcScore += 20.0 * duty
+        bus1Score += 26.5 * duty
+        bus2Score += 22.5 * duty
+        mem1Score += 18.0 * duty
         nodes = ['bus1', 'llc', 'bus2', 'mem1']
-      } else if (pr === 'row_buffer') {
-        memW += 1.35
-        nodes = ['bus1', 'llc', 'bus2', 'mem1']
+      } else if (pr === 'memory') {
+        tlbScore += (st >= 4096 ? 12.0 : 2.8) * duty
+        llcScore += Math.min(22.0, 9.5 + effRatio * 8.5) * duty
+        bus1Score += 18.5 * wBoost * duty
+        bus2Score += Math.min(29.0, 14.0 + wsRatio * 7.5) * wBoost * duty
+        mem1Score += Math.min(25.0, 11.5 + wsRatio * 6.5) * wBoost * duty
+        if (cid % 2 === 0) mem2Score += 16.0 * duty
+        nodes = ['bus1', 'llc', 'bus2', cid % 2 === 0 ? 'mem2' : 'mem1']
+      } else if (pr === 'ss_ptr_chase') {
+        tlbScore += (wsRatio >= 1.5 ? 9.5 : 3.2) * duty
+        llcScore += Math.min(25.0, 11.5 + effRatio * 10.0) * duty
+        bus1Score += 15.0 * duty
+        bus2Score += (wsRatio > 0.8 ? 21.0 : 7.5) * duty
+        mem1Score += (wsRatio > 0.8 ? 25.0 : 8.5) * duty
+        nodes = ['bus1', 'llc', 'bus2', cid % 2 === 0 ? 'mem2' : 'mem1']
       } else if (pr === 'tim_duty_mixer') {
-        cacheW += 0.8
-        tlbW += 0.75
-        memW += 0.85
+        tlbScore += 14.5 * duty
+        llcScore += 16.5 * duty
+        bus1Score += 18.0 * duty
+        bus2Score += 19.0 * duty
+        mem1Score += 17.5 * duty
+        mem2Score += 11.5 * duty
         nodes = ['tlb', 'bus1', 'llc', 'bus2', 'mem1', 'mem2']
       } else {
-        cacheW += 0.9
-        memW += 1.15
-        nodes = ['bus1', 'llc', 'bus2', cid % 2 === 0 ? 'mem2' : 'mem1']
+        // cache / custom_c
+        const spill = Math.max(0.0, effRatio - 1.0)
+        tlbScore += (st >= 4096 ? 13.0 : st >= 1024 ? 4.5 : 1.4) * duty
+        llcScore += Math.min(28.5, 12.0 + Math.min(1.5, effRatio) * 14.0) * wBoost * duty
+        bus1Score += 19.0 * wBoost * duty
+        bus2Score += (spill > 0.02 ? Math.min(24.0, 6.0 + spill * 16.0) * wBoost : 3.2) * duty
+        mem1Score += (spill > 0.02 ? Math.min(21.0, 5.0 + spill * 14.0) * wBoost : 2.5) * duty
+        nodes = wsk <= llc ? ['bus1', 'llc'] : ['bus1', 'llc', 'bus2', 'mem1']
       }
-      busW += 0.45
     }
+
+    const compactPrim = (primShortLabel[pr] || pr).replace(/^(Cache|Memory|DRAM|TLB|ARM64)\s+/i, '')
+    const subText = !en
+      ? '空闲 (Idle)'
+      : isInterfererRealMode(ic)
+        ? `${(ic?.real_prog_label || '真实程序').slice(0, 8)} ${wsk}K`
+        : `${compactPrim} ${wsk}K`
     inits.push({
       id: `cpu${cid}`,
       label: `CPU ${cid}`,
-      sub: en ? `${primShortLabel[pr] || pr} (${wsk}K)` : '空闲 (Idle)',
+      sub: subText,
       kind: 'SI',
       active: en,
       workload: en ? pr : 'idle',
@@ -465,7 +2002,6 @@ const activePmuTopology = computed<PmuResourceTopology>(() => {
     }
   }
 
-  const dmaAct = victim.value.kind === 'shell_cmd'
   inits.push({
     id: 'dma0',
     label: 'DMA / I/O',
@@ -475,6 +2011,14 @@ const activePmuTopology = computed<PmuResourceTopology>(() => {
     workload: dmaAct ? 'dma' : 'idle',
     target_summary: dmaAct ? 'mem2+io' : 'none',
   })
+  if (dmaAct) {
+    txs.push({
+      initiator: 'dma0',
+      kind: 'NSI',
+      nodes: ['bus2', 'mem2'],
+      expr: 'dma0.(bus2.mem2)',
+    })
+  }
 
   const order = ['tlb', 'bus1', 'llc', 'bus2', 'mem1', 'mem2']
   const visitors: Record<string, string[]> = { tlb: [], bus1: [], llc: [], bus2: [], mem1: [], mem2: [] }
@@ -484,21 +2028,53 @@ const activePmuTopology = computed<PmuResourceTopology>(() => {
     })
   })
   const contended = order.filter((k) => visitors[k].length >= 2)
-  const firstBn = contended[0] || 'none'
+  const allCommon = order.filter((k) => visitors[k].length === txs.length && txs.length >= 2)
+  const firstBn = allCommon[0] || contended[0] || 'none'
 
-  const soloMpk = 4.35
-  const corunMpk = Number((soloMpk + (4.8 * cacheW + 2.6 * memW) * netFactor).toFixed(2))
-  const soloMiss = 14.2
-  const corunMiss = Number(Math.min(94, soloMiss + (16 * cacheW + 10.5 * memW) * netFactor).toFixed(1))
-  const soloBus = 18.5
-  const corunBus = Number(Math.min(96, soloBus + (14.5 * busW + 9 * memW) * netFactor).toFixed(1))
-  const soloTlb = 0.28
-  const corunTlb = Number((soloTlb + (2.3 * tlbW + 0.25 * beyond) * netFactor).toFixed(2))
+  const tlbU = Number(Math.min(96.5, Math.max(4.5, tlbScore)).toFixed(1))
+  const bus1U = Number(Math.min(96.5, Math.max(7.5, bus1Score)).toFixed(1))
+  const llcU = Number(Math.min(97.0, Math.max(8.5, llcScore)).toFixed(1))
+  const bus2U = Number(Math.min(96.5, Math.max(5.5, bus2Score)).toFixed(1))
+  const mem1U = Number(Math.min(96.5, Math.max(5.0, mem1Score)).toFixed(1))
+  const mem2U = Number(Math.min(94.5, Math.max(4.5, mem2Score)).toFixed(1))
 
-  const mkNode = (id: string, name: string, role: 'O' | 'T', u: number, m: string) => {
-    const usage = Number(Math.min(98, Math.max(8, u)).toFixed(1))
-    const sev: 'acceptable' | 'tolerable' | 'unacceptable' =
-      usage >= 55 ? 'unacceptable' : usage >= 24 ? 'tolerable' : 'acceptable'
+  const estSlow = Number(
+    (
+      1.0 +
+      Math.max(0.05, (llcU * 0.28 + bus1U * 0.22 + mem1U * 0.26 + tlbU * 0.24 - 11.0) / 52.0)
+    ).toFixed(2),
+  )
+
+  const soloMiss = 12.4
+  const corunMiss = Number(Math.min(95.5, Math.max(soloMiss + 0.8, llcU * 0.96)).toFixed(1))
+  const soloMpk = 3.6
+  const corunMpk = Number((soloMpk + (mem1U / 100.0) * 21.5).toFixed(2))
+  const soloBus = 15.2
+  const corunBus = Number(Math.min(96.5, Math.max(soloBus + 1.0, bus1U * 0.98)).toFixed(1))
+  const soloTlb = 0.22
+  const corunTlb = Number((soloTlb + Math.max(0.02, (tlbU - 4.5) / 100.0) * 6.8).toFixed(2))
+
+  const mkNode = (id: string, name: string, role: 'O' | 'T', usage: number, m: string) => {
+    const sev =
+      usage >= 80
+        ? 'critical'
+        : usage >= 60
+          ? 'unacceptable'
+          : usage >= 35
+            ? 'moderate'
+            : usage >= 15
+              ? 'tolerable'
+              : 'acceptable'
+    const sevLabel =
+      usage >= 80
+        ? '重度饱和'
+        : usage >= 60
+          ? '高度争用'
+          : usage >= 35
+            ? '中度使用'
+            : usage >= 15
+              ? '轻度使用'
+              : '微弱空闲'
     return {
       id,
       name,
@@ -508,29 +2084,22 @@ const activePmuTopology = computed<PmuResourceTopology>(() => {
       is_contended: (visitors[id] || []).length >= 2,
       is_first_bottleneck: id === firstBn,
       severity: sev,
-      severity_label: sev === 'unacceptable' ? '高争用' : sev === 'tolerable' ? '中等争用' : '低争用',
+      severity_label: sevLabel,
       metric_summary: m,
     }
   }
 
-  const llcU = corunMiss * 1.02
-  const bus1U = corunBus * 0.94
-  const bus2U = (corunMpk / 24) * 84 + memW * 9
-  const mem1U = bus2U * 0.95 + memW * 8
-  const mem2U = beyond * 21 + tlbW * 12 + (dmaAct ? 24 : 6)
-  const tlbU = (corunTlb / 5.2) * 100
-
   return {
     pmu_mode: 'model_calibrated',
-    pmu_mode_label: '当前编排通道与实测延迟联合标定 (勾选 perf PMU 实测后显示硬件寄存器计数)',
+    pmu_mode_label: '当前逐核负载实时物理标定 (随工作集/步长/原语即时联动；实测勾选 perf PMU 后可对比快照)',
     initiators: inits,
     resources: {
-      bus1: mkNode('bus1', 'bus₁ · 缓存一致性互连总线', 'O', bus1U, `总线活跃占比 ${soloBus}% → ${corunBus}%`),
-      bus2: mkNode('bus2', 'bus₂ · 主存控制器队列总线', 'O', bus2U, `回填队列负载 ${Math.round(Math.min(96, bus2U))}%`),
+      bus1: mkNode('bus1', 'bus₁ · 缓存一致性互连总线', 'O', bus1U, `总线活跃比 ${soloBus}% → ${corunBus}%`),
+      bus2: mkNode('bus2', 'bus₂ · 主存控制器队列总线', 'O', bus2U, `MC 队列占用 ${Math.round(bus2U)}%`),
       tlb: mkNode('tlb', 'MMU / 页表缓存', 'T', tlbU, `dTLB MPKI ${soloTlb} → ${corunTlb}`),
       llc: mkNode('llc', `共享末级缓存 (LLC · ${llc}KiB)`, 'T', llcU, `缺失率 ${soloMiss}% → ${corunMiss}%`),
       mem1: mkNode('mem1', 'DRAM 存储体 1', 'T', mem1U, `LLC MPKI ${soloMpk} → ${corunMpk}`),
-      mem2: mkNode('mem2', 'DRAM 存储体 2 / 外设', 'T', mem2U, `跨区/页表回填负载 ${Math.round(Math.min(94, mem2U))}%`),
+      mem2: mkNode('mem2', 'DRAM 存储体 2 / 页表与外设', 'T', mem2U, `页表回填/DMA 负载 ${Math.round(mem2U)}%`),
     },
     transactions: txs,
     contended_components: contended,
@@ -544,11 +2113,11 @@ const activePmuTopology = computed<PmuResourceTopology>(() => {
     pmu_table: [
       {
         event: 'CPI (每指令周期 cycles/insn)',
-        target_component: 'CPU 0 流水线停顿总计',
+        target_component: `CPU ${vcid} 流水线停顿总计`,
         solo: 0.82,
-        corun: Number((0.82 * slow).toFixed(2)),
-        delta_pct: Number(((slow - 1) * 100).toFixed(1)),
-        usage_pct: Number(Math.min(98, ((0.82 * slow) / 2.1) * 100).toFixed(1)),
+        corun: Number((0.82 * estSlow).toFixed(2)),
+        delta_pct: Number(((estSlow - 1) * 100).toFixed(1)),
+        usage_pct: Number(Math.min(97, ((0.82 * estSlow) / 2.2) * 100).toFixed(1)),
       },
       {
         event: 'LLC Miss Rate (末级缓存缺失率 %)',
@@ -556,7 +2125,7 @@ const activePmuTopology = computed<PmuResourceTopology>(() => {
         solo: soloMiss,
         corun: corunMiss,
         delta_pct: Number((((corunMiss - soloMiss) / soloMiss) * 100).toFixed(1)),
-        usage_pct: Number(Math.min(98, llcU).toFixed(1)),
+        usage_pct: llcU,
       },
       {
         event: 'LLC MPKI (每千指令 LLC 缺失)',
@@ -564,15 +2133,15 @@ const activePmuTopology = computed<PmuResourceTopology>(() => {
         solo: soloMpk,
         corun: corunMpk,
         delta_pct: Number((((corunMpk - soloMpk) / soloMpk) * 100).toFixed(1)),
-        usage_pct: Number(Math.min(98, mem1U).toFixed(1)),
+        usage_pct: mem1U,
       },
       {
         event: 'Bus Cycles Ratio (总线活跃比 %)',
-        target_component: '一致性互连总线 (bus₁ / bus₂)',
+        target_component: '一致性互连总线 (bus₁)',
         solo: soloBus,
         corun: corunBus,
         delta_pct: Number((((corunBus - soloBus) / soloBus) * 100).toFixed(1)),
-        usage_pct: Number(Math.min(98, bus1U).toFixed(1)),
+        usage_pct: bus1U,
       },
       {
         event: 'dTLB Walk MPKI (每千指令页表缺失)',
@@ -580,7 +2149,7 @@ const activePmuTopology = computed<PmuResourceTopology>(() => {
         solo: soloTlb,
         corun: corunTlb,
         delta_pct: Number((((corunTlb - soloTlb) / soloTlb) * 100).toFixed(1)),
-        usage_pct: Number(Math.min(98, tlbU).toFixed(1)),
+        usage_pct: tlbU,
       },
     ],
   }
@@ -605,7 +2174,37 @@ const maxChartMs = computed(() => {
   return mx * 1.12
 })
 
-// 逐轮配对折线图 SVG 坐标计算
+const etpHoverSvgY = ref<number | null>(null)
+const traceHoverIdx = ref<number | null>(null)
+const traceHoverSvgY = ref<number | null>(null)
+
+function stepPctAt(sorted: number[], t: number): number {
+  if (!sorted.length || t < sorted[0]) return 0
+  let count = 0
+  for (const v of sorted) {
+    if (v <= t) count++
+    else break
+  }
+  return (count / sorted.length) * 100
+}
+
+function interpXyPairs(pairs: Array<{ x: number; v: number }>, x: number, leftV: number, rightV: number): number {
+  if (!pairs.length) return 0
+  if (x <= pairs[0].x) return leftV
+  const last = pairs[pairs.length - 1]
+  if (x >= last.x) return rightV
+  for (let i = 0; i < pairs.length - 1; i++) {
+    const a = pairs[i]
+    const b = pairs[i + 1]
+    if (x >= a.x && x <= b.x) {
+      const dx = Math.max(1e-6, b.x - a.x)
+      return a.v + ((x - a.x) / dx) * (b.v - a.v)
+    }
+  }
+  return rightV
+}
+
+// 逐轮配对折线图 SVG 坐标计算 (含二维十字准星)
 const roundSeriesSvg = computed(() => {
   const pts = selectedRun.value?.metrics?.rounds || []
   if (pts.length === 0) return null
@@ -655,10 +2254,49 @@ const roundSeriesSvg = computed(() => {
     label: (ratio * maxY).toFixed(1),
   }))
 
-  return { W, H, padL, padR, padT, padB, soloPath, corunPath, areaPoints: `${areaTop} ${areaBot}`, nodes, yTicks }
+  let crosshair: null | {
+    cx: number
+    cy: number
+    color: string
+    xHeader: string
+    boxX: number
+    boxY: number
+    boxW: number
+    boxH: number
+    points: Array<{ id: string; label: string; yFmt: string; cy: number; color: string; isPrimary: boolean }>
+  } = null
+
+  if (traceHoverIdx.value !== null && nodes.length > 0) {
+    const idx = Math.min(nodes.length - 1, Math.max(0, traceHoverIdx.value))
+    const nd = nodes[idx]
+    const rawPts = [
+      { id: 'corun', label: '多核耗时', yFmt: `${nd.corun_ms.toFixed(2)} ms`, cy: nd.cyCorun, color: '#2b4c7e' },
+      { id: 'solo', label: '单核耗时', yFmt: `${nd.solo_ms.toFixed(2)} ms`, cy: nd.cySolo, color: '#3d6b66' },
+    ]
+    const vy = traceHoverSvgY.value ?? nd.cyCorun
+    const best = Math.abs(rawPts[1].cy - vy) < Math.abs(rawPts[0].cy - vy) ? rawPts[1] : rawPts[0]
+    const points = rawPts.map((p) => ({ ...p, isPrimary: p.id === best.id }))
+    const boxW = 162
+    const boxH = 52
+    const boxX = nd.cx + 10 + boxW > W - padR ? Math.max(padL + 4, nd.cx - boxW - 10) : nd.cx + 10
+    const boxY = Math.min(padT + innerH - boxH - 3, Math.max(padT + 3, best.cy - boxH / 2))
+    crosshair = {
+      cx: nd.cx,
+      cy: best.cy,
+      color: best.color,
+      xHeader: `轮次 X = 第 ${nd.round} 轮 (R${nd.round})`,
+      boxX,
+      boxY,
+      boxW,
+      boxH,
+      points,
+    }
+  }
+
+  return { W, H, padL, padR, padT, padB, innerW, innerH, soloPath, corunPath, areaPoints: `${areaTop} ${areaBot}`, nodes, yTicks, crosshair }
 })
 
-// Tab 01 单次测量记录的 ETP 执行时间频率分布直方图 (Solo vs Co-Run + HWM 标线)
+// Tab 01 单次测量记录的 ETP 执行时间频率分布直方图 / 平滑密度 / CDF (支持轴向缩放与 A/B 游标测距)
 const singleRunEtpSvg = computed(() => {
   const pts = selectedRun.value?.metrics?.rounds || []
   const summ = selectedRun.value?.metrics?.summary
@@ -682,16 +2320,24 @@ const singleRunEtpSvg = computed(() => {
   solos.forEach((v) => offs.forEach((o) => denseS.push(Math.min(sMax, Math.max(sMin, v + o * jS)))))
   coruns.forEach((v) => offs.forEach((o) => denseC.push(Math.min(cHwm, Math.max(cMin, v + o * jC)))))
 
-  const lo = Math.max(0, sMin * 0.91)
-  const hi = Math.max(lo + 1, cHwm * 1.1, budgetMs * 1.06)
-  const nBins = 18
+  let lo = Math.max(0, sMin * 0.91)
+  let hi = Math.max(lo + 1, cHwm * 1.1, budgetMs * 1.04)
+  if (splitZoomKey.value === 'solo') {
+    lo = Math.max(0, sMin * 0.93)
+    hi = Math.max(lo + 0.4, sMax * 1.14)
+  } else if (splitZoomKey.value === 'corun') {
+    lo = Math.max(0, cMin * 0.93)
+    hi = Math.max(lo + 0.6, cHwm * 1.09)
+  }
+
+  const nBins = 20
   const bwMs = (hi - lo) / nBins
-  const W = 560
-  const H = 195
-  const padL = 44
-  const padR = 16
-  const padT = 24
-  const padB = 30
+  const W = 620
+  const H = 232
+  const padL = 46
+  const padR = 18
+  const padT = 26
+  const padB = 32
   const innerW = W - padL - padR
   const innerH = H - padT - padB
 
@@ -701,15 +2347,22 @@ const singleRunEtpSvg = computed(() => {
     const last = bi === nBins - 1
     const sc = (denseS.filter((x) => (last ? x >= b0 && x <= b1 : x >= b0 && x < b1)).length / denseS.length) * 100
     const cc = (denseC.filter((x) => (last ? x >= b0 && x <= b1 : x >= b0 && x < b1)).length / denseC.length) * 100
-    return { bi, b0, b1, sc, cc }
+    return { bi, b0, b1, mid: (b0 + b1) / 2, sc, cc }
   })
-  const maxPct = Math.max(18, ...rawBins.map((b) => Math.max(b.sc, b.cc))) * 1.15
-  const xOf = (ms: number) => padL + ((ms - lo) / (hi - lo)) * innerW
-  const yOf = (pct: number) => padT + innerH - (pct / maxPct) * innerH
+  const maxPct =
+    splitEtpMode.value === 'cdf'
+      ? 100
+      : Math.max(18, ...rawBins.map((b) => Math.max(b.sc, b.cc))) * 1.16
+  const xOf = (ms: number) => {
+    const clamped = Math.min(hi, Math.max(lo, ms))
+    return padL + ((clamped - lo) / Math.max(0.01, hi - lo)) * innerW
+  }
+  const yOf = (pct: number) => padT + innerH - (pct / Math.max(1, maxPct)) * innerH
 
   const bars = rawBins.map((b) => ({
     ...b,
     x: xOf(b.b0) + 0.5,
+    cx: xOf(b.mid),
     w: Math.max(2, xOf(b.b1) - xOf(b.b0) - 1),
     yS: yOf(b.sc),
     hS: padT + innerH - yOf(b.sc),
@@ -717,14 +2370,126 @@ const singleRunEtpSvg = computed(() => {
     hC: padT + innerH - yOf(b.cc),
   }))
 
+  // 平滑三点加权密度折线
+  const smoothPairsOf = (key: 'sc' | 'cc') =>
+    rawBins.map((b, i) => {
+      const prev = rawBins[Math.max(0, i - 1)][key]
+      const next = rawBins[Math.min(rawBins.length - 1, i + 1)][key]
+      const sm = prev * 0.24 + b[key] * 0.52 + next * 0.24
+      return { t: b.mid, sm, x: xOf(b.mid), y: yOf(sm) }
+    })
+
+  const soloSmPairs = smoothPairsOf('sc')
+  const corunSmPairs = smoothPairsOf('cc')
+  const soloKdePath = soloSmPairs.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
+  const corunKdePath = corunSmPairs.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
+
+  const stepCdfOf = (sorted: number[]) => {
+    const n = sorted.length
+    const cmds = [`M${xOf(lo).toFixed(1)},${yOf(0).toFixed(1)}`, `L${xOf(sorted[0]).toFixed(1)},${yOf(0).toFixed(1)}`]
+    sorted.forEach((v, i) => {
+      const cx = xOf(v).toFixed(1)
+      const cy = yOf(((i + 1) / n) * 100).toFixed(1)
+      cmds.push(`L${cx},${cy}`)
+      if (i + 1 < n) cmds.push(`L${xOf(sorted[i + 1]).toFixed(1)},${cy}`)
+    })
+    cmds.push(`L${xOf(hi).toFixed(1)},${yOf(100).toFixed(1)}`)
+    return cmds.join(' ')
+  }
+
   const xTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => {
     const v = lo + r * (hi - lo)
-    return { x: xOf(v), label: `${v.toFixed(1)}ms` }
+    return { x: xOf(v), label: `${v.toFixed(2)}ms` }
   })
-  const yTicks = [0, 0.5, 1].map((r) => ({
-    y: yOf(r * maxPct),
-    label: `${(r * maxPct).toFixed(0)}%`,
-  }))
+  const yTicks =
+    splitEtpMode.value === 'cdf'
+      ? [0, 50, 95, 100].map((q) => ({ y: yOf(q), label: q === 95 ? 'P95' : q === 50 ? 'P50' : `${q}%` }))
+      : [0, 0.5, 1].map((r) => ({
+          y: yOf(r * maxPct),
+          label: `${(r * maxPct).toFixed(0)}%`,
+        }))
+
+  let crosshair: null | {
+    xMs: number
+    cx: number
+    cy: number
+    color: string
+    xShort: string
+    yShort: string
+    xPillX: number
+    yPillY: number
+    boxX: number
+    boxY: number
+    boxW: number
+    boxH: number
+    points: Array<{ id: string; label: string; yFmt: string; cy: number; color: string; isPrimary: boolean }>
+  } = null
+
+  if (etpHoverMs.value !== null && etpHoverMs.value >= lo && etpHoverMs.value <= hi) {
+    const t = etpHoverMs.value
+    const cx = xOf(t)
+    let sVal = 0
+    let cVal = 0
+    if (splitEtpMode.value === 'cdf') {
+      sVal = stepPctAt(solos, t)
+      cVal = stepPctAt(coruns, t)
+    } else if (splitEtpMode.value === 'kde') {
+      sVal = interpXyPairs(soloSmPairs.map((p) => ({ x: p.t, v: p.sm })), t, 0, 0)
+      cVal = interpXyPairs(corunSmPairs.map((p) => ({ x: p.t, v: p.sm })), t, 0, 0)
+    } else {
+      const hit = rawBins.find((b) => t >= b.b0 && t <= b.b1)
+      sVal = hit ? hit.sc : 0
+      cVal = hit ? hit.cc : 0
+    }
+    const rawPts = [
+      {
+        id: 'corun',
+        label: splitEtpMode.value === 'cdf' ? '多核 CDF' : '多核占比',
+        yVal: cVal,
+        yFmt: `${cVal.toFixed(1)}%`,
+        cy: yOf(cVal),
+        color: '#2b4c7e',
+      },
+      {
+        id: 'solo',
+        label: splitEtpMode.value === 'cdf' ? '单核 CDF' : '单核占比',
+        yVal: sVal,
+        yFmt: `${sVal.toFixed(1)}%`,
+        cy: yOf(sVal),
+        color: '#3d6b66',
+      },
+    ]
+    let pool = rawPts
+    if (splitEtpMode.value === 'hist') {
+      const nz = rawPts.filter((p) => p.yVal > 0.01)
+      if (nz.length) pool = nz
+    }
+    const vy = etpHoverSvgY.value ?? rawPts[0].cy
+    let best = pool[0]
+    for (const p of pool) {
+      if (Math.abs(p.cy - vy) < Math.abs(best.cy - vy)) best = p
+    }
+    const points = rawPts.map((p) => ({ ...p, isPrimary: p.id === best.id }))
+    const boxW = 160
+    const boxH = 52
+    const boxX = cx + 10 + boxW > W - padR ? Math.max(padL + 4, cx - boxW - 10) : cx + 10
+    const boxY = Math.min(padT + innerH - boxH - 3, Math.max(padT + 3, best.cy - boxH / 2))
+    crosshair = {
+      xMs: t,
+      cx,
+      cy: best.cy,
+      color: best.color,
+      xShort: `${t.toFixed(2)}ms`,
+      yShort: `${best.yVal.toFixed(1)}%`,
+      xPillX: Math.min(W - padR - 76, Math.max(padL, cx - 38)),
+      yPillY: Math.min(padT + innerH - 14, Math.max(padT, best.cy - 7)),
+      boxX,
+      boxY,
+      boxW,
+      boxH,
+      points,
+    }
+  }
 
   return {
     W,
@@ -735,7 +2500,14 @@ const singleRunEtpSvg = computed(() => {
     padB,
     innerW,
     innerH,
+    lo,
+    hi,
+    xOf,
     bars,
+    soloKdePath,
+    corunKdePath,
+    soloCdfPath: stepCdfOf(solos),
+    corunCdfPath: stepCdfOf(coruns),
     xTicks,
     yTicks,
     sMean,
@@ -744,7 +2516,457 @@ const singleRunEtpSvg = computed(() => {
     soloX: xOf(sMean),
     hwmX: xOf(cHwm),
     budgetX: xOf(budgetMs),
+    soloInView: sMean >= lo && sMean <= hi,
+    hwmInView: cHwm >= lo && cHwm <= hi,
+    crosshair,
   }
+})
+
+watch(
+  chartRuns,
+  (list) => {
+    if (!list.length) return
+    const validSet = new Set(list.map((r) => r.id))
+    const kept = overlayRunIds.value.filter((id) => validSet.has(id))
+    if (kept.length > 0) {
+      overlayRunIds.value = kept
+    } else {
+      overlayRunIds.value = list.slice(0, Math.min(3, list.length)).map((r) => r.id)
+    }
+  },
+  { immediate: true },
+)
+
+function toggleOverlayRun(runId: number) {
+  if (overlayRunIds.value.includes(runId)) {
+    if (overlayRunIds.value.length <= 1) return
+    overlayRunIds.value = overlayRunIds.value.filter((id) => id !== runId)
+  } else {
+    overlayRunIds.value = [...overlayRunIds.value, runId]
+  }
+}
+
+function selectTop3Overlay() {
+  overlayRunIds.value = chartRuns.value.slice(0, Math.min(3, chartRuns.value.length)).map((r) => r.id)
+}
+
+function selectOnlyCurrentOverlay() {
+  if (selectedRun.value) {
+    overlayRunIds.value = [selectedRun.value.id]
+  }
+}
+
+function resolvePlotMsFromMouse(
+  ev: MouseEvent,
+  lo: number,
+  hi: number,
+  padL: number,
+  innerW: number,
+  svgW: number,
+): number | null {
+  const svgEl = ev.currentTarget as SVGSVGElement | null
+  if (!svgEl) return null
+  const rect = svgEl.getBoundingClientRect()
+  if (rect.width <= 0) return null
+  const svgX = ((ev.clientX - rect.left) / rect.width) * svgW
+  if (svgX < padL || svgX > padL + innerW) return null
+  const ratio = (svgX - padL) / Math.max(1, innerW)
+  return Number((lo + ratio * (hi - lo)).toFixed(3))
+}
+
+function onTimePlotMouseMove(
+  ev: MouseEvent,
+  lo: number,
+  hi: number,
+  padL: number,
+  innerW: number,
+  svgW: number,
+  svgH = 232,
+) {
+  const ms = resolvePlotMsFromMouse(ev, lo, hi, padL, innerW, svgW)
+  etpHoverMs.value = ms
+  if (ms === null) {
+    etpHoverSvgY.value = null
+    return
+  }
+  const svgEl = ev.currentTarget as SVGSVGElement | null
+  const rect = svgEl?.getBoundingClientRect()
+  if (rect && rect.height > 0) {
+    etpHoverSvgY.value = ((ev.clientY - rect.top) / rect.height) * svgH
+  }
+}
+
+function onTimePlotMouseLeave() {
+  etpHoverMs.value = null
+  etpHoverSvgY.value = null
+}
+
+function onTracePlotMouseMove(
+  ev: MouseEvent,
+  count: number,
+  padL: number,
+  innerW: number,
+  svgW: number,
+  svgH: number,
+) {
+  const svgEl = ev.currentTarget as SVGSVGElement | null
+  if (!svgEl || count <= 0) return
+  const rect = svgEl.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  const vx = ((ev.clientX - rect.left) / rect.width) * svgW
+  const vy = ((ev.clientY - rect.top) / rect.height) * svgH
+  if (vx < padL - 8 || vx > padL + innerW + 8) {
+    traceHoverIdx.value = null
+    traceHoverSvgY.value = null
+    return
+  }
+  const ratio = Math.min(1, Math.max(0, (vx - padL) / Math.max(1, innerW)))
+  traceHoverIdx.value = count <= 1 ? 0 : Math.round(ratio * (count - 1))
+  traceHoverSvgY.value = vy
+}
+
+function onTracePlotMouseLeave() {
+  traceHoverIdx.value = null
+  traceHoverSvgY.value = null
+}
+
+function onTimePlotClick(
+  ev: MouseEvent,
+  lo: number,
+  hi: number,
+  padL: number,
+  innerW: number,
+  svgW: number,
+) {
+  const ms = resolvePlotMsFromMouse(ev, lo, hi, padL, innerW, svgW)
+  if (ms === null) return
+  if (cursorAMs.value === null || (cursorAMs.value !== null && cursorBMs.value !== null)) {
+    cursorAMs.value = ms
+    cursorBMs.value = null
+  } else {
+    cursorBMs.value = ms
+  }
+}
+
+function clearDualCursors() {
+  cursorAMs.value = null
+  cursorBMs.value = null
+}
+
+const caliperSummary = computed(() => {
+  if (cursorAMs.value === null && cursorBMs.value === null) return null
+  const a = cursorAMs.value
+  const b = cursorBMs.value
+  if (a !== null && b === null) {
+    return { text: `游标 A = ${a.toFixed(3)} ms（在画布再次点击放置游标 B 计算时差 Δt）` }
+  }
+  if (a !== null && b !== null) {
+    const dt = b - a
+    const pct = a > 0.001 ? ((dt / a) * 100).toFixed(1) : '0.0'
+    const ratio = a > 0.001 ? (b / a).toFixed(3) : '1.000'
+    return {
+      text: `A = ${a.toFixed(3)} ms | B = ${b.toFixed(3)} ms | Δt = ${dt >= 0 ? '+' : ''}${dt.toFixed(3)} ms (${Number(pct) >= 0 ? '+' : ''}${pct}% · ${ratio}×)`,
+    }
+  }
+  return null
+})
+
+// 多方案经验累积分布 ECDF 同图叠绘 (支持勾选 2~6 组实验方案同轴对比)
+const multiRunOverlayEcdfSvg = computed(() => {
+  const activeList = chartRuns.value.filter(
+    (r) => overlayRunIds.value.includes(r.id) && (r.metrics?.rounds?.length || 0) > 0,
+  )
+  const list = activeList.length > 0 ? activeList : selectedRun.value ? [selectedRun.value] : []
+  if (!list.length) return null
+
+  const W = 620
+  const H = 232
+  const padL = 46
+  const padR = 18
+  const padT = 26
+  const padB = 32
+  const innerW = W - padL - padR
+  const innerH = H - padT - padB
+
+  const allTimes: number[] = []
+  list.forEach((r) => {
+    ;(r.metrics.rounds || []).forEach((pt) => {
+      allTimes.push(pt.solo_ms, pt.corun_ms)
+    })
+  })
+  if (!allTimes.length) return null
+  const lo = Math.max(0, Math.min(...allTimes) * 0.92)
+  const hi = Math.max(lo + 0.8, Math.max(...allTimes) * 1.07)
+  const xOf = (ms: number) => {
+    const clamped = Math.min(hi, Math.max(lo, ms))
+    return padL + ((clamped - lo) / Math.max(0.01, hi - lo)) * innerW
+  }
+  const yOf = (q: number) => padT + innerH - q * innerH
+
+  const stepOf = (sorted: number[]) => {
+    const n = sorted.length
+    const cmds = [`M${xOf(sorted[0]).toFixed(1)},${yOf(0).toFixed(1)}`]
+    sorted.forEach((v, i) => {
+      const cx = xOf(v).toFixed(1)
+      const cy = yOf((i + 1) / n).toFixed(1)
+      cmds.push(`L${cx},${cy}`)
+      if (i + 1 < n) cmds.push(`L${xOf(sorted[i + 1]).toFixed(1)},${cy}`)
+    })
+    return cmds.join(' ')
+  }
+
+  const baseRun = selectedRun.value && (selectedRun.value.metrics?.rounds?.length || 0) > 0 ? selectedRun.value : list[0]
+  const baseSolos = (baseRun.metrics.rounds || []).map((p) => p.solo_ms).sort((a, b) => a - b)
+
+  const curves = list.map((r) => {
+    const idxInAll = Math.max(0, chartRuns.value.findIndex((x) => x.id === r.id))
+    const color = OVERLAY_PALETTE[idxInAll % OVERLAY_PALETTE.length]
+    const coruns = (r.metrics.rounds || []).map((p) => p.solo_ms !== undefined ? p.corun_ms : 0).sort((a, b) => a - b)
+    const hwm = coruns[coruns.length - 1] || 0
+    return {
+      id: r.id,
+      label: r.name.replace(/^\[演示\]\s*/, '').slice(0, 22),
+      color,
+      isPrimary: selectedRun.value?.id === r.id,
+      coruns,
+      path: stepOf(coruns),
+      hwm,
+      hwmX: xOf(hwm),
+    }
+  })
+
+  const xTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+    const v = lo + t * (hi - lo)
+    return { x: xOf(v), label: `${v.toFixed(2)}ms` }
+  })
+
+  let crosshair: null | {
+    xMs: number
+    cx: number
+    cy: number
+    color: string
+    xShort: string
+    yShort: string
+    xPillX: number
+    yPillY: number
+    boxX: number
+    boxY: number
+    boxW: number
+    boxH: number
+    points: Array<{ id: string | number; label: string; yFmt: string; cy: number; color: string; isPrimary: boolean }>
+  } = null
+
+  if (etpHoverMs.value !== null && etpHoverMs.value >= lo && etpHoverMs.value <= hi) {
+    const t = etpHoverMs.value
+    const cx = xOf(t)
+    const rawPts: Array<{ id: string | number; label: string; yVal: number; yFmt: string; cy: number; color: string }> = curves.slice(0, 4).map((cv) => {
+      const pct = stepPctAt(cv.coruns, t)
+      return {
+        id: cv.id,
+        label: cv.label.slice(0, 12),
+        yVal: pct,
+        yFmt: `${pct.toFixed(0)}%`,
+        cy: yOf(pct / 100),
+        color: cv.color,
+      }
+    })
+    if (baseSolos.length) {
+      const sPct = stepPctAt(baseSolos, t)
+      rawPts.push({
+        id: 'base_solo',
+        label: '单核基线',
+        yVal: sPct,
+        yFmt: `${sPct.toFixed(0)}%`,
+        cy: yOf(sPct / 100),
+        color: '#3d6b66',
+      })
+    }
+    const vy = etpHoverSvgY.value ?? rawPts[0].cy
+    let best = rawPts[0]
+    for (const p of rawPts) {
+      if (Math.abs(p.cy - vy) < Math.abs(best.cy - vy)) best = p
+    }
+    const points = rawPts.map((p) => ({ ...p, isPrimary: p.id === best.id }))
+    const boxW = 172
+    const boxH = 22 + points.length * 13.5
+    const boxX = cx + 10 + boxW > W - padR ? Math.max(padL + 4, cx - boxW - 10) : cx + 10
+    const boxY = Math.min(padT + innerH - boxH - 3, Math.max(padT + 3, best.cy - boxH / 2))
+    crosshair = {
+      xMs: t,
+      cx,
+      cy: best.cy,
+      color: best.color,
+      xShort: `${t.toFixed(2)}ms`,
+      yShort: `${best.yVal.toFixed(0)}%`,
+      xPillX: Math.min(W - padR - 76, Math.max(padL, cx - 38)),
+      yPillY: Math.min(padT + innerH - 14, Math.max(padT, best.cy - 7)),
+      boxX,
+      boxY,
+      boxW,
+      boxH,
+      points,
+    }
+  }
+
+  return {
+    W,
+    H,
+    padL,
+    padR,
+    padT,
+    padB,
+    innerW,
+    innerH,
+    lo,
+    hi,
+    xOf,
+    soloPath: baseSolos.length ? stepOf(baseSolos) : '',
+    curves,
+    xTicks,
+    yP50: yOf(0.5),
+    yP95: yOf(0.95),
+    crosshair,
+  }
+})
+
+// 多方案逐轮配对轨迹折线叠绘 (对比各方案轮间稳定性与极值毛刺)
+const multiRunOverlayTraceSvg = computed(() => {
+  const activeList = chartRuns.value.filter(
+    (r) => overlayRunIds.value.includes(r.id) && (r.metrics?.rounds?.length || 0) > 0,
+  )
+  const list = activeList.length > 0 ? activeList : selectedRun.value ? [selectedRun.value] : []
+  if (!list.length) return null
+
+  const W = 620
+  const H = 232
+  const padL = 46
+  const padR = 18
+  const padT = 24
+  const padB = 32
+  const innerW = W - padL - padR
+  const innerH = H - padT - padB
+
+  let maxRounds = 1
+  let minMs = Infinity
+  let maxMs = 1
+  list.forEach((r) => {
+    const rds = r.metrics.rounds || []
+    maxRounds = Math.max(maxRounds, rds.length)
+    rds.forEach((pt) => {
+      minMs = Math.min(minMs, pt.solo_ms, pt.corun_ms)
+      maxMs = Math.max(maxMs, pt.solo_ms, pt.corun_ms)
+    })
+  })
+  const loY = Math.max(0, (isFinite(minMs) ? minMs : 0) * 0.88)
+  const hiY = Math.max(loY + 1, maxMs * 1.12)
+  const xOf = (idx: number) =>
+    maxRounds <= 1 ? padL + innerW / 2 : padL + (idx / (maxRounds - 1)) * innerW
+  const yOf = (ms: number) => padT + innerH - ((ms - loY) / (hiY - loY)) * innerH
+
+  const baseRun = selectedRun.value && (selectedRun.value.metrics?.rounds?.length || 0) > 0 ? selectedRun.value : list[0]
+  const soloPath = (baseRun.metrics.rounds || [])
+    .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(p.solo_ms).toFixed(1)}`)
+    .join(' ')
+
+  const series = list.map((r) => {
+    const idxInAll = Math.max(0, chartRuns.value.findIndex((x) => x.id === r.id))
+    const color = OVERLAY_PALETTE[idxInAll % OVERLAY_PALETTE.length]
+    const dropped = new Set(r.metrics.summary?.dropped_round_numbers || [])
+    const rds = r.metrics.rounds || []
+    const path = rds
+      .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(p.corun_ms).toFixed(1)}`)
+      .join(' ')
+    const nodes = rds.map((p, i) => ({
+      round: p.round,
+      cx: xOf(i),
+      cy: yOf(p.corun_ms),
+      corunMs: p.corun_ms,
+      netMs: p.net_delay_ms,
+      trimmed: dropped.has(p.round),
+    }))
+    return {
+      id: r.id,
+      label: r.name.replace(/^\[演示\]\s*/, '').slice(0, 22),
+      color,
+      isPrimary: selectedRun.value?.id === r.id,
+      path,
+      nodes,
+    }
+  })
+
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+    const v = loY + t * (hiY - loY)
+    return { y: yOf(v), label: `${v.toFixed(1)}ms` }
+  })
+  const roundTicks = Array.from({ length: maxRounds }, (_, i) => ({
+    x: xOf(i),
+    label: `R${i + 1}`,
+  }))
+
+  let crosshair: null | {
+    cx: number
+    cy: number
+    color: string
+    xHeader: string
+    boxX: number
+    boxY: number
+    boxW: number
+    boxH: number
+    points: Array<{ id: string | number; label: string; yFmt: string; cy: number; color: string; isPrimary: boolean }>
+  } = null
+
+  if (traceHoverIdx.value !== null && maxRounds > 0) {
+    const idx = Math.min(maxRounds - 1, Math.max(0, traceHoverIdx.value))
+    const cx = xOf(idx)
+    const rawPts: Array<{ id: string | number; label: string; yFmt: string; cy: number; color: string }> = []
+    for (const sr of series.slice(0, 4)) {
+      const nd = sr.nodes[idx]
+      if (nd) {
+        rawPts.push({
+          id: sr.id,
+          label: sr.label.slice(0, 11),
+          yFmt: `${nd.corunMs.toFixed(2)} ms`,
+          cy: nd.cy,
+          color: sr.color,
+        })
+      }
+    }
+    const baseRd = (baseRun.metrics.rounds || [])[idx]
+    if (baseRd) {
+      rawPts.push({
+        id: 'solo',
+        label: '单核基线',
+        yFmt: `${baseRd.solo_ms.toFixed(2)} ms`,
+        cy: yOf(baseRd.solo_ms),
+        color: '#3d6b66',
+      })
+    }
+    if (rawPts.length) {
+      const vy = traceHoverSvgY.value ?? rawPts[0].cy
+      let best = rawPts[0]
+      for (const p of rawPts) {
+        if (Math.abs(p.cy - vy) < Math.abs(best.cy - vy)) best = p
+      }
+      const points = rawPts.map((p) => ({ ...p, isPrimary: p.id === best.id }))
+      const boxW = 172
+      const boxH = 22 + points.length * 13.5
+      const boxX = cx + 10 + boxW > W - padR ? Math.max(padL + 4, cx - boxW - 10) : cx + 10
+      const boxY = Math.min(padT + innerH - boxH - 3, Math.max(padT + 3, best.cy - boxH / 2))
+      crosshair = {
+        cx,
+        cy: best.cy,
+        color: best.color,
+        xHeader: `轮次 X = R${idx + 1}`,
+        boxX,
+        boxY,
+        boxW,
+        boxH,
+        points,
+      }
+    }
+  }
+
+  return { W, H, padL, padR, padT, padB, innerW, innerH, maxRounds, soloPath, series, yTicks, roundTicks, crosshair }
 })
 
 // 单次配对运行逐轮采样的 ECDF 阶梯曲线与双箱线散点 SVG 坐标
@@ -817,8 +3039,8 @@ const singleRoundDistSvg = computed(() => {
     yP50: yCdf(0.5),
     yP95: yCdf(0.95),
     boxes: [
-      mkBox(solos, padT + innerH * 0.32, 'Solo 隔离采样', '#0f766e'),
-      mkBox(coruns, padT + innerH * 0.72, 'Co-Run 受扰采样', '#b91c1c'),
+      mkBox(solos, padT + innerH * 0.32, 'Solo 隔离采样', '#3d6b66'),
+      mkBox(coruns, padT + innerH * 0.72, 'Co-Run 受扰采样', '#2b4c7e'),
     ],
     xTicks,
   }
@@ -892,16 +3114,20 @@ const studioLedgerRows = computed<DataLedgerRow[]>(() => {
   })
 })
 
-function buildDefaultInterferers(totalCores: number, llcKb: number): CoreInterfererSpec[] {
-  const count = Math.max(1, totalCores - 1)
+function buildDefaultInterferers(totalCores: number, llcKb: number, vicCid = 0): CoreInterfererSpec[] {
+  const bgIds: number[] = []
+  for (let cid = 0; cid < Math.max(2, totalCores); cid++) {
+    if (cid !== vicCid) bgIds.push(cid)
+  }
+  const count = bgIds.length
   const defaults: Array<Partial<CoreInterfererSpec>> = [
     { primitive: 'cache', working_set_kb: llcKb, stride_bytes: 64, access_mode: 'write', enabled: true },
     { primitive: 'row_buffer', working_set_kb: llcKb * 2, stride_bytes: 8192, access_mode: 'random', enabled: count >= 2 },
     { primitive: 'tlb', working_set_kb: 2048, stride_bytes: 4096, access_mode: 'read_write', enabled: count >= 3 },
   ]
   const list: CoreInterfererSpec[] = []
-  for (let cid = 1; cid <= count; cid++) {
-    const tpl = defaults[cid - 1] || {
+  bgIds.forEach((cid, idx) => {
+    const tpl = defaults[idx] || {
       primitive: 'memory',
       working_set_kb: llcKb * 2,
       stride_bytes: 64,
@@ -911,31 +3137,74 @@ function buildDefaultInterferers(totalCores: number, llcKb: number): CoreInterfe
     list.push({
       core_id: cid,
       enabled: tpl.enabled ?? false,
+      source_mode: 'synthetic',
       primitive: tpl.primitive || 'cache',
       working_set_kb: tpl.working_set_kb || llcKb,
       stride_bytes: tpl.stride_bytes || 64,
       access_mode: tpl.access_mode || 'write',
       duty_pct: 100,
-      custom_c_code: `/* buf: 该核独占缓冲区, len: 字节数, sink: 防优化累加器 */
-for (size_t i = 0; i < len; i += 64) {
+      real_prog_key: '',
+      real_prog_label: '',
+      shell_command: '',
+      custom_c_code: `#define LINE_STEP 64 // @param enum(64,128,256,512) default=64 unit="B" label="脏写步长"
+/* buf: 该核独占缓冲区, len: 字节数, sink: 防优化累加器 */
+for (size_t i = 0; i < len; i += LINE_STEP) {
     buf[i] = (uint8_t)(buf[i] + 1);
     sink += buf[i];
 }`,
+      tag_params: { LINE_STEP: 64 },
     })
-  }
+  })
   return list
 }
 
 async function reloadCatalogForBoard() {
+  if (interferers.value.length === 0) {
+    interferers.value = buildDefaultInterferers(boardCores.value, boardLlcKb.value, victimCoreId.value)
+  }
+  contentionApi
+    .listCLibrary(selectedBoardId.value || undefined)
+    .then((r) => {
+      cLibraryPrograms.value = r.data.programs || []
+    })
+    .catch(() => {})
   try {
     const res = await contentionApi.catalog(boardLlcKb.value, boardCores.value)
-    primitives.value = res.data.primitives
-    victimTemplates.value = res.data.victim_templates
-    presets.value = res.data.presets
-    interferers.value = buildDefaultInterferers(boardCores.value, boardLlcKb.value)
+    if (res.data.primitives?.length) primitives.value = res.data.primitives
+    if (res.data.victim_templates?.length) victimTemplates.value = res.data.victim_templates
+    presets.value = res.data.presets || []
+    interferers.value = buildDefaultInterferers(boardCores.value, boardLlcKb.value, victimCoreId.value)
     victim.value.working_set_kb = boardLlcKb.value
   } catch (err: any) {
+    if (interferers.value.length === 0) {
+      interferers.value = buildDefaultInterferers(boardCores.value, boardLlcKb.value, victimCoreId.value)
+    }
     errorBanner.value = `加载多核干扰原语目录失败：${err.response?.data?.detail || err.message}`
+  }
+}
+
+async function initStudioBoardAndCatalog() {
+  errorBanner.value = ''
+  if (interferers.value.length === 0) {
+    interferers.value = buildDefaultInterferers(4, 1024)
+  }
+  try {
+    const bRes = await boardApi.list()
+    boards.value = bRes.data
+    if (boards.value.length > 0) {
+      const online = boards.value.find((b) => b.status === 'online' || b.status === 'busy') || boards.value[0]
+      if (selectedBoardId.value === online.id) {
+        await reloadCatalogForBoard()
+        await loadRuns()
+      } else {
+        selectedBoardId.value = online.id
+      }
+    } else {
+      await reloadCatalogForBoard()
+    }
+  } catch (err: any) {
+    await reloadCatalogForBoard()
+    errorBanner.value = `加载开发板列表失败：${err.response?.data?.detail || err.message}`
   }
 }
 
@@ -946,6 +3215,9 @@ async function loadRuns() {
     if (!selectedRun.value && runs.value.length > 0) {
       const detail = await contentionApi.getRun(runs.value[0].id)
       selectedRun.value = detail.data
+    }
+    if (overlayRunIds.value.length === 0 && runs.value.length > 0) {
+      overlayRunIds.value = runs.value.slice(0, 3).map((r) => r.id)
     }
     ensurePollingIfRunning()
   } catch {}
@@ -958,18 +3230,7 @@ watch(selectedBoardId, async (newId) => {
 })
 
 onMounted(async () => {
-  try {
-    const bRes = await boardApi.list()
-    boards.value = bRes.data
-    if (boards.value.length > 0) {
-      const online = boards.value.find((b) => b.status === 'online' || b.status === 'busy') || boards.value[0]
-      selectedBoardId.value = online.id
-    } else {
-      await reloadCatalogForBoard()
-    }
-  } catch (err: any) {
-    errorBanner.value = `加载开发板列表失败：${err.response?.data?.detail || err.message}`
-  }
+  await initStudioBoardAndCatalog()
 })
 
 onUnmounted(() => {
@@ -1025,23 +3286,139 @@ function ensurePollingIfRunning() {
 
 function applyPreset(p: ContentionPreset) {
   runName.value = p.name.replace(/^[^\s]+\s*/, '')
-  interferers.value = p.interferers.map((item) => ({
-    ...item,
-    custom_c_code:
-      item.custom_c_code ||
-      `for (size_t i = 0; i < len; i += 64) {\n    buf[i] = (uint8_t)(buf[i] + 1);\n    sink += buf[i];\n}`,
-  }))
+  const vcid = victimCoreId.value
+  const bgIds = physicalCoreIds.value.filter((c) => c !== vcid)
+  interferers.value = bgIds.map((cid, idx) => {
+    const item = p.interferers[idx] || p.interferers[0]
+    return {
+      ...item,
+      core_id: cid,
+      source_mode: item.source_mode || 'synthetic',
+      custom_c_code:
+        item.custom_c_code ||
+        `for (size_t i = 0; i < len; i += 64) {\n    buf[i] = (uint8_t)(buf[i] + 1);\n    sink += buf[i];\n}`,
+    }
+  })
   if (showCodeDrawer.value && !useCustomFullSource.value) {
     refreshCodePreview()
   }
 }
 
 function onVictimKindChange() {
+  importedVictimTitle.value = ''
   const tpl = victimTemplates.value.find((t) => t.key === victim.value.kind)
   if (tpl) {
     victim.value.working_set_kb = tpl.default_kb
     victim.value.iterations = tpl.default_iters
   }
+}
+
+const victimParamSpec = computed<PrimitiveParamSpec>(() =>
+  getPrimitiveParamSpec('victim_c', boardLlcKb.value, {
+    workingSetKb: victim.value.working_set_kb,
+    iterations: victim.value.iterations,
+  }),
+)
+
+function specOfCore(ic: CoreInterfererSpec): PrimitiveParamSpec {
+  return getPrimitiveParamSpec(ic.primitive, boardLlcKb.value, {
+    workingSetKb: ic.working_set_kb,
+    strideBytes: ic.stride_bytes,
+    accessMode: ic.access_mode,
+    dutyPct: ic.duty_pct ?? 100,
+  })
+}
+
+function clampCoreParams(ic: CoreInterfererSpec) {
+  const sp = specOfCore(ic)
+  const ws = Number(ic.working_set_kb)
+  ic.working_set_kb = Number.isFinite(ws)
+    ? Math.min(sp.wsMax, Math.max(sp.wsMin, Math.round(ws)))
+    : boardLlcKb.value
+  if (sp.strideFixed) {
+    ic.stride_bytes = sp.strideMin
+  } else if (ic.primitive !== 'custom_c') {
+    const st = Number(ic.stride_bytes)
+    ic.stride_bytes = Number.isFinite(st)
+      ? Math.min(sp.strideMax, Math.max(sp.strideMin, Math.round(st)))
+      : sp.strideMin
+  }
+  const dt = Number(ic.duty_pct ?? 100)
+  ic.duty_pct = Number.isFinite(dt)
+    ? Math.min(sp.dutyMax, Math.max(sp.dutyMin, Math.round(dt)))
+    : 100
+  if (!sp.modeOptions.some((m) => m.value === ic.access_mode)) {
+    ic.access_mode = sp.modeOptions[0]?.value || 'write'
+  }
+}
+
+function applyCoreRecommended(ic: CoreInterfererSpec) {
+  const sp = specOfCore(ic)
+  ic.working_set_kb = sp.wsDefault
+  ic.stride_bytes = sp.strideDefault
+  ic.access_mode = sp.modeDefault
+  ic.duty_pct = sp.dutyDefault
+}
+
+function onCorePrimitiveChange(ic: CoreInterfererSpec) {
+  applyCoreRecommended(ic)
+}
+
+function handleApplyRecommendedFromChart(primKey: string) {
+  const sp = getPrimitiveParamSpec(primKey, boardLlcKb.value)
+  let touched = 0
+  interferers.value.forEach((ic) => {
+    if (ic.enabled) {
+      ic.primitive = primKey
+      applyCoreRecommended(ic)
+      touched++
+    }
+  })
+  if (touched === 0 && interferers.value[0]) {
+    interferers.value[0].enabled = true
+    interferers.value[0].primitive = primKey
+    applyCoreRecommended(interferers.value[0])
+  }
+  appliedTuneToast.value = `已将「${sp.title}」的 ★ 推荐参数载入激活后台核（${sp.wsDefault}KiB / ${sp.strideDefault}B / ${sp.modeDefault} / ${sp.dutyDefault}%）`
+}
+
+async function handleSendParamSweepToBatch(payload: {
+  primitive: string
+  sweepType: 'stride_sweep' | 'ws_llc_sweep' | 'duty_sweep' | 'core_scaling' | 'mode_sweep'
+}) {
+  try {
+    const res = await contentionApi.generateBatchSweep({
+      sweep_type: payload.sweepType,
+      llc_kb: boardLlcKb.value,
+      total_cores: boardCores.value,
+      base_primitive: payload.primitive,
+      active_cores: Math.max(1, boardCores.value - 1),
+    })
+    const incoming = res.data.configs.map((c, idx) => ({
+      ...c,
+      id: `${c.id || payload.sweepType}_${Date.now()}_${idx}`,
+    }))
+    batchQueue.value = [...batchQueue.value, ...incoming]
+    studioTab.value = 'batch'
+  } catch (err: any) {
+    errorBanner.value = `生成参数扫描队列失败：${err.response?.data?.detail || err.message}`
+  }
+}
+
+function clampVictimParams() {
+  const ws = Number(victim.value.working_set_kb)
+  victim.value.working_set_kb = Number.isFinite(ws)
+    ? Math.min(32768, Math.max(32, Math.round(ws)))
+    : boardLlcKb.value
+  const it = Number(victim.value.iterations)
+  victim.value.iterations = Number.isFinite(it)
+    ? Math.min(500, Math.max(1, Math.round(it)))
+    : 4
+}
+
+function clampRounds() {
+  const r = Number(rounds.value)
+  rounds.value = Number.isFinite(r) ? Math.min(20, Math.max(3, Math.round(r))) : 6
 }
 
 async function refreshCodePreview() {
@@ -1124,6 +3501,11 @@ async function launchOnBoard() {
     errorBanner.value = '请先选择一块在线的 Linux 开发板'
     return
   }
+  clampRounds()
+  if (victim.value.kind !== 'shell_cmd') clampVictimParams()
+  interferers.value.forEach((ic) => {
+    if (ic.enabled && !isInterfererRealMode(ic)) clampCoreParams(ic)
+  })
   errorBanner.value = ''
   launching.value = true
   try {
@@ -1132,12 +3514,14 @@ async function launchOnBoard() {
       board_id: selectedBoardId.value,
       rounds: rounds.value,
       collect_pmu: collectPmu.value,
-      victim: victim.value,
-      interferers: interferers.value,
+      victim: { ...victim.value, core_id: victimCoreId.value },
+      interferers: interferers.value.filter((c) => c.core_id !== victimCoreId.value),
       override_full_c_source: useCustomFullSource.value ? previewCode.value : '',
     })
     runs.value.unshift(res.data)
     selectedRun.value = res.data
+    stageView.value = 'timing'
+    manualStep.value = 7
     ensurePollingIfRunning()
   } catch (err: any) {
     errorBanner.value = `启动板端多核测量失败：${err.response?.data?.detail || err.message}`
@@ -1292,6 +3676,7 @@ function loadPi4ShowcaseDemo() {
     mkDemo(-104, '[演示] 1核局部缓存干扰 (1×512KiB In-LLC)', 11.73, 0.07, 1.52, [0.01, -0.18, 0.04, -0.02, 0.03, -0.01, 0.21, 0.02]),
   ]
   selectedRun.value = demoRuns.value[0]
+  overlayRunIds.value = demoRuns.value.slice(0, 3).map((r) => r.id)
 }
 
 function handleApplyTunedConfig(payload: { interferers: CoreInterfererSpec[]; label: string }) {
@@ -1423,31 +3808,44 @@ const phaseTimelineData = computed(() => {
 
 // 端到端执行时间剖面与高水位 (HWM) 数据总表
 const timingProfileRows = computed(() => {
-  return chartRuns.value.map((r) => {
+  let maxGlobalHwm = 0.01
+  const pre = chartRuns.value.map((r, idx) => {
     const s = r.metrics.summary!
     const ss = s.slow_and_steady
     const rds = r.metrics.rounds || []
     const solo = Number(s.solo_mean_ms || 0)
+    const meanNum = Number(s.corun_mean_ms || 0)
+    const ovhNum = Number(s.overhead_mean_ms || 0)
+    const netNum = Number(s.net_delay_mean_ms || 0)
     const hwm =
       Number(ss?.corun_max_ms || 0) ||
-      (rds.length ? Math.max(...rds.map((pt) => pt.corun_ms)) : Number(s.corun_mean_ms || 0))
-    const minCorun = rds.length ? Math.min(...rds.map((pt) => pt.corun_ms)) : Number(s.corun_mean_ms || 0)
+      (rds.length ? Math.max(...rds.map((pt) => pt.corun_ms)) : meanNum)
+    if (hwm > maxGlobalHwm) maxGlobalHwm = hwm
+    const minCorun = rds.length ? Math.min(...rds.map((pt) => pt.corun_ms)) : meanNum
+    const tailNum = Math.max(0, hwm - solo - ovhNum - netNum)
     return {
       run: r,
       id: r.id,
+      color: OVERLAY_PALETTE[idx % OVERLAY_PALETTE.length],
+      isOverlay: overlayRunIds.value.includes(r.id),
       name: r.name.replace(/^\[演示\]\s*/, ''),
       isDemo: Boolean(r.is_demo),
       nLabel: `${s.trimmed_rounds}/${s.total_rounds}`,
+      soloNum: solo,
+      ovhNum,
+      netNum,
+      tailNum,
+      hwmNum: hwm,
       soloMs: solo.toFixed(3),
-      ovhMs: Number(s.overhead_mean_ms || 0).toFixed(3),
+      ovhMs: ovhNum.toFixed(3),
       minMs: minCorun.toFixed(3),
-      meanMs: Number(s.corun_mean_ms || 0).toFixed(3),
-      p50Ms: Number(ss?.corun_p50_ms || s.corun_mean_ms || 0).toFixed(3),
-      p95Ms: Number(ss?.corun_p95_ms || s.corun_mean_ms || 0).toFixed(3),
+      meanMs: meanNum.toFixed(3),
+      p50Ms: Number(ss?.corun_p50_ms || meanNum).toFixed(3),
+      p95Ms: Number(ss?.corun_p95_ms || meanNum).toFixed(3),
       p95Ci: ss?.p95_ci95 ? `[${ss.p95_ci95[0]}×, ${ss.p95_ci95[1]}×]` : '—',
       hwmMs: hwm.toFixed(3),
       hwmIf: (hwm / Math.max(0.001, solo)).toFixed(3),
-      netMs: Number(s.net_delay_mean_ms || 0).toFixed(3),
+      netMs: netNum.toFixed(3),
       netPct: Number(s.net_delay_pct || 0).toFixed(2),
       ifTrim: Number(s.slowdown_ratio || 1).toFixed(3),
       cvPct: ss?.cv_pct !== undefined ? `${ss.cv_pct}%` : `±${s.net_delay_std_ms}ms`,
@@ -1456,7 +3854,586 @@ const timingProfileRows = computed(() => {
       highJitter: !s.significant_3pct && Math.abs(Number(s.net_delay_pct || 0)) >= 3.0,
     }
   })
+  return pre.map((item) => {
+    const tot = Math.max(0.01, item.soloNum + item.ovhNum + item.netNum + item.tailNum)
+    const denom = splitDecompNorm.value ? tot : maxGlobalHwm * 1.04
+    return {
+      ...item,
+      hwmBarPct: Number(Math.min(100, Math.max(5, (item.hwmNum / maxGlobalHwm) * 100)).toFixed(1)),
+      wSoloPct: Number(((item.soloNum / denom) * 100).toFixed(2)),
+      wOvhPct: Number(((item.ovhNum / denom) * 100).toFixed(2)),
+      wNetPct: Number(((item.netNum / denom) * 100).toFixed(2)),
+      wTailPct: Number(((item.tailNum / denom) * 100).toFixed(2)),
+      netShareOfHwm: Number(((item.netNum / tot) * 100).toFixed(1)),
+    }
+  })
 })
+
+function clearDemoRuns() {
+  demoRuns.value = []
+  if (selectedRun.value?.is_demo) {
+    selectedRun.value = runs.value[0] || null
+  }
+  overlayRunIds.value = runs.value.slice(0, 3).map((r) => r.id)
+}
+
+function selectRunById(ev: Event) {
+  const targetId = Number((ev.target as HTMLSelectElement).value)
+  const hit = allDisplayRuns.value.find((r) => r.id === targetId)
+  if (hit) selectHistoryRun(hit)
+}
+
+const rtDeadlineMult = ref<number>(2.0)
+
+// 目标开发板处理器微架构与嵌入式实时运行环境画像
+const boardMicroarchProfile = computed(() => {
+  const b = currentBoard.value
+  const hw = b?.hw_info
+  const llc = boardLlcKb.value || 1024
+  const rawDesc = `${b?.name || ''} ${hw?.cpu_name || ''} ${hw?.model || ''}`.toLowerCase()
+
+  let uarch = 'ARMv8-A Cortex-A72 (3-Wide 乱序超标量 OoO · 高 MLP)'
+  let l1Spec = 'L1I 48KiB + L1D 32KiB (64B Line)'
+  let llcSpec = `共享 L2/LLC ${llc}KiB (16-Way 组相联 · MSHR)`
+  let tlbSpec = 'L1 dTLB 32项 + L2 TLB 1024项 (4KiB Page)'
+  let memSpec = 'MOESI 嗅探互连 + LPDDR4 Bank 行缓冲'
+
+  if (rawDesc.includes('a76') || rawDesc.includes('pi 5') || rawDesc.includes('pi5') || llc >= 2048) {
+    uarch = 'ARMv8.2-A Cortex-A76 (4-Wide 乱序超标量 OoO)'
+    l1Spec = 'L1I 64KiB + L1D 64KiB (64B Line)'
+    llcSpec = `私有 L2 512KiB + 共享 L3/LLC ${llc}KiB (16-Way · MSHR)`
+    tlbSpec = 'L1 dTLB 48项 + L2 TLB 1280项 (4KiB Page)'
+    memSpec = 'MOESI 一致性互连 + LPDDR4X 多 Bank 行缓冲'
+  } else if (rawDesc.includes('a53') || rawDesc.includes('pi 3') || rawDesc.includes('pi3') || llc <= 512) {
+    uarch = 'ARMv8-A Cortex-A53 (2-Wide 顺序双发射 In-Order)'
+    l1Spec = 'L1I 32KiB + L1D 32KiB (64B Line)'
+    llcSpec = `共享 L2/LLC ${llc}KiB (16-Way 组相联)`
+    tlbSpec = 'L1 dTLB 10项 + L2 TLB 512项 (4KiB Page)'
+    memSpec = 'ACE/AXI 一致性互连 + LPDDR2 存储体行缓冲'
+  }
+
+  const gov = hw?.governor || 'performance'
+  const freq = hw?.freq_mhz ? `${hw.freq_mhz}MHz` : '锁频运行'
+  const temp = hw?.temp_c ? `${hw.temp_c}°C` : '<65°C 无热降频'
+  const rtEnv = hw?.is_rt_kernel
+    ? `PREEMPT_RT · ${gov} (${freq}) · ${temp}`
+    : `SCHED_RR 绑核隔离 · ${gov} (${freq}) · ${temp}`
+
+  return {
+    uarch,
+    l1Spec,
+    llcSpec,
+    tlbSpec,
+    memSpec,
+    rtEnv,
+    tipArch: `处理器流水线: ${uarch}\n私有缓存层次: ${l1Spec}\n共享末级缓存: ${llcSpec}\n虚实地址转换: ${tlbSpec}\n片上互连与主存: ${memSpec}`,
+    tipRt: `实时调度隔离: CPU 0 独占绑定受测任务，pthread_barrier 纳秒级同步起跑\nDVFS 定频控制: CPUFreq=${gov} (${freq})，消除动态变频周期漂移\n热节流保护: 当前 SoC 结温 ${temp}，运行于 /dev/shm 内存盘零外存 I/O 抖动`,
+  }
+})
+
+// 选中实验记录的「嵌入式实时性 (WCET / Deadline / Jitter)」与「计算机体系结构瓶颈」联合指标解算
+const rtArchSummary = computed(() => {
+  const r = selectedRun.value
+  const s = r?.metrics?.summary
+  if (!r || !s || !s.corun_mean_ms) return null
+  const rds = r.metrics?.rounds || []
+  const ss = s.slow_and_steady
+  const soloMean = Number(s.solo_mean_ms || 1)
+  const soloBcet = rds.length ? Math.min(...rds.map((p) => Number(p.solo_ms))) : soloMean
+  const ovhMean = Number(s.overhead_mean_ms || 0)
+  const corunMean = Number(s.corun_mean_ms || soloMean)
+  const corunBcet = rds.length ? Math.min(...rds.map((p) => Number(p.corun_ms))) : corunMean
+  const wcetObs = Math.max(
+    corunMean,
+    Number(ss?.corun_max_ms || 0) || (rds.length ? Math.max(...rds.map((p) => Number(p.corun_ms))) : corunMean),
+  )
+  const p50 = Number(ss?.corun_p50_ms || corunMean)
+  const p95 = Number(ss?.corun_p95_ms || wcetObs)
+  const jitterMs = Math.max(0, wcetObs - corunBcet)
+  const tailSpreadMs = Math.max(0, wcetObs - p50)
+  const wcetSlowdown = wcetObs / Math.max(0.001, soloMean)
+  const meanSlowdown = Number(s.slowdown_ratio || corunMean / Math.max(0.001, soloMean))
+  const deadlineMs = Number((soloMean * rtDeadlineMult.value).toFixed(2))
+  const slackMs = Number((deadlineMs - wcetObs).toFixed(2))
+  const deadlineMet = slackMs >= 0
+
+  // 推断本次实验配置主导的体系结构共享硬件争用机理
+  const cfg = (r.config || {}) as Record<string, any>
+  const activeIfs: Array<Record<string, any>> = (Array.isArray(cfg.interferers) ? cfg.interferers : []).filter(
+    (c) => c.enabled,
+  )
+  const primSet = new Set(activeIfs.map((c) => String(c.primitive || 'cache')))
+  const llc = boardLlcKb.value || 1024
+  let archMechanism = '16-Way Shared LLC 组相联冲突驱逐与脏缓存行回写争用'
+  let archShort = 'Shared LLC 驱逐与写回队列'
+  if (activeIfs.length === 0 && !r.is_demo) {
+    archMechanism = '单核隔离无后台跨核存储争用'
+    archShort = '无跨核争用'
+  } else if (primSet.size >= 2 || primSet.has('tim_duty_mixer')) {
+    archMechanism = '多通道异构耦合争用 (Shared LLC + MSHR 队列 + dTLB 页表遍历 + DRAM 行缓冲)'
+    archShort = '跨层异构存储通道耦合'
+  } else if (primSet.has('row_buffer')) {
+    archMechanism = 'DRAM 同 Bank 跨行冲突 (高频预充电 t_RP + 行激活 t_RCD 时序惩罚)'
+    archShort = 'DRAM 同 Bank 行缓冲冲突'
+  } else if (primSet.has('tlb')) {
+    archMechanism = 'MMU dTLB 容量溢出与硬件多级页表遍历 (Page-Table Walk) 访存争用'
+    archShort = 'MMU dTLB 与页表遍历争用'
+  } else if (primSet.has('bus_coherency') || primSet.has('asm_micro')) {
+    archMechanism = 'MOESI 缓存一致性嗅探互连仲裁与显式脏行刷回 (dc civac) 流量阻塞'
+    archShort = 'MOESI 一致性嗅探与写回总线'
+  } else if (primSet.has('ss_ptr_chase')) {
+    archMechanism = '反硬件预取串行随机指针追逐引发的 LLC MSHR 与 DRAM 随机行延迟'
+    archShort = '非流水化 MSHR 与随机行延迟'
+  } else if (
+    primSet.has('memory') ||
+    activeIfs.some((c) => Number(c.working_set_kb || 0) >= llc * 1.5)
+  ) {
+    archMechanism = '超 C_LLC 流式请求穿透缓存，引发内存控制器队列饱和与读写切换 (t_WTR) 惩罚'
+    archShort = '内存控制器带宽饱和 & t_WTR'
+  }
+
+  let wcetRound = 1
+  let bestCorun = -1
+  for (const pt of rds) {
+    if (Number(pt.corun_ms) > bestCorun) {
+      bestCorun = Number(pt.corun_ms)
+      wcetRound = pt.round
+    }
+  }
+
+  return {
+    soloMean: soloMean.toFixed(2),
+    soloBcet: soloBcet.toFixed(2),
+    ovhMean: ovhMean.toFixed(2),
+    corunMean: corunMean.toFixed(2),
+    corunBcet: corunBcet.toFixed(2),
+    wcetObs: wcetObs.toFixed(2),
+    wcetObsNum: wcetObs,
+    wcetRound,
+    p50: p50.toFixed(2),
+    p95: p95.toFixed(2),
+    jitterMs: jitterMs.toFixed(2),
+    tailSpreadMs: tailSpreadMs.toFixed(2),
+    wcetSlowdown: wcetSlowdown.toFixed(2),
+    meanSlowdown: meanSlowdown.toFixed(2),
+    deadlineMs: deadlineMs.toFixed(2),
+    deadlineMsNum: deadlineMs,
+    slackMs: slackMs >= 0 ? `+${slackMs.toFixed(2)}` : slackMs.toFixed(2),
+    deadlineMet,
+    archMechanism,
+    archShort,
+  }
+})
+
+const selectedRunConfigEcho = computed(() => {
+  const r = selectedRun.value
+  if (!r) return null
+  const cfg = (r.config || {}) as Record<string, any>
+  const vic = cfg.victim || {}
+  const vicCid = Number(vic.core_id ?? 0)
+  const ifs: Array<Record<string, any>> = Array.isArray(cfg.interferers) ? cfg.interferers : []
+  const vicTpl = victimTemplates.value.find((t) => t.key === vic.kind)
+  const vicName = vic.prog_label || (vicTpl ? vicTpl.label.split(' (')[0] : primShortLabel[vic.kind] || vic.kind || '二维滑动窗口计算')
+  const vicLabel = `★CPU ${vicCid}: ${vicName} (${vic.working_set_kb || 1024} KiB)`
+  const activeIfs = ifs.filter((c) => c.enabled)
+  const bgLabel = activeIfs.length
+    ? activeIfs
+        .map(
+          (c) =>
+            `CPU ${c.core_id}: ${c.real_prog_label || primShortLabel[c.primitive] || c.primitive} (${c.working_set_kb}K${c.duty_pct && c.duty_pct < 100 ? '/' + c.duty_pct + '%' : ''})`,
+        )
+        .join(' + ')
+    : r.is_demo
+      ? '内置教学演示参数'
+      : '无后台核干扰 (单核运行)'
+  const boardObj = boards.value.find((b) => b.id === r.board_id) || currentBoard.value
+  const boardLabel = boardObj
+    ? `${boardObj.name}${boardObj.host ? ' (' + boardObj.host + ')' : ''}`
+    : `板卡 #${r.board_id}`
+  const timeStr = r.completed_at || r.created_at
+    ? new Date(r.completed_at || r.created_at).toLocaleString('zh-CN', { hour12: false })
+    : ''
+  return {
+    vicLabel,
+    bgLabel,
+    boardLabel,
+    timeStr,
+  }
+})
+
+const showStepDirectory = computed(() =>
+  ['manual', 'autotune', 'batch', 'multiboard'].includes(studioTab.value),
+)
+
+const activeStepNum = computed(() =>
+  studioTab.value === 'manual' ? manualStep.value : subTabStep.value[studioTab.value] || 1,
+)
+
+const victimShortDisplay = computed(() => {
+  if (victimIsSyntheticMode.value) {
+    return primShortLabel[victim.value.kind] || victim.value.kind
+  }
+  if (victim.value.kind === 'custom_c' && importedVictimTitle.value) {
+    return importedVictimTitle.value.split(' ')[0]
+  }
+  const tpl = victimTemplates.value.find((x) => x.key === victim.value.kind)
+  return tpl ? tpl.label.split(' (')[0] : victim.value.kind
+})
+
+const currentDirectorySteps = computed<GuideStepItem[]>(() => {
+  const b = currentBoard.value
+  const boardReady = Boolean(b && (b.status === 'online' || b.status === 'busy'))
+  const boardMeta = b ? `${b.name} · ${boardLlcKb.value}K` : '待选开发板'
+
+  if (studioTab.value === 'manual') {
+    const activeIfs = interferers.value.filter((c) => c.enabled && c.core_id !== victimCoreId.value)
+    const realIfCnt = activeIfs.filter((c) => isInterfererRealMode(c)).length
+    const synIfCnt = activeIfs.length - realIfCnt
+    const fwLabels: Record<string, string> = {
+      mucotest: 'MuCoTest 异构',
+      tim: 'TIM 通道解耦',
+      polyrhythm: 'PolyRhythm 极限',
+      slow_steady: 'Slow&Steady 稳态',
+      real_corun: '真实多任务混部',
+    }
+    const firstIf = activeIfs[0]
+    const hasResult = allDisplayRuns.value.length > 0
+    return [
+      {
+        num: 1,
+        key: 'm_fw',
+        title: '框架范式',
+        liveMeta: fwLabels[frameworkProfile.value] || 'MuCoTest',
+        state: 'done',
+        brief: '对比并选择常用多核干扰测试框架（MuCoTest / TIM / PolyRhythm / Slow&Steady / 真实混部）',
+        actions: [
+          { id: 'fw_mucotest', label: 'MuCoTest 异构' },
+          { id: 'fw_tim', label: 'TIM 占空比' },
+          { id: 'fw_polyrhythm', label: 'PolyRhythm 峰值' },
+          { id: 'fw_real', label: '全核真实混部' },
+        ],
+      },
+      {
+        num: 2,
+        key: 'm_env',
+        title: '板卡标尺',
+        liveMeta: boardMeta,
+        state: !boardReady ? 'warn' : highExternalLoad.value ? 'warn' : 'done',
+        brief: '核验板卡 SSH、定频、结温与物理存储层次标尺 (CacheLine 64B / 4K页 / C_LLC)',
+        actions: [
+          { id: 'probe_board', label: '↻ 刷新遥测' },
+          { id: 'open_cli_view', label: '板端命令行' },
+        ],
+      },
+      {
+        num: 3,
+        key: 'm_roles',
+        title: '核心角色',
+        liveMeta: `★C${victimCoreId.value}被测+${activeIfs.length}干扰`,
+        state: 'done',
+        brief: '逐核不是固定的：任意 CPU 均可设为★被测核或⚡干扰核，并在真实程序与合成原语间切换',
+        actions: [
+          { id: 'role_cpu0', label: 'CPU0被测+3干扰' },
+          { id: 'role_cpu2', label: '迁至CPU2被测' },
+          { id: 'role_swap', label: '⇄ 角色+负载互换' },
+        ],
+      },
+      {
+        num: 4,
+        key: 'm_victim',
+        title: '被测选型',
+        liveMeta: `${victimIsSyntheticMode.value ? '合成' : '真实'}:${victimShortDisplay.value.slice(0, 8)}`,
+        state: 'done',
+        brief: `为 ★CPU ${victimCoreId.value} 选择本板已验证真实基准程序，或切换为合成硬件通道探针`,
+        actions: [
+          { id: 'toggle_cpu0_lib', label: '选真实程序库 ▾' },
+          { id: 'vic_to_syn', label: '切为合成探针' },
+          { id: 'open_gcc_opt', label: 'GCC 目标码对比' },
+        ],
+      },
+      {
+        num: 5,
+        key: 'm_lib',
+        title: '干扰选库',
+        liveMeta: activeIfs.length === 0 ? '0核启用' : `${synIfCnt}合成+${realIfCnt}真实`,
+        state: activeIfs.length > 0 ? 'done' : 'idle',
+        brief: '干扰库选哪个：按目标共享硬件瓶颈 (LLC/带宽/DRAM行/dTLB/一致性) 注入合成原语或真实共跑程序',
+        actions: [
+          { id: 'apply_hetero_preset', label: '★三通道正交异构' },
+          { id: 'open_topo_view', label: '查看共享存储拓扑' },
+        ],
+      },
+      {
+        num: 6,
+        key: 'm_range',
+        title: '参数范围',
+        liveMeta: firstIf ? `${firstIf.working_set_kb}K/+${firstIf.stride_bytes}B/${firstIf.duty_pct || 100}%` : '待设参数',
+        state: activeIfs.length > 0 ? 'done' : 'idle',
+        brief: `参数范围选多大：按 C_LLC=${boardLlcKb.value}K 标尺设定工作集、步长与占空比，避开总线饱和掩蔽区`,
+        actions: [
+          { id: 'apply_all_rec', label: '套用 ★推荐甜点值' },
+          { id: 'open_charts_view', label: '查看参数影响曲线' },
+        ],
+      },
+      {
+        num: 7,
+        key: 'm_launch',
+        title: '配对实测',
+        liveMeta: launching.value
+          ? '● 实测中...'
+          : runs.value.length > 0
+            ? `✓ 已测 ${runs.value.length} 组`
+            : `${rounds.value}轮待下发`,
+        state: hasResult ? 'done' : 'idle',
+        brief: '执行 Solo / Idle-BG / Co-Run 三相屏障同步采样，检视 WCET / CDF 并支持送入批量扫描',
+        actions: [
+          { id: 'open_timing_cdf', label: '时序与 CDF 面板' },
+          { id: 'enqueue_to_batch', label: '+送入批量扫描' },
+          { id: 'launch_now', label: `▶ 下发实板测量 (${rounds.value}轮)`, primary: true },
+        ],
+      },
+    ]
+  }
+
+  if (studioTab.value === 'autotune') {
+    return [
+      {
+        num: 1,
+        key: 'at_1',
+        title: '本板预检与选程序',
+        liveMeta: `${cLibraryPrograms.value.length} 款基准库`,
+        state: boardReady ? 'done' : 'warn',
+        brief: '通过「一键本板适配预检」与「帮我选」挑选当前板卡零隐患代表基准程序',
+        actions: [{ id: 'scroll_top', label: '定位至程序库引导栏' }],
+      },
+      {
+        num: 2,
+        key: 'at_2',
+        title: '策略与预算 (B, K)',
+        liveMeta: '演化策略 · B/K 配额',
+        state: 'done',
+        brief: '选定分组并行演化/通道混合/同构寻优策略，设定评估总预算 B 与输出套件规模 K',
+        actions: [{ id: 'scroll_top', label: '定位至顶部策略栏' }],
+      },
+      {
+        num: 3,
+        key: 'at_3',
+        title: '启动多核搜索',
+        liveMeta: boardReady ? '板卡就绪' : '可跑样本回放',
+        state: 'idle',
+        brief: '点击右上角「▶ 启动自动调参」在实板迭代寻优，或点击「调参样本」预览完整过程',
+        actions: [{ id: 'scroll_top', label: '回到启动控制条' }],
+      },
+      {
+        num: 4,
+        key: 'at_4',
+        title: '优选套件复用',
+        liveMeta: '收敛曲线 · 覆盖矩阵',
+        state: 'idle',
+        brief: '查看收敛轨迹与跨程序减速热力矩阵，将 Top-K 优选套件一键送入批量扫描或保存分享',
+        actions: [
+          { id: 'scroll_results', label: '滚动至调参结果区' },
+          { id: 'go_batch_tab', label: '前往批量矩阵扫描 →' },
+        ],
+      },
+    ]
+  }
+
+  if (studioTab.value === 'batch') {
+    return [
+      {
+        num: 1,
+        key: 'bt_1',
+        title: '选配 M 款受测程序',
+        liveMeta: '适配筛选与多选',
+        state: 'done',
+        brief: '在左栏按本板已跑/适配风险勾选 M 款受测程序，或追加板端可执行程序路径',
+        actions: [{ id: 'scroll_top', label: '定位至 STEP 01 程序表' }],
+      },
+      {
+        num: 2,
+        key: 'bt_2',
+        title: '组装 N 组干扰队列',
+        liveMeta: `当前队列 ${batchQueue.value.length} 组`,
+        state: batchQueue.value.length > 0 ? 'done' : 'idle',
+        brief: '一键注入正交通道、核数/工作集/步长/占空比扫描，或导入已保存争用方案/调参套件',
+        actions: [{ id: 'open_scheme_drawer', label: `从方案库导入 (${schemeCounts.value.all})` }],
+      },
+      {
+        num: 3,
+        key: 'bt_3',
+        title: '下发无人值守批跑',
+        liveMeta: boardReady ? `${b!.name} 就绪` : '可载入矩阵样本',
+        state: boardReady ? 'done' : 'warn',
+        brief: '确认采样轮次与散热冷却间隔，启动板端 M×N 正交配对批跑（或载入 6×12 实测样本）',
+        actions: [{ id: 'scroll_top', label: '定位至顶部下发栏' }],
+      },
+      {
+        num: 4,
+        key: 'bt_4',
+        title: 'M×N 矩阵与箱线分析',
+        liveMeta: '热力矩阵 · 分位数导出',
+        state: 'idle',
+        brief: '对比跨程序减速比、WCET 箱线余量与显著性，支持一键导出 CSV / JSON 与归档工作簿',
+        actions: [
+          { id: 'scroll_results', label: '滚动至矩阵图表区' },
+          { id: 'go_workbook_tab', label: '打开实验数据工作簿 →' },
+        ],
+      },
+    ]
+  }
+
+  return [
+    {
+      num: 1,
+      key: 'mb_1',
+      title: '选择行业协同场景',
+      liveMeta: 'SLAM / 舱驾一体 / VIO',
+      state: 'done',
+      brief: '选择基于公开数据集校准的多阶段实时任务链（激光视觉 SLAM / 车载舱驾一体 / 双机 VIO）',
+      actions: [{ id: 'scroll_top', label: '查看场景模板栏' }],
+    },
+    {
+      num: 2,
+      key: 'mb_2',
+      title: '阶段映射与背景负载',
+      liveMeta: `${boards.value.filter((x) => x.status === 'online').length} 块在线板卡`,
+      state: boardReady ? 'done' : 'idle',
+      brief: '为各流水线阶段分配开发板（单板自动走时分复用硬件在环 HIL）并调节各节点背景干扰强度',
+      actions: [{ id: 'scroll_top', label: '定位至节点编排表' }],
+    },
+    {
+      num: 3,
+      key: 'mb_3',
+      title: '启动链路协同实测',
+      liveMeta: '跨板并行 / 时分在环',
+      state: 'idle',
+      brief: '采集各阶段单核基线、并发均值与最坏 WCET，叠加跨节点网络/IPC 传输开销合成端到端延迟',
+      actions: [{ id: 'scroll_top', label: '定位至启动按钮' }],
+    },
+    {
+      num: 4,
+      key: 'mb_4',
+      title: '因果 DAG 与双轨甘特图',
+      liveMeta: '端到端 Deadline 诊断',
+      state: 'idle',
+      brief: '对比无干扰基线轨与多核争用膨胀轨甘特瀑布图，定位导致端到端超限的首要瓶颈阶段',
+      actions: [{ id: 'scroll_results', label: '查看 DAG 与甘特瀑布图' }],
+    },
+  ]
+})
+
+async function handleProbeSelectedBoard() {
+  if (!selectedBoardId.value) return
+  probingBoardTelemetry.value = true
+  try {
+    const res = await boardApi.check(selectedBoardId.value)
+    const idx = boards.value.findIndex((x) => x.id === res.data.id)
+    if (idx !== -1) boards.value[idx] = res.data
+    appliedTuneToast.value = `✓ 已刷新 ${res.data.name} 实时硬件遥测 (${res.data.status})`
+  } catch (err: any) {
+    errorBanner.value = `刷新板卡遥测失败：${err.response?.data?.detail || err.message}`
+  } finally {
+    probingBoardTelemetry.value = false
+  }
+}
+
+function handleSelectDirectoryStep(stepNum: number) {
+  if (studioTab.value !== 'manual') {
+    subTabStep.value = { ...subTabStep.value, [studioTab.value]: stepNum }
+    if (stepNum <= 2) {
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    } else if (stepNum === 4) {
+      window.scrollTo({ top: 380, behavior: 'smooth' })
+    }
+    return
+  }
+
+  manualStep.value = stepNum
+  if (stepNum >= 1 && stepNum <= 6) {
+    stageView.value = 'env_proto'
+  } else if (stepNum === 7) {
+    if (selectedRun.value?.status === 'running') {
+      stageView.value = 'timing'
+    } else {
+      stageView.value = 'env_proto'
+    }
+  }
+}
+
+function handleDirectoryAction(actionId: string) {
+  if (actionId === 'fw_mucotest') {
+    handleApplyFramework('mucotest')
+  } else if (actionId === 'fw_tim') {
+    handleApplyFramework('tim')
+  } else if (actionId === 'fw_polyrhythm') {
+    handleApplyFramework('polyrhythm')
+  } else if (actionId === 'fw_real') {
+    handleApplyFramework('real_corun')
+  } else if (actionId === 'role_cpu0') {
+    handleApplyRoleTemplate('std_1v3i')
+  } else if (actionId === 'role_cpu2') {
+    handleApplyRoleTemplate('cpu2_victim')
+  } else if (actionId === 'role_swap') {
+    handleApplyRoleTemplate('swap_v_i')
+  } else if (actionId === 'vic_to_syn') {
+    setCoreSourceMode(victimCoreId.value, 'synthetic')
+  } else if (actionId === 'probe_board') {
+    handleProbeSelectedBoard()
+  } else if (actionId === 'open_env_view') {
+    stageView.value = 'env_proto'
+  } else if (actionId === 'open_cli_view') {
+    stageView.value = 'cli'
+  } else if (actionId === 'toggle_cpu0_lib') {
+    toggleLibPickerForCore(victimCoreId.value)
+  } else if (actionId === 'open_cpu0_cfg') {
+    openCodeStageForCore(victimCoreId.value)
+  } else if (actionId === 'open_gcc_opt') {
+    openCodeStageForCore('gcc_opt')
+  } else if (actionId === 'apply_hetero_preset') {
+    handleApplyFramework('mucotest')
+  } else if (actionId === 'apply_all_rec') {
+    interferers.value.forEach((ic) => {
+      if (ic.enabled && !isInterfererRealMode(ic)) applyCoreRecommended(ic)
+    })
+    appliedTuneToast.value = '✓ 已将所有激活合成干扰核恢复为 ★推荐甜点参数'
+  } else if (actionId === 'open_topo_view') {
+    stageView.value = 'topology'
+  } else if (actionId === 'open_proto_view') {
+    manualStep.value = 7
+    stageView.value = 'env_proto'
+  } else if (actionId === 'load_demo_run') {
+    loadPi4ShowcaseDemo()
+    stageView.value = 'timing'
+    manualStep.value = 7
+  } else if (actionId === 'launch_now') {
+    launchOnBoard()
+  } else if (actionId === 'open_timing_cdf') {
+    if (allDisplayRuns.value.length === 0) loadPi4ShowcaseDemo()
+    stageView.value = 'timing'
+    splitInspectorTab.value = 'ecdf_overlay'
+  } else if (actionId === 'open_charts_view') {
+    stageView.value = 'charts'
+  } else if (actionId === 'enqueue_to_batch') {
+    enqueueCurrentConfigToBatch()
+  } else if (actionId === 'save_scheme_now') {
+    openSaveCurrentSingleScheme()
+  } else if (actionId === 'open_scheme_drawer') {
+    showSchemeDrawer.value = true
+  } else if (actionId === 'go_batch_tab') {
+    studioTab.value = 'batch'
+  } else if (actionId === 'go_workbook_tab') {
+    studioTab.value = 'workbook'
+  } else if (actionId === 'scroll_top') {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  } else if (actionId === 'scroll_results') {
+    window.scrollTo({ top: 440, behavior: 'smooth' })
+  }
+}
+
+function handleSwitchMacroTab(tab: 'manual' | 'autotune' | 'batch' | 'multiboard') {
+  studioTab.value = tab
+}
 
 function exportSelectedCsv() {
   const r = selectedRun.value
@@ -1479,1471 +4456,2135 @@ function exportSelectedCsv() {
 </script>
 
 <template>
-  <div class="studio-page">
-    <!-- 顶部实验仪器主控栏 -->
-    <div class="studio-hero card">
-      <div class="hero-top">
-        <div>
-          <div class="inst-eyebrow">MULTICORE SHARED-MEMORY INTERFERENCE &amp; TIMING WORKBENCH</div>
-          <h2>多核共享存储争用注入、计时剖面与自动调参实验台</h2>
-          <p class="hero-sub">
-            支持逐核独立配置访存干扰原语或自定义 C11 循环、三相同步配对测量（剥离调度开销 <code>O</code> 提取净争用延迟 <code>ΔT</code>）、观测高水位上界（<code>HWM</code>）分析及跨基准库自动调参。
-          </p>
-        </div>
-        <div class="hero-actions" v-if="studioTab === 'manual'">
-          <button class="btn-demo" @click="loadPi4ShowcaseDemo" title="载入 Cortex-A72 标准配对实测样本集">
-            加载 Pi4 实测样本
-          </button>
-          <button class="btn-code" @click="toggleCodeDrawer('c_asm')">
-            {{ showCodeDrawer && codeDrawerMode === 'c_asm' ? '收起 C11/汇编对照' : 'C11 ↔ ARM64 汇编对照' }}
-          </button>
-          <button class="btn-code" @click="toggleCodeDrawer('c_diff')">
-            {{ showCodeDrawer && codeDrawerMode === 'c_diff' ? '收起 C11 编辑' : 'C11 源码定制' }}
-          </button>
+  <div class="sl-studio-shell">
+    <!-- 顶部全幅无框状态与主控条（仅保留1个实心主按钮，其余全部采用轻量无框排版） -->
+    <header class="sl-topbar">
+      <div class="slt-left">
+        <select v-model.number="selectedBoardId" class="sl-board-sel" title="切换目标嵌入式开发板">
+          <option :value="0" disabled>选择开发板</option>
+          <option v-for="b in boards" :key="b.id" :value="b.id">
+            {{ b.name }} ({{ b.status }})
+          </option>
+        </select>
+
+        <span
+          class="sl-hw-meta"
+          :data-hover-tip="`${boardMicroarchProfile.tipArch}\n\n${boardMicroarchProfile.tipRt}`"
+        >
+          {{ boardCores }}核 · LLC {{ boardLlcKb }}K ·
+          {{ currentBoard?.hw_info?.freq_mhz ? `${currentBoard.hw_info.freq_mhz}MHz` : currentBoard?.hw_info?.governor || 'performance' }}
+          <template v-if="currentBoard?.hw_info?.temp_c"> · {{ currentBoard.hw_info.temp_c }}°C</template>
+        </span>
+
+        <router-link
+          v-if="highExternalLoad"
+          to="/ai-agent"
+          class="sl-load-link"
+          :title="`当前开发板存在外部进程负载 (LoadAvg: ${highExternalLoad})，点击排查`"
+        >
+          · 外部负载 {{ String(highExternalLoad).split(' ')[0] }}
+        </router-link>
+      </div>
+
+      <div v-if="studioTab === 'manual'" class="slt-right">
+        <div class="sl-run-cluster">
+          <input v-model="runName" class="sl-top-inp name" placeholder="实验标识" title="本次实验记录名称" />
+          <label class="sl-top-inline" title="三相配对采样轮次 (3~20轮)">
+            <span>轮次</span>
+            <input
+              v-model.number="rounds"
+              type="number"
+              min="3"
+              max="20"
+              step="1"
+              class="sl-top-inp num"
+              @blur="clampRounds"
+            />
+          </label>
+          <label class="sl-top-inline chk" title="计时结束后独立运行 perf stat 采集硬件计数器">
+            <input v-model="collectPmu" type="checkbox" />
+            <span>PMU</span>
+          </label>
           <button
             type="button"
-            class="btn-cli-toggle"
-            :class="{ active: showInlineCli }"
-            @click="showInlineCli = !showInlineCli"
-          >
-            {{ showInlineCli ? '收起 Linux CLI' : 'Linux CLI 终端' }}
-          </button>
-          <button
-            type="button"
-            class="btn-queue"
-            title="将当前逐核干扰配置（含自定义 C 循环）压入批量实验队列"
-            @click="enqueueCurrentConfigToBatch"
-          >
-            + 加入批跑队列 ({{ batchQueue.length }})
-          </button>
-          <button
-            class="btn-launch"
+            class="sl-primary-btn"
             :disabled="launching || !selectedBoardId"
             @click="launchOnBoard"
           >
-            {{ launching ? '正在下发测量...' : '下发板端执行测量' }}
+            {{ launching ? '测量中...' : '▶ 下发实测' }}
           </button>
+        </div>
+
+        <div class="sl-sec-cluster">
+          <button type="button" class="sl-ghost-btn" @click="showSchemeDrawer = !showSchemeDrawer">
+            方案库({{ schemeCounts.all }})
+          </button>
+          <button type="button" class="sl-ghost-btn" @click="openSaveCurrentSingleScheme">保存</button>
+          <button type="button" class="sl-ghost-btn" @click="enqueueCurrentConfigToBatch">
+            +批跑({{ batchQueue.length }})
+          </button>
+          <button type="button" class="sl-ghost-btn" @click="loadPi4ShowcaseDemo">示例</button>
         </div>
       </div>
 
-      <!-- 四工作流模式切换标签栏 -->
-      <div class="mode-tabs">
+      <div v-else class="slt-right">
         <button
+          v-if="batchQueue.length > 0 && studioTab !== 'batch'"
           type="button"
-          class="mode-tab-btn"
-          :class="{ active: studioTab === 'manual' }"
-          @click="studioTab = 'manual'"
-        >
-          <span class="mt-title">01 // 逐核干扰注入与配对精测</span>
-          <span class="mt-desc">原语图解 · 左右对照 C11 编辑 · 三相时序与高水位 (HWM) 剖面</span>
-        </button>
-        <button
-          type="button"
-          class="mode-tab-btn"
-          :class="{ active: studioTab === 'batch' }"
+          class="sl-ghost-btn"
           @click="studioTab = 'batch'"
         >
-          <span class="mt-title">
-            02 // 批量矩阵注入与板端批跑
-            <em v-if="batchQueue.length > 0" class="q-badge">{{ batchQueue.length }}组待跑</em>
-          </span>
-          <span class="mt-desc">M 款程序 × N 组参数扫描/正交套件 · 单次编译无人值守连续批跑</span>
+          批跑队列({{ batchQueue.length }})
         </button>
-        <button
-          type="button"
-          class="mode-tab-btn"
-          :class="{ active: studioTab === 'autotune' }"
-          @click="studioTab = 'autotune'"
-        >
-          <span class="mt-title">03 // C 基准程序库与多核自动调参</span>
-          <span class="mt-desc">基准代码左右对照定制 · 异构覆盖套件合成 / 通道扫描 / 演化寻优</span>
-        </button>
-        <button
-          type="button"
-          class="mode-tab-btn"
-          :class="{ active: studioTab === 'analytics' }"
-          @click="studioTab = 'analytics'"
-        >
-          <span class="mt-title">04 // 多核时序剖面与 HEM 报告</span>
-          <span class="mt-desc">ETP 频率直方图 · 场景箱线 HWM 包络 · 四核泳道与总线负载轨</span>
-        </button>
-        <button
-          type="button"
-          class="mode-tab-btn"
-          :class="{ active: studioTab === 'workbook' }"
-          @click="studioTab = 'workbook'"
-        >
-          <span class="mt-title">05 // 实验数据总库与透视整理</span>
-          <span class="mt-desc">8维筛选 · 星标课题归组 · 二维交叉透视 · A/B 差分与五格式导出</span>
-        </button>
-        <button
-          type="button"
-          class="mode-tab-btn"
-          :class="{ active: studioTab === 'cli' }"
-          @click="studioTab = 'cli'"
-        >
-          <span class="mt-title">06 // Linux CLI 命令行接口</span>
-          <span class="mt-desc">lab-ctl POSIX 命令 · 等价 gcc/taskset/perf 命令栏 · ARM64 反汇编</span>
+        <button type="button" class="sl-ghost-btn" @click="studioTab = 'manual'">
+          ← 返回逐核实测台
         </button>
       </div>
+    </header>
 
-      <!-- 目标板卡与轮次参数栏 -->
-      <div class="config-strip">
-        <div class="cs-field">
-          <label>受测硬件节点：</label>
-          <select v-model.number="selectedBoardId">
-            <option :value="0" disabled>请选择开发板</option>
-            <option v-for="b in boards" :key="b.id" :value="b.id">
-              {{ b.name }} ({{ b.status }} · {{ b.hw_info?.cpu_cores || 4 }}C · LLC={{ b.hw_info?.llc_kb || 1024 }}KiB)
-            </option>
-          </select>
-        </div>
-        <template v-if="studioTab === 'manual'">
-          <div class="cs-field grow">
-            <label>实验记录标识：</label>
-            <input v-model="runName" placeholder="如: RPi4_3C_Hetero_vs_Solo" />
-          </div>
-          <div class="cs-field">
-            <label>配对轮次 N：</label>
-            <select v-model.number="rounds">
-              <option :value="4">N = 4 (快速校验)</option>
-              <option :value="6">N = 6 (去极值标准)</option>
-              <option :value="8">N = 8 (配对 t 检验)</option>
-              <option :value="12">N = 12 (分位数稳态)</option>
+    <div v-if="appliedTuneToast" class="sl-notice ok">
+      <span>{{ appliedTuneToast }}</span>
+      <button type="button" @click="appliedTuneToast = ''">✕</button>
+    </div>
+    <div v-if="errorBanner" class="sl-notice err">
+      <span>{{ errorBanner }}</span>
+      <button type="button" @click="errorBanner = ''">✕</button>
+    </div>
+
+    <SchemeLibraryDrawer
+      ref="schemeDrawerRef"
+      v-model:expanded="showSchemeDrawer"
+      :current-board-llc-kb="boardLlcKb"
+      :current-board-cores="boardCores"
+      @apply-single="handleApplySavedSingleScheme"
+      @enqueue-batch="handleEnqueueSavedScheme"
+      @request-save-current="openSaveCurrentSingleScheme"
+      @schemes-synced="handleSchemesSynced"
+      @toast="(m) => (appliedTuneToast = m)"
+    />
+
+    <!-- 非强制实验目录步骤引导条（覆盖多核架构与实时压测全流程，支持任意步骤随时自由点选跳转或一键收起） -->
+    <ContentionStepDirectory
+      v-if="showStepDirectory"
+      :module-label="studioTab"
+      :active-tab="studioTab"
+      :steps="currentDirectorySteps"
+      :current-step="activeStepNum"
+      :detail-expanded="guideDetailExpanded"
+      @select-step="handleSelectDirectoryStep"
+      @toggle-detail="toggleGuideDetail"
+      @trigger-action="handleDirectoryAction"
+      @switch-macro-tab="handleSwitchMacroTab"
+    />
+
+    <!-- ==================== 主模块：左控右显 · 全幅无框双栏实验台 ==================== -->
+    <div v-if="studioTab === 'manual'" class="sl-workbench">
+      <!-- 左侧物理核心与核上负载部署栏 (CPU 0 ~ CPU N-1；核上应用 ≠ 干扰通道，干扰通道为跨核共享资源争用特性) -->
+      <aside class="sl-channel-pane">
+        <div class="slc-head">
+          <span class="slc-title" title="按物理核分配被测任务或并发干扰应用；下方单独展示各核应用触发的干扰通道特性">
+            逐核负载部署 (CPU 0~{{ boardCores - 1 }})
+          </span>
+          <div class="slc-head-tools">
+            <button
+              type="button"
+              class="sl-link-btn muted"
+              title="打开多核角色与真实/合成负载分配矩阵"
+              @click="stageView = 'env_proto'; manualStep = 3"
+            >
+              角色矩阵
+            </button>
+            <select
+              v-if="presets.length > 0"
+              class="sl-ghost-sel"
+              @change="
+                (ev) => {
+                  const sel = presets.find((x) => x.key === (ev.target as HTMLSelectElement).value)
+                  if (sel) applyPreset(sel)
+                  ;(ev.target as HTMLSelectElement).value = ''
+                }
+              "
+            >
+              <option value="">快速预设 ▾</option>
+              <option v-for="p in presets" :key="p.key" :value="p.key">{{ p.name.split(' (')[0] }}</option>
             </select>
           </div>
-          <label class="pmu-chk" title="主计时结束后独立运行 perf stat -C 0 采集硬件性能事件 (HEM/PMU)，不干扰主计时">
-            <input type="checkbox" v-model="collectPmu" />
-            采集 HEM / perf PMU
-          </label>
-        </template>
-        <div v-else class="cs-hw-summary">
-          <span>归一化容量基准：<code>C_LLC = {{ boardLlcKb }} KiB</code></span>
-          <span>拓扑核数：<code>{{ boardCores }} Cores (1 UUT + {{ boardCores - 1 }} Interferers)</code></span>
-          <span v-if="currentBoard?.hw_info?.governor">CPUFreq：<code>{{ currentBoard.hw_info.governor }}</code></span>
-        </div>
-      </div>
-
-      <div v-if="appliedTuneToast && studioTab === 'manual'" class="ok-toast-box">
-        <span>[CONFIG-LOADED] {{ appliedTuneToast }}</span>
-        <button @click="appliedTuneToast = ''">✕</button>
-      </div>
-
-      <div v-if="highExternalLoad" class="load-warn-box">
-        [LOAD-WARN] <strong>检测到受测节点当前存在外部背景负载（LoadAvg: {{ highExternalLoad }}）</strong>：板端可能有其他终端进程占用核心，建议前往 <router-link to="/ai-agent">诊断助手</router-link> 核查活跃进程后再启动精密计时。
-      </div>
-
-      <div v-if="errorBanner" class="err-box">
-        <span>[ERR] {{ errorBanner }}</span>
-        <button @click="errorBanner = ''">✕</button>
-      </div>
-    </div>
-
-    <template v-if="studioTab === 'manual'">
-    <!-- 内嵌快捷 Linux CLI 等价命令栏与交互终端（可随时展开与逐核参数联动） -->
-    <div v-if="showInlineCli" class="card inline-cli-card">
-      <LinuxCliConsole
-        :board="currentBoard"
-        :board-id="selectedBoardId"
-        :rounds="rounds"
-        :collect-pmu="collectPmu"
-        :victim="victim"
-        :interferers="interferers"
-        @run-triggered="reloadCatalogForBoard"
-      />
-    </div>
-
-    <!-- 一键场景预设栏 -->
-    <div class="presets-bar card" v-if="presets.length > 0">
-      <span class="p-title">标准场景预设 (按 <code>C_LLC={{ boardLlcKb }}KiB</code> 归一化)：</span>
-      <div class="p-list">
-        <button
-          v-for="p in presets"
-          :key="p.key"
-          class="preset-btn"
-          :title="p.desc"
-          @click="applyPreset(p)"
-        >
-          {{ p.name }}
-        </button>
-      </div>
-    </div>
-
-    <!-- 可展开的八类干扰原语代码图解库 -->
-    <div class="atlas-card card">
-      <div class="atlas-bar">
-        <div class="atlas-left">
-          <span class="atlas-title">干扰原语访存机理图谱：</span>
-          <div class="atlas-pills">
-            <button
-              v-for="ap in atlasPrimList"
-              :key="ap.key"
-              type="button"
-              class="atlas-pill"
-              :class="{ active: showPrimitiveAtlas && atlasPrimitiveKey === ap.key }"
-              :style="
-                showPrimitiveAtlas && atlasPrimitiveKey === ap.key
-                  ? { background: '#1e3a5f', borderColor: '#1e3a5f', color: '#fff' }
-                  : {}
-              "
-              @click="openAtlasForPrimitive(ap.key)"
-            >
-              {{ ap.label }}
-            </button>
-          </div>
-        </div>
-        <button type="button" class="btn-atlas-toggle" @click="showPrimitiveAtlas = !showPrimitiveAtlas">
-          {{ showPrimitiveAtlas ? '▾ 收起原语图谱' : '▸ 展开原语代码图解' }}
-        </button>
-      </div>
-
-      <div v-if="showPrimitiveAtlas" class="atlas-body">
-        <div class="atlas-apply-strip">
-          <span>当前检视原语：<strong>{{ primShortLabel[atlasPrimitiveKey] || atlasPrimitiveKey }}</strong></span>
-          <div class="atlas-apply-btns">
-            <span>载入至指定后台核：</span>
-            <button
-              v-for="ic in interferers"
-              :key="'ap-c-' + ic.core_id"
-              type="button"
-              class="btn-apply-core"
-              @click="applyAtlasToCore(ic.core_id)"
-            >
-              应用至 Core {{ ic.core_id }}
-            </button>
-          </div>
         </div>
 
-        <InterferenceCodeVisualizer
-          :primitive="atlasPrimitiveKey"
-          :core-label="primShortLabel[atlasPrimitiveKey] || '干扰原语'"
-          :working-set-kb="
-            Math.max(
-              64,
-              Math.round(
-                boardLlcKb * (atlasPrimList.find((x) => x.key === atlasPrimitiveKey)?.wsMult || 1),
-              ),
-            )
-          "
-          :llc-kb="boardLlcKb"
-          :stride-bytes="atlasPrimList.find((x) => x.key === atlasPrimitiveKey)?.stride || 64"
-          :access-mode="atlasPrimList.find((x) => x.key === atlasPrimitiveKey)?.mode || 'write'"
-          :duty-pct="atlasPrimList.find((x) => x.key === atlasPrimitiveKey)?.duty || 75"
-          :custom-c-code="interfererRefMap[interfererRefKey].code"
-        />
-      </div>
-    </div>
-
-    <!-- 主工作区：左侧严谨白底工程框图 + 右侧逐核程序植入控制台 -->
-    <div class="composer-grid">
-      <!-- 左：静态清晰的多核片上共享存储通道框图 -->
-      <div class="soc-card card">
-        <div class="sec-head">
-          <h3>片上共享存储层次与激活争用通道</h3>
-          <span class="hw-tag" v-if="currentBoard">
-            {{ currentBoard.hw_info?.model || currentBoard.name }} · {{ boardCores }}C
-          </span>
-        </div>
-
-        <svg viewBox="0 0 460 326" class="soc-svg">
-          <!-- 外框 -->
-          <rect x="4" y="4" width="452" height="318" rx="3" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4" />
-          <text x="16" y="23" fill="#334155" font-size="10.5" font-weight="700" font-family="Consolas, monospace">
-            SoC SHARED MEMORY HIERARCHY // CHANNEL TOPOLOGY
-          </text>
-
-          <!-- Core 0 (UUT / Victim) -->
-          <g transform="translate(16, 38)">
-            <rect width="100" height="62" rx="2" fill="#ecfdf5" stroke="#0f766e" stroke-width="1.8" />
-            <text x="50" y="18" text-anchor="middle" fill="#0f766e" font-size="11" font-weight="700" font-family="Consolas, monospace">
-              CPU 0 [UUT]
-            </text>
-            <text x="50" y="35" text-anchor="middle" fill="#1e293b" font-size="9.5" font-weight="600">
-              {{ victim.kind }}
-            </text>
-            <text x="50" y="50" text-anchor="middle" fill="#475569" font-size="9" font-family="Consolas, monospace">
-              {{ victim.working_set_kb }}K / {{ victim.iterations }}x
-            </text>
-          </g>
-
-          <!-- Core 1..3 (Interference Daemons) -->
-          <g
-            v-for="(ic, idx) in interferers.slice(0, 3)"
-            :key="ic.core_id"
-            :transform="`translate(${126 + idx * 107}, 38)`"
+        <template v-for="cid in physicalCoreIds" :key="'core-rack-' + cid">
+          <!-- ===== 分支 A：当前物理核 cid 为 ★被测计时核 ===== -->
+          <div
+            v-if="cid === victimCoreId"
+            class="sl-core-strip victim"
+            :class="{
+              focused: selectedTopoNode === `cpu${cid}`,
+              'step-highlight': manualStep === 3 || manualStep === 4,
+            }"
           >
-            <rect
-              width="98"
-              height="62"
-              rx="2"
-              :fill="ic.enabled ? '#fef2f2' : '#f1f5f9'"
-              :stroke="ic.enabled ? '#b91c1c' : '#94a3b8'"
-              :stroke-width="ic.enabled ? 1.8 : 1.1"
-              :stroke-dasharray="ic.enabled ? 'none' : '4 2'"
-            />
-            <text
-              x="49"
-              y="18"
-              text-anchor="middle"
-              :fill="ic.enabled ? '#991b1b' : '#64748b'"
-              font-size="11"
-              font-weight="700"
-              font-family="Consolas, monospace"
-            >
-              CPU {{ ic.core_id }} [{{ ic.enabled ? 'ON' : 'OFF' }}]
-            </text>
-            <text
-              x="49"
-              y="35"
-              text-anchor="middle"
-              :fill="ic.enabled ? '#1e293b' : '#64748b'"
-              font-size="9.5"
-              font-weight="600"
-            >
-              {{ ic.enabled ? primShortLabel[ic.primitive] || ic.primitive : 'IDLE' }}
-            </text>
-            <text x="49" y="50" text-anchor="middle" fill="#475569" font-size="9" font-family="Consolas, monospace">
-              {{ ic.enabled ? `${ic.working_set_kb}K / +${ic.stride_bytes}B` : '0 KiB' }}
-            </text>
-          </g>
+            <div class="scs-row1">
+              <span class="scs-dot victim"></span>
+              <strong class="scs-name" @click="selectTopoNode(`cpu${cid}` as any)">CPU {{ cid }}</strong>
+              <span class="scs-role victim-badge">★ 被测</span>
 
-          <!-- 垂直静态信号连线 -->
-          <line x1="66" y1="100" x2="66" y2="154" stroke="#0f766e" stroke-width="1.8" />
-          <template v-for="(ic, idx) in interferers.slice(0, 3)" :key="'line-' + ic.core_id">
-            <path
-              v-if="ic.enabled"
-              :d="`M ${175 + idx * 107} 100 L ${175 + idx * 107} 130 L 245 130 L 245 154`"
-              stroke="#b91c1c"
-              stroke-width="1.7"
-              fill="none"
-            />
-          </template>
+              <!-- 真实程序 vs 合成原语 二态胶囊 -->
+              <div class="scs-mode-toggle" title="被测核同样支持运行真实程序或合成硬件探针">
+                <button
+                  type="button"
+                  :class="{ active: !victimIsSyntheticMode }"
+                  @click="setCoreSourceMode(cid, 'real')"
+                >
+                  真实
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: victimIsSyntheticMode }"
+                  @click="setCoreSourceMode(cid, 'synthetic')"
+                >
+                  合成
+                </button>
+              </div>
 
-          <!-- Layer 1: MMU / Shared TLB -->
-          <g transform="translate(16, 154)">
-            <rect
-              width="136"
-              height="44"
-              rx="2"
-              :fill="activeHwLayers.tlb ? '#ede9fe' : '#ffffff'"
-              :stroke="activeHwLayers.tlb ? '#6d28d9' : '#64748b'"
-              :stroke-width="activeHwLayers.tlb ? 1.8 : 1.2"
-            />
-            <text x="68" y="18" text-anchor="middle" fill="#0f172a" font-size="10.5" font-weight="700">
-              MMU / dTLB 页表单元
-            </text>
-            <text x="68" y="34" text-anchor="middle" :fill="activeHwLayers.tlb ? '#5b21b6' : '#64748b'" font-size="9" font-family="Consolas, monospace">
-              {{ activeHwLayers.tlb ? '[CONTENDED] 跨页遍历' : '[NOMINAL] 常规命中' }}
-            </text>
-          </g>
-
-          <!-- Layer 2: Shared LLC -->
-          <g transform="translate(162, 154)">
-            <rect
-              width="282"
-              height="44"
-              rx="2"
-              :fill="activeHwLayers.llc ? '#fee2e2' : '#ffffff'"
-              :stroke="activeHwLayers.llc ? '#b91c1c' : '#64748b'"
-              :stroke-width="activeHwLayers.llc ? 1.8 : 1.2"
-            />
-            <text x="141" y="18" text-anchor="middle" fill="#0f172a" font-size="10.5" font-weight="700">
-              Shared LLC 末级缓存 ({{ boardLlcKb }} KiB)
-            </text>
-            <text x="141" y="34" text-anchor="middle" :fill="activeHwLayers.llc ? '#991b1b' : '#64748b'" font-size="9" font-family="Consolas, monospace">
-              {{ activeHwLayers.llc ? '[CONTENDED] 缓存集替换与回写压力' : '[NOMINAL] 无额外驱逐' }}
-            </text>
-          </g>
-
-          <line x1="230" y1="198" x2="230" y2="216" :stroke="activeHwLayers.bus ? '#1d4ed8' : '#94a3b8'" stroke-width="1.8" />
-
-          <!-- Layer 3: Interconnect Bus & MC Queue -->
-          <g transform="translate(16, 216)">
-            <rect
-              width="428"
-              height="38"
-              rx="2"
-              :fill="activeHwLayers.bus ? '#dbeafe' : '#ffffff'"
-              :stroke="activeHwLayers.bus ? '#1d4ed8' : '#64748b'"
-              :stroke-width="activeHwLayers.bus ? 1.8 : 1.2"
-            />
-            <text x="214" y="23" text-anchor="middle" fill="#0f172a" font-size="10.5" font-weight="700">
-              片上互连总线 &amp; 内存控制器队列 (AXI / MC FIFO)
-              {{ activeHwLayers.bus ? ' // [ACTIVE]' : ' // [IDLE]' }}
-            </text>
-          </g>
-
-          <line x1="230" y1="254" x2="230" y2="270" :stroke="activeHwLayers.dram ? '#b45309' : '#94a3b8'" stroke-width="1.8" />
-
-          <!-- Layer 4: DRAM Banks & Row Buffers -->
-          <g transform="translate(16, 270)">
-            <rect
-              width="428"
-              height="38"
-              rx="2"
-              :fill="activeHwLayers.dram ? '#fef3c7' : '#ffffff'"
-              :stroke="activeHwLayers.dram ? '#b45309' : '#64748b'"
-              :stroke-width="activeHwLayers.dram ? 1.8 : 1.2"
-            />
-            <text x="214" y="23" text-anchor="middle" fill="#0f172a" font-size="10.5" font-weight="700">
-              DRAM 存储体与行缓冲器 (Banks &amp; Row Buffers)
-              {{ activeHwLayers.dram ? ' // [ROW-CONFLICT]' : ' // [NOMINAL]' }}
-            </text>
-          </g>
-        </svg>
-
-        <div class="formula-tip">
-          <strong>三相配对净干扰延迟剥离公式：</strong>
-          <span class="math-line">ΔT = max(0, T<sub>corun</sub> − O<sub>sched</sub> − T<sub>solo</sub>)</span>
-          <small>每轮配对采集单核基线 T_solo、后台线程空转同步开销 O_sched 与并发耗时 T_corun。</small>
-        </div>
-      </div>
-
-      <!-- 右：逐核干扰与被测程序编排台 -->
-      <div class="cores-editor card">
-        <div class="sec-head">
-          <h3>逐核负载与干扰原语配置（CPU 0 受测核 + CPU 1..{{ boardCores - 1 }} 干扰核）</h3>
-          <button type="button" class="btn-vis-all" @click="toggleAllCoreVisuals">
-            {{ allActiveCoresExpanded ? '▾ 收起全部核图解' : '▸ 展开全部核代码图解' }}
-          </button>
-        </div>
-
-        <!-- Core 0 被测程序配置框 -->
-        <div class="core0-box">
-          <div class="c-head">
-            <span class="core-pill victim">CPU 0 [UUT] · 受测主核 (独占亲和性绑定)</span>
-            <button
-              v-if="victim.kind !== 'shell_cmd'"
-              type="button"
-              class="btn-vis-toggle victim"
-              :class="{ open: expandedCoreVisuals[0] }"
-              @click="toggleCoreVisual(0)"
-            >
-              {{ expandedCoreVisuals[0] ? '▾ 收起受测代码图解' : '▸ 展开受测代码图解' }}
-            </button>
-          </div>
-          <div class="c0-grid">
-            <div class="fg span-2">
-              <label>受测基准负载类型</label>
-              <select v-model="victim.kind" @change="onVictimKindChange">
-                <option v-for="vt in victimTemplates" :key="vt.key" :value="vt.key">
-                  {{ vt.label }}
-                </option>
-              </select>
-            </div>
-            <div class="fg" v-if="victim.kind !== 'shell_cmd'">
-              <label>工作集容量 (KiB)</label>
-              <input v-model.number="victim.working_set_kb" type="number" min="32" max="65536" />
-            </div>
-            <div class="fg" v-if="victim.kind !== 'shell_cmd'">
-              <label>单轮迭代数</label>
-              <input v-model.number="victim.iterations" type="number" min="1" max="500" />
-            </div>
-          </div>
-
-          <div v-if="victim.kind === 'custom_c'" class="inline-code-box">
-            <div class="sbs-bar">
-              <span><strong>左右对照编辑 CPU 0 受测 C11 循环体</strong>（参数槽位：<code>vbuf</code>, <code>vlen</code>, <code>checksum</code>）</span>
-              <div class="sbs-tools">
-                <span class="sbs-diff-pill" :class="{ changed: countDiffLines(victimRefMap[victimRefKey].code, victim.custom_c_code) > 0 }">
-                  {{ countDiffLines(victimRefMap[victimRefKey].code, victim.custom_c_code) > 0 ? `差异 ${countDiffLines(victimRefMap[victimRefKey].code, victim.custom_c_code)} 行` : '无差异' }}
-                </span>
-                <button type="button" class="sbs-reset-btn" @click="victim.custom_c_code = victimRefMap[victimRefKey].code">
-                  还原基准
+              <div class="scs-links">
+                <button
+                  v-if="!victimIsSyntheticMode && cLibraryPrograms.length > 0"
+                  type="button"
+                  class="sl-link-btn"
+                  :class="{ 'fav-active': openLibPickerCoreId === cid }"
+                  title="从已验证真实程序库选配被测负载"
+                  @click="toggleLibPickerForCore(cid)"
+                >
+                  选库{{ openLibPickerCoreId === cid ? '▴' : '▾' }}
+                </button>
+                <button
+                  v-else-if="victimIsSyntheticMode"
+                  type="button"
+                  class="sl-link-btn muted"
+                  title="恢复该合成探针的推荐工作集与步长"
+                  @click="applyVictimSyntheticProbe(victim.kind)"
+                >
+                  重置
+                </button>
+                <button
+                  v-if="victim.kind !== 'shell_cmd'"
+                  type="button"
+                  class="sl-link-btn muted"
+                  title="查看源码、@param 与汇编 CFG"
+                  @click="openCodeStageForCore(cid)"
+                >
+                  代码
                 </button>
               </div>
             </div>
-            <div class="sbs-panes">
-              <div class="sbs-pane ref">
-                <div class="sbs-pane-hd">
-                  <span>只读参考基准</span>
-                  <select v-model="victimRefKey" class="sbs-ref-sel">
-                    <option v-for="(item, k) in victimRefMap" :key="k" :value="k">{{ item.title }}</option>
-                  </select>
-                </div>
-                <HighlightedCodePane
-                  :code="victimRefMap[victimRefKey].code"
-                  :compare-to="victim.custom_c_code"
-                  lang="c"
-                  :min-height="145"
-                  :max-height="195"
-                  :param-values="[victim.working_set_kb, victim.iterations]"
-                  title-tag="REF CPU0"
+
+            <!-- 内联真实程序检索器 (全核通用) -->
+            <div v-if="openLibPickerCoreId === cid" class="cpu0-lib-picker">
+              <div class="clp-search">
+                <input
+                  v-model="cpu0LibQuery"
+                  type="text"
+                  placeholder="搜名称 / 作者 / 类型 / @N参 / LLC·TLB..."
                 />
+                <button v-if="cpu0LibQuery" type="button" class="clp-clear" @click="cpu0LibQuery = ''">✕</button>
               </div>
-              <div class="sbs-pane edit">
-                <div class="sbs-pane-hd">
-                  <span>CPU 0 可编辑受测代码（C关键词与参数位置实时高亮）</span>
-                  <span class="sbs-live-tag">EDIT</span>
+              <div class="clp-quick-tags">
+                <button
+                  type="button"
+                  :class="{ active: !cpu0OnlyFavs && !cpu0ResFilter && !cpu0CompatPreset }"
+                  @click="cpu0OnlyFavs = false; cpu0ResFilter = ''; cpu0CompatPreset = ''"
+                >
+                  全部
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: cpu0CompatPreset === 'recommended' }"
+                  @click="cpu0CompatPreset = cpu0CompatPreset === 'recommended' ? '' : 'recommended'"
+                >
+                  ★首选
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: cpu0CompatPreset === 'verified' }"
+                  @click="cpu0CompatPreset = cpu0CompatPreset === 'verified' ? '' : 'verified'"
+                >
+                  ✓已跑({{ studioVerifiedCount }})
+                </button>
+                <button
+                  type="button"
+                  class="fav"
+                  :class="{ active: cpu0OnlyFavs }"
+                  @click="cpu0OnlyFavs = !cpu0OnlyFavs"
+                >
+                  ★收藏({{ studioFavCount }})
+                </button>
+                <button
+                  v-for="sr in SHARED_RESOURCE_OPTIONS"
+                  :key="sr"
+                  type="button"
+                  :class="{ active: cpu0ResFilter === sr }"
+                  @click="cpu0ResFilter = cpu0ResFilter === sr ? '' : sr"
+                >
+                  {{ sr.replace('Shared ', '').replace(' 页表', '').replace(' 行缓冲', '') }}
+                </button>
+              </div>
+              <div class="clp-list">
+                <div v-if="cpu0FilteredLibrary.length === 0" class="clp-empty">无匹配程序</div>
+                <div
+                  v-for="lp in cpu0FilteredLibrary"
+                  :key="lp.key"
+                  class="clp-item"
+                  :class="{ active: quickLibImportKey === lp.key }"
+                  :title="formatCompatHoverTip(lp)"
+                  @click="pickLibraryProgramForCore(cid, lp)"
+                >
+                  <button
+                    type="button"
+                    class="clp-star"
+                    :class="{ active: lp.is_favorite }"
+                    @click.stop="toggleStudioProgFavorite(lp)"
+                  >
+                    {{ lp.is_favorite ? '★' : '☆' }}
+                  </button>
+                  <div class="clp-body">
+                    <div class="clp-top">
+                      <div class="clp-name-wrap">
+                        <strong>{{ lp.name.split(' ')[0] }}</strong>
+                        <span v-if="lp.compat" class="clp-compat-chip" :class="lp.compat.run_status">
+                          {{ lp.compat.run_status === 'verified' ? '✓已跑' : lp.compat.run_status === 'failed' ? '✗异常' : '○未跑' }}
+                        </span>
+                      </div>
+                      <div class="clp-top-right">
+                        <span>{{ lp.working_set_kb }}K · {{ resolveProgramMeta(lp).paramLabel }}</span>
+                      </div>
+                    </div>
+                    <div class="clp-meta">
+                      <span>{{ resolveProgramMeta(lp).progType }}</span>
+                      <span>·</span>
+                      <em
+                        v-for="sr in resolveProgramMeta(lp).sharedResources"
+                        :key="sr"
+                        class="clp-res"
+                        :class="sharedResourceTone(sr)"
+                      >
+                        {{ sr }}
+                      </em>
+                    </div>
+                  </div>
                 </div>
-                <HighlightedCodePane
-                  v-model="victim.custom_c_code"
-                  :compare-to="victimRefMap[victimRefKey].code"
-                  editable
-                  lang="c"
-                  :min-height="145"
-                  :max-height="195"
-                  :param-values="[victim.working_set_kb, victim.iterations]"
-                  title-tag="CPU0 C11"
-                />
               </div>
             </div>
-          </div>
-          <div v-else-if="victim.kind === 'shell_cmd'" class="inline-code-box">
-            <label>板端可执行命令（自动以 <code>taskset -c 0</code> 绑定 CPU 0 计时）：</label>
-            <input
-              v-model="victim.shell_command"
-              class="shell-inp"
-              placeholder="例如: /home/pxy/benchmarks/disparity /dev/shm/input.pgm"
-            />
-          </div>
 
-          <InterferenceCodeVisualizer
-            v-if="expandedCoreVisuals[0] && victim.kind !== 'shell_cmd'"
-            primitive="victim_c"
-            core-label="CPU 0 [UUT]"
-            :program-title="victimTemplates.find((t) => t.key === victim.kind)?.label.split(' ')[0] || victim.kind"
-            :working-set-kb="victim.working_set_kb"
-            :llc-kb="boardLlcKb"
-            :custom-c-code="victimEffectiveCode"
-          />
-        </div>
-
-        <!-- Core 1..N-1 后台干扰核列表 -->
-        <div class="bg-cores-list">
-          <div
-            v-for="ic in interferers"
-            :key="ic.core_id"
-            class="ic-card"
-            :class="{ disabled: !ic.enabled }"
-            :style="{ borderLeftColor: ic.enabled ? primColorMap[ic.primitive] || '#b91c1c' : '#cbd5e1' }"
-          >
-            <div class="ic-top">
-              <label class="ic-switch">
-                <input type="checkbox" v-model="ic.enabled" />
-                <span class="core-pill" :class="{ off: !ic.enabled }">
-                  CPU {{ ic.core_id }} · {{ ic.enabled ? 'ACTIVE' : 'IDLE' }}
-                </span>
-              </label>
-
-              <select v-if="ic.enabled" v-model="ic.primitive" class="prim-select">
-                <option v-for="pm in primitives" :key="pm.key" :value="pm.key">
-                  {{ pm.label }} [{{ pm.target_hw }}]
+            <!-- A1: 被测核处于「真实程序」模式 -->
+            <template v-if="!victimIsSyntheticMode">
+              <select
+                v-model="victim.kind"
+                class="sl-soft-sel"
+                :title="`${cpu0ActiveTagSummary.progType} · ${cpu0ActiveTagSummary.paramLabel}`"
+                @change="quickLibImportKey = ''; onVictimKindChange()"
+              >
+                <option v-for="vt in victimTemplates" :key="vt.key" :value="vt.key">
+                  {{
+                    vt.key === 'custom_c' && importedVictimTitle
+                      ? `${importedVictimTitle} (真实基准库)`
+                      : vt.key === 'shell_cmd'
+                        ? `运行板端可执行程序 (taskset -c ${cid})`
+                        : vt.label.split(' (')[0]
+                  }}
                 </option>
               </select>
 
-              <button
-                v-if="ic.enabled"
-                type="button"
-                class="btn-vis-toggle"
-                :class="{ open: expandedCoreVisuals[ic.core_id] }"
-                @click="toggleCoreVisual(ic.core_id)"
-              >
-                {{ expandedCoreVisuals[ic.core_id] ? '▾ 收起图解' : '▸ 展开代码图解' }}
-              </button>
-            </div>
-
-            <div v-if="ic.enabled && ic.primitive !== 'custom_c'" class="ic-params">
-              <div class="fg">
-                <label>
-                  工作集 (KiB)
-                  <span class="quick-mults">
-                    <button type="button" @click="ic.working_set_kb = Math.max(64, Math.round(boardLlcKb * 0.5))">0.5×LLC</button>
-                    <button type="button" @click="ic.working_set_kb = boardLlcKb">1×LLC</button>
-                    <button type="button" @click="ic.working_set_kb = boardLlcKb * 2">2×LLC</button>
-                  </span>
+              <div v-if="victim.kind !== 'shell_cmd'" class="scs-params">
+                <label :title="victimParamSpec.wsHoverTip">
+                  <input
+                    v-model.number="victim.working_set_kb"
+                    type="number"
+                    min="32"
+                    max="32768"
+                    step="64"
+                    class="sl-soft-num"
+                    @blur="clampVictimParams"
+                  />
+                  <small>K</small>
                 </label>
-                <input v-model.number="ic.working_set_kb" type="number" min="16" max="65536" />
+                <label title="单轮迭代次数 (1~500)">
+                  <input
+                    v-model.number="victim.iterations"
+                    type="number"
+                    min="1"
+                    max="500"
+                    step="1"
+                    class="sl-soft-num"
+                    @blur="clampVictimParams"
+                  />
+                  <small>次</small>
+                </label>
+                <select v-model="victim.compile_flags" class="sl-soft-mode" title="被测核程序独立 GCC 编译优化等级">
+                  <option value="-O0">-O0</option>
+                  <option value="-O1">-O1</option>
+                  <option value="-O2">-O2</option>
+                  <option value="-O3">-O3</option>
+                  <option value="-Os">-Os</option>
+                  <option value="-Ofast">-Ofast</option>
+                </select>
+                <button
+                  type="button"
+                  class="scs-grid-btn"
+                  title="对比不同 GCC 优化等级下的目标码与汇编 CFG"
+                  @click="openCodeStageForCore('gcc_opt')"
+                >
+                  目标码
+                </button>
               </div>
+              <div v-else class="scs-shell">
+                <input
+                  v-model="victim.shell_command"
+                  class="sl-soft-txt"
+                  placeholder="/home/pxy/bench/disparity ..."
+                />
+              </div>
+            </template>
 
-              <div class="fg">
-                <label>访问步长 Stride</label>
-                <select v-model.number="ic.stride_bytes">
-                  <option :value="64">64 B (缓存行连续)</option>
-                  <option :value="256">256 B (跨缓存集)</option>
-                  <option :value="4096">4096 B (4KiB 跨物理页)</option>
-                  <option :value="8192">8192 B (8KiB DRAM 跨行)</option>
-                  <option :value="16384">16384 B (16KiB 同 Bank 跨行)</option>
-                </select>
-              </div>
+            <!-- A2: 被测核处于「合成原语探针」模式 -->
+            <template v-else>
+              <select
+                :value="victim.kind"
+                class="sl-soft-sel"
+                @change="(ev) => applyVictimSyntheticProbe((ev.target as HTMLSelectElement).value)"
+              >
+                <option
+                  v-for="pm in primitives.filter((p) => p.key !== 'custom_c')"
+                  :key="pm.key"
+                  :value="pm.key"
+                >
+                  [探针] {{ pm.label }}
+                </option>
+              </select>
 
-              <div class="fg" v-if="ic.primitive === 'tim_duty_mixer'">
-                <label>通道注入占空比 (%)</label>
-                <select v-model.number="ic.duty_pct">
-                  <option :value="25">25% (低占空比)</option>
-                  <option :value="50">50% (半载占空比)</option>
-                  <option :value="75">75% (高耦合未饱和)</option>
-                  <option :value="100">100% (持续满载)</option>
+              <div class="scs-params">
+                <label title="合成探针工作集大小 (KiB)">
+                  <input
+                    v-model.number="victim.working_set_kb"
+                    type="number"
+                    min="32"
+                    max="32768"
+                    step="64"
+                    class="sl-soft-num"
+                    @blur="clampVictimParams"
+                  />
+                  <small>K</small>
+                </label>
+                <label title="合成探针访问步长 (Bytes)">
+                  <input
+                    v-model.number="victim.stride_bytes"
+                    type="number"
+                    min="8"
+                    max="32768"
+                    step="64"
+                    class="sl-soft-num"
+                  />
+                  <small>B</small>
+                </label>
+                <select v-model="victim.access_mode" class="sl-soft-mode" title="合成探针读写模式">
+                  <option value="write">WRITE</option>
+                  <option value="read">READ</option>
+                  <option value="read_write">RW</option>
+                  <option value="random">RAND</option>
                 </select>
+                <label title="单轮重复轮数">
+                  <input
+                    v-model.number="victim.iterations"
+                    type="number"
+                    min="1"
+                    max="500"
+                    step="1"
+                    class="sl-soft-num"
+                    @blur="clampVictimParams"
+                  />
+                  <small>次</small>
+                </label>
               </div>
-              <div class="fg" v-else-if="ic.primitive === 'asm_micro'">
-                <label>ARMv8-A 内联汇编指令序列</label>
-                <select v-model="ic.access_mode">
-                  <option value="write">STR + DC CIVAC + DSB ISH (PoC 脏刷回写)</option>
-                  <option value="read_write">LDAXR / STLXR (LL/SC 独占监视器总线锁)</option>
-                  <option value="random">STNP + DC CIVAC + DSB ISH (非临时流写)</option>
-                  <option value="read">LDR + DSB ISHLD (抑制乱序重叠加载)</option>
-                </select>
+            </template>
+
+            <!-- 该核负载所触及的「干扰通道特性」无框行 (清晰区分：核上应用 vs 共享硬件干扰通道) -->
+            <div class="scs-ch-traits">
+              <span class="sct-lbl" title="干扰通道是共享硬件资源争用特性，由多核并发负载共同触发，与单个核上应用不等价">
+                涉及通道:
+              </span>
+              <template v-for="(ch, cIdx) in getCoreChannelTraits(cid)" :key="ch.key">
+                <span v-if="cIdx > 0" class="sct-dot">·</span>
+                <button
+                  type="button"
+                  class="sct-chip"
+                  :class="{ contended: ch.contended }"
+                  :title="ch.tip"
+                  @click="stageView = 'topology'; selectTopoNode(ch.key)"
+                >
+                  {{ ch.label }}
+                </button>
+              </template>
+            </div>
+          </div>
+
+          <!-- ===== 分支 B：当前物理核 cid 为 并发干扰核 / 静默空闲核 ===== -->
+          <div
+            v-else-if="getInterfererForCore(cid)"
+            class="sl-core-strip"
+            :class="{
+              idle: !getInterfererForCore(cid)!.enabled,
+              focused: selectedTopoNode === `cpu${cid}`,
+              'step-highlight': manualStep === 3 || manualStep === 5 || manualStep === 6,
+            }"
+          >
+            <div class="scs-row1">
+              <input v-model="getInterfererForCore(cid)!.enabled" type="checkbox" class="scs-chk" />
+              <strong class="scs-name" @click="selectTopoNode(`cpu${cid}` as any)">
+                CPU {{ cid }}
+              </strong>
+              <button
+                type="button"
+                class="scs-promote-btn"
+                title="将该物理核切换为★被测计时核"
+                @click="setVictimCore(cid)"
+              >
+                设为被测
+              </button>
+
+              <!-- 激活状态下：每个干扰核均支持「真实程序 | 合成原语」自由切换 -->
+              <div
+                v-if="getInterfererForCore(cid)!.enabled"
+                class="scs-mode-toggle"
+                title="切换该核心注入真实并发程序或合成访存原语"
+              >
+                <button
+                  type="button"
+                  :class="{ active: isInterfererRealMode(getInterfererForCore(cid)) }"
+                  @click="setCoreSourceMode(cid, 'real')"
+                >
+                  真实
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: !isInterfererRealMode(getInterfererForCore(cid)) }"
+                  @click="setCoreSourceMode(cid, 'synthetic')"
+                >
+                  合成
+                </button>
               </div>
-              <div class="fg" v-else>
-                <label>访存读写模式</label>
-                <select v-model="ic.access_mode">
-                  <option value="write">WRITE (脏行回写)</option>
-                  <option value="read">READ (连续只读流)</option>
-                  <option value="random">RANDOM (伪随机跨行)</option>
-                  <option value="read_write">RMW (读改写混合)</option>
-                </select>
+              <span v-else class="scs-role">空闲静默</span>
+
+              <div v-if="getInterfererForCore(cid)!.enabled" class="scs-links">
+                <button
+                  v-if="isInterfererRealMode(getInterfererForCore(cid)) && cLibraryPrograms.length > 0"
+                  type="button"
+                  class="sl-link-btn"
+                  :class="{ 'fav-active': openLibPickerCoreId === cid }"
+                  @click="toggleLibPickerForCore(cid)"
+                >
+                  选库{{ openLibPickerCoreId === cid ? '▴' : '▾' }}
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="sl-link-btn muted"
+                  :title="specOfCore(getInterfererForCore(cid)!).recMultilineTip"
+                  @click="applyCoreRecommended(getInterfererForCore(cid)!)"
+                >
+                  重置
+                </button>
+                <button
+                  type="button"
+                  class="sl-link-btn muted"
+                  @click="openCodeStageForCore(cid)"
+                >
+                  代码
+                </button>
               </div>
             </div>
 
-            <!-- 单核自定义 C / 内联汇编干扰函数左右对照编辑器 -->
-            <div v-if="ic.enabled && ic.primitive === 'custom_c'" class="inline-code-box">
-              <div class="sbs-bar">
-                <span>
-                  <strong>左右对照编辑 CPU {{ ic.core_id }} 干扰 C11 / 内联汇编代码</strong>（参数槽位：<code>buf</code>, <code>len</code>, <code>sink</code>）
-                </span>
-                <div class="sbs-tools">
-                  <span
-                    class="sbs-diff-pill"
-                    :class="{ changed: countDiffLines(interfererRefMap[interfererRefKey].code, ic.custom_c_code || '') > 0 }"
-                  >
-                    {{
-                      countDiffLines(interfererRefMap[interfererRefKey].code, ic.custom_c_code || '') > 0
-                        ? `差异 ${countDiffLines(interfererRefMap[interfererRefKey].code, ic.custom_c_code || '')} 行`
-                        : '无差异'
-                    }}
-                  </span>
+            <!-- 干扰核内联真实程序检索面板 -->
+            <div
+              v-if="getInterfererForCore(cid)!.enabled && openLibPickerCoreId === cid"
+              class="cpu0-lib-picker"
+            >
+              <div class="clp-search">
+                <input
+                  v-model="cpu0LibQuery"
+                  type="text"
+                  placeholder="搜真实并发干扰程序 / 共享资源..."
+                />
+                <button v-if="cpu0LibQuery" type="button" class="clp-clear" @click="cpu0LibQuery = ''">✕</button>
+              </div>
+              <div class="clp-list">
+                <div
+                  v-for="lp in cpu0FilteredLibrary"
+                  :key="lp.key"
+                  class="clp-item"
+                  :class="{ active: getInterfererForCore(cid)!.real_prog_key === lp.key }"
+                  @click="pickLibraryProgramForCore(cid, lp)"
+                >
+                  <div class="clp-body">
+                    <div class="clp-top">
+                      <div class="clp-name-wrap">
+                        <strong>{{ lp.name.split(' ')[0] }}</strong>
+                        <span v-if="lp.compat" class="clp-compat-chip" :class="lp.compat.run_status">
+                          {{ lp.compat.run_status === 'verified' ? '✓已跑' : '○未跑' }}
+                        </span>
+                      </div>
+                      <span>{{ lp.working_set_kb }}K</span>
+                    </div>
+                    <div class="clp-meta">
+                      <span>{{ resolveProgramMeta(lp).progType }}</span>
+                      <em
+                        v-for="sr in resolveProgramMeta(lp).sharedResources"
+                        :key="sr"
+                        class="clp-res"
+                        :class="sharedResourceTone(sr)"
+                      >
+                        {{ sr }}
+                      </em>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <template v-if="getInterfererForCore(cid)!.enabled">
+              <!-- B1: 干扰核运行「真实程序 / 板端命令」 -->
+              <template v-if="isInterfererRealMode(getInterfererForCore(cid))">
+                <select
+                  class="sl-soft-sel"
+                  :value="
+                    getInterfererForCore(cid)!.primitive === 'shell_cmd'
+                      ? '__shell__'
+                      : getInterfererForCore(cid)!.real_prog_key || cLibraryPrograms[0]?.key || ''
+                  "
+                  @change="
+                    (ev) =>
+                      onInterfererRealSelectChange(
+                        getInterfererForCore(cid)!,
+                        (ev.target as HTMLSelectElement).value,
+                      )
+                  "
+                >
+                  <option v-for="lp in cLibraryPrograms" :key="lp.key" :value="lp.key">
+                    📦 {{ lp.name.split(' ')[0] }} ({{ lp.working_set_kb }}K{{ lp.compat?.run_status === 'verified' ? ' · ✓已跑' : '' }})
+                  </option>
+                  <option value="__shell__">🖥 板端真实可执行进程 (taskset -c {{ cid }})</option>
+                </select>
+
+                <div v-if="getInterfererForCore(cid)!.primitive === 'shell_cmd'" class="scs-shell">
+                  <input
+                    v-model="getInterfererForCore(cid)!.shell_command"
+                    class="sl-soft-txt"
+                    placeholder="/usr/bin/sqlite3 /tmp/test.db ..."
+                  />
+                </div>
+                <div v-else class="scs-params">
+                  <label title="该核并发真实程序的工作集缓冲区大小 (KiB)">
+                    <input
+                      v-model.number="getInterfererForCore(cid)!.working_set_kb"
+                      type="number"
+                      min="32"
+                      max="32768"
+                      step="64"
+                      class="sl-soft-num"
+                    />
+                    <small>K</small>
+                  </label>
+                  <span class="scs-real-tag">真实业务循环共跑</span>
                   <button
                     type="button"
-                    class="sbs-reset-btn"
-                    @click="ic.custom_c_code = interfererRefMap[interfererRefKey].code"
+                    class="sl-link-btn muted"
+                    style="margin-left: auto"
+                    @click="openCodeStageForCore(cid)"
                   >
-                    载入左侧模板
+                    源码/@param →
                   </button>
+                </div>
+              </template>
+
+              <!-- B2: 干扰核运行「合成访存原语」 -->
+              <template v-else>
+                <select
+                  v-model="getInterfererForCore(cid)!.primitive"
+                  class="sl-soft-sel"
+                  @change="onCorePrimitiveChange(getInterfererForCore(cid)!)"
+                >
+                  <option v-for="pm in primitives" :key="pm.key" :value="pm.key">
+                    {{ pm.label }}
+                  </option>
+                </select>
+
+                <div class="scs-params">
+                  <label :title="specOfCore(getInterfererForCore(cid)!).wsHoverTip">
+                    <input
+                      v-model.number="getInterfererForCore(cid)!.working_set_kb"
+                      type="number"
+                      :min="specOfCore(getInterfererForCore(cid)!).wsMin"
+                      :max="specOfCore(getInterfererForCore(cid)!).wsMax"
+                      :step="specOfCore(getInterfererForCore(cid)!).wsStep"
+                      class="sl-soft-num"
+                      @blur="clampCoreParams(getInterfererForCore(cid)!)"
+                    />
+                    <small>K</small>
+                  </label>
+
+                  <label
+                    v-if="getInterfererForCore(cid)!.primitive !== 'custom_c'"
+                    :title="specOfCore(getInterfererForCore(cid)!).strideHoverTip"
+                  >
+                    <input
+                      v-model.number="getInterfererForCore(cid)!.stride_bytes"
+                      type="number"
+                      :min="specOfCore(getInterfererForCore(cid)!).strideMin"
+                      :max="specOfCore(getInterfererForCore(cid)!).strideMax"
+                      :step="specOfCore(getInterfererForCore(cid)!).strideStep"
+                      :disabled="specOfCore(getInterfererForCore(cid)!).strideFixed"
+                      class="sl-soft-num"
+                      @blur="clampCoreParams(getInterfererForCore(cid)!)"
+                    />
+                    <small>B</small>
+                  </label>
+
+                  <select
+                    v-model="getInterfererForCore(cid)!.access_mode"
+                    class="sl-soft-mode"
+                    :disabled="specOfCore(getInterfererForCore(cid)!).modeFixed"
+                    :title="specOfCore(getInterfererForCore(cid)!).modeHoverTip"
+                  >
+                    <option
+                      v-for="opt in specOfCore(getInterfererForCore(cid)!).modeOptions"
+                      :key="opt.value"
+                      :value="opt.value"
+                    >
+                      {{ opt.value === 'read_write' ? 'R/W' : opt.value.toUpperCase() }}
+                    </option>
+                  </select>
+
+                  <label :title="specOfCore(getInterfererForCore(cid)!).dutyHoverTip">
+                    <input
+                      v-model.number="getInterfererForCore(cid)!.duty_pct"
+                      type="number"
+                      :min="specOfCore(getInterfererForCore(cid)!).dutyMin"
+                      :max="specOfCore(getInterfererForCore(cid)!).dutyMax"
+                      :step="specOfCore(getInterfererForCore(cid)!).dutyStep"
+                      class="sl-soft-num tiny"
+                      @blur="clampCoreParams(getInterfererForCore(cid)!)"
+                    />
+                    <small>%</small>
+                  </label>
+                </div>
+
+                <button
+                  v-if="getInterfererForCore(cid)!.primitive === 'custom_c'"
+                  type="button"
+                  class="sl-custom-hint"
+                  @click="openCodeStageForCore(cid)"
+                >
+                  正在使用自定义 C/汇编 · 点击在右侧编辑 →
+                </button>
+              </template>
+
+              <!-- 该核干扰负载所触及的「干扰通道特性」无框行 -->
+              <div class="scs-ch-traits">
+                <span class="sct-lbl" title="该核应用触及的片上/片外共享硬件干扰通道（深色表示正与被测核发生跨核争用）">
+                  触发通道:
+                </span>
+                <template v-for="(ch, cIdx) in getCoreChannelTraits(cid)" :key="ch.key">
+                  <span v-if="cIdx > 0" class="sct-dot">·</span>
+                  <button
+                    type="button"
+                    class="sct-chip"
+                    :class="{ contended: ch.contended }"
+                    :title="ch.tip"
+                    @click="stageView = 'topology'; selectTopoNode(ch.key)"
+                  >
+                    {{ ch.label }}
+                  </button>
+                </template>
+              </div>
+            </template>
+          </div>
+        </template>
+
+        <!-- 左栏底部：无框 3px 细线干扰通道争用强度指示（由上方多核应用汇聚耦合而成的共享资源特性） -->
+        <div class="sl-meters-zone">
+          <div class="smz-hd">
+            <span title="由上方各 CPU 核心应用并发访问同一共享资源所形成的干扰通道争用度">
+              干扰通道争用特性 (跨核汇聚)
+            </span>
+            <button type="button" class="sl-link-btn" @click="stageView = 'topology'">拓扑交互 →</button>
+          </div>
+          <div
+            v-for="bar in liveTopoModel.bars"
+            :key="bar.key"
+            class="smz-item"
+            :title="bar.detail"
+            @click="stageView = 'topology'; selectTopoNode(bar.key)"
+          >
+            <div class="smz-lbl">
+              <span>
+                {{ bar.shortName }}
+                <em v-if="bar.isFirstBottleneck">★首交</em>
+              </span>
+              <strong :class="bar.level">{{ bar.pct }}%</strong>
+            </div>
+            <div class="smz-line">
+              <div class="smz-fill" :class="bar.level" :style="{ width: `${bar.pct}%` }"></div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 右侧连续主观测舞台（纯白无卡片画布 + 纯下划线视图导航） -->
+      <section class="sl-main-stage">
+        <nav class="sl-stage-tabs">
+          <button
+            type="button"
+            :class="{ active: stageView === 'env_proto' }"
+            @click="stageView = 'env_proto'"
+          >
+            实验决策引导台
+          </button>
+          <button
+            type="button"
+            :class="{ active: stageView === 'timing' }"
+            @click="stageView = 'timing'; manualStep = 7"
+          >
+            时序与数据
+          </button>
+          <button
+            type="button"
+            :class="{ active: stageView === 'code_cfg' }"
+            @click="openCodeStageForCore(inspectedCoreId); manualStep = 4"
+          >
+            源码与 CFG 图解
+          </button>
+          <button
+            type="button"
+            :class="{ active: stageView === 'topology' }"
+            @click="stageView = 'topology'; manualStep = 5"
+          >
+            存储拓扑与 PMU
+          </button>
+          <button
+            type="button"
+            :class="{ active: stageView === 'charts' }"
+            @click="stageView = 'charts'; manualStep = 6"
+          >
+            参数规律与论文图
+          </button>
+          <button
+            type="button"
+            :class="{ active: stageView === 'cli' }"
+            @click="stageView = 'cli'"
+          >
+            板端命令行
+          </button>
+        </nav>
+
+        <!-- ===== 舞台视图 0：七步细粒度实验决策引导工作台 (框架/标尺/角色/被测/干扰选库/参数范围/配对协议) ===== -->
+        <ManualEnvProtocolStage
+          v-if="stageView === 'env_proto'"
+          :active-step="manualStep"
+          :framework-profile="frameworkProfile"
+          :board="currentBoard"
+          :board-cores="boardCores"
+          :llc-kb="boardLlcKb"
+          :rounds="rounds"
+          :collect-pmu="collectPmu"
+          :victim="victim"
+          :victim-title="victimShortDisplay"
+          :interferers="interferers"
+          :c-library-programs="cLibraryPrograms"
+          :probing-board="probingBoardTelemetry"
+          :launching="launching"
+          @select-step="handleSelectDirectoryStep"
+          @apply-framework="handleApplyFramework"
+          @jump-autotune="handleLaunchFrameworkAutoTune"
+          @probe-board="handleProbeSelectedBoard"
+          @open-cli="stageView = 'cli'"
+          @set-victim-core="setVictimCore"
+          @toggle-core-enabled="toggleCoreEnabledById"
+          @set-core-source-mode="({ coreId, sourceMode }) => setCoreSourceMode(coreId, sourceMode)"
+          @apply-role-template="handleApplyRoleTemplate"
+          @pick-victim-real="(progKey) => { const p = cLibraryPrograms.find((x) => x.key === progKey); if (p) pickLibraryProgramForCore(victimCoreId, p) }"
+          @pick-victim-synthetic="applyVictimSyntheticProbe"
+          @set-victim-opt="(flg) => (victim.compile_flags = flg)"
+          @inject-interferer-prim="handleInjectInterfererPrim"
+          @inject-interferer-real="handleInjectInterfererReal"
+          @apply-hetero-triad="handleApplyFramework('mucotest')"
+          @apply-param-scale="handleApplyParamScale"
+          @preview-full-c="openCodeStageForCore('full_c')"
+          @enqueue-batch="enqueueCurrentConfigToBatch"
+          @load-demo="loadPi4ShowcaseDemo(); stageView = 'timing'; manualStep = 7"
+          @launch-run="launchOnBoard"
+        />
+
+        <!-- ===== 舞台视图 1：时序与数据（日常实验主工作面，0 卡片框） ===== -->
+        <div v-else-if="stageView === 'timing'" class="sl-timing-stage">
+          <div v-if="selectedRun?.status === 'running'" class="sl-run-banner">
+            <span class="spinner"></span>
+            <div>
+              <strong>正在实板测量：{{ selectedRun.name }}</strong>
+              <span>{{ selectedRun.metrics?.phase || '正在执行三相同步配对计时...' }}</span>
+            </div>
+            <button type="button" class="btn-stop" :disabled="stopping" @click="handleStopRun">
+              {{ stopping ? '中止中...' : '中止' }}
+            </button>
+          </div>
+
+          <div v-if="selectedRun?.status === 'failed'" class="sl-fail-banner">
+            <strong>测量未完成：</strong>
+            <pre>{{ selectedRun.error_reason || selectedRun.log || '未知错误' }}</pre>
+          </div>
+
+          <div v-if="!selectedRun && allDisplayRuns.length === 0" class="sl-empty-stage">
+            <p>左侧已就绪 {{ boardCores }} 个 CPU 核心负载部署，点击右上角 <strong>「▶ 下发实测」</strong> 获取实板时序，或先载入</p>
+            <button type="button" class="sl-link-btn" @click="loadPi4ShowcaseDemo">标准实测样本数据</button>
+          </div>
+
+          <template v-else>
+            <!-- 1) 无框大字号排版指标带（用字号层级与留白替代方框） -->
+            <div
+              v-if="selectedRun?.status === 'completed' && selectedRun.metrics?.summary && rtArchSummary"
+              class="sl-metrics-band"
+            >
+              <div class="smb-context">
+                <div class="smbc-left">
+                  <span class="smbc-dot" :class="selectedRun.is_demo ? 'demo' : 'live'"></span>
+                  <span class="smbc-tag">{{ selectedRun.is_demo ? '样本' : '实板' }}</span>
+                  <select
+                    v-if="allDisplayRuns.length > 1"
+                    :value="selectedRun.id"
+                    class="sl-run-picker"
+                    @change="selectRunById"
+                  >
+                    <option v-for="item in allDisplayRuns" :key="item.id" :value="item.id">
+                      {{ item.name }}
+                    </option>
+                  </select>
+                  <strong v-else class="smbc-name">{{ selectedRun.name }}</strong>
+                  <span v-if="selectedRunConfigEcho" class="smbc-echo">
+                    {{ selectedRunConfigEcho.vicLabel }} · {{ selectedRunConfigEcho.bgLabel }}
+                  </span>
+                </div>
+
+                <div class="smbc-right">
+                  <label class="smbc-dl" title="实时截止时限倍率 D_max = 倍率 × T_solo">
+                    <span>时限</span>
+                    <select v-model.number="rtDeadlineMult">
+                      <option :value="1.5">1.5× T_solo</option>
+                      <option :value="2.0">2.0× T_solo</option>
+                      <option :value="2.5">2.5× T_solo</option>
+                      <option :value="3.5">3.5× T_solo</option>
+                    </select>
+                  </label>
+                  <button
+                    v-if="demoRuns.length > 0 && runs.length > 0"
+                    type="button"
+                    class="sl-link-btn muted"
+                    @click="clearDemoRuns"
+                  >
+                    仅看实板
+                  </button>
+                  <button
+                    v-if="!selectedRun.is_demo"
+                    type="button"
+                    class="sl-link-btn muted"
+                    @click="showRawLog = !showRawLog"
+                  >
+                    {{ showRawLog ? '收起日志' : '日志' }}
+                  </button>
+                  <button
+                    v-if="selectedRun.metrics?.rounds?.length"
+                    type="button"
+                    class="sl-link-btn muted"
+                    @click="exportSelectedCsv"
+                  >
+                    导出 CSV
+                  </button>
+                </div>
+              </div>
+
+              <div class="smb-numbers">
+                <div class="smbn-col" :title="`最短 BCET: ${rtArchSummary.soloBcet} ms · 同步开销: ${rtArchSummary.ovhMean} ms`">
+                  <span class="smbn-lbl">单核基线 T<sub>solo</sub></span>
+                  <div class="smbn-val">{{ rtArchSummary.soloMean }}<small>ms</small></div>
+                </div>
+
+                <div class="smbn-col" :title="`P95: ${rtArchSummary.p95} ms`">
+                  <span class="smbn-lbl">并发均值 T<sub>corun</sub></span>
+                  <div class="smbn-val">
+                    {{ rtArchSummary.corunMean }}<small>ms</small>
+                    <em class="smbn-sub">{{ rtArchSummary.meanSlowdown }}×</em>
+                  </div>
+                </div>
+
+                <div class="smbn-col" :title="`出现在第 ${rtArchSummary.wcetRound} 轮`">
+                  <span class="smbn-lbl">实测最坏 WCET</span>
+                  <div class="smbn-val warn">
+                    {{ rtArchSummary.wcetObs }}<small>ms</small>
+                    <em class="smbn-sub warn">{{ rtArchSummary.wcetSlowdown }}×</em>
+                  </div>
+                </div>
+
+                <div class="smbn-col" :title="rtArchSummary.archMechanism">
+                  <span class="smbn-lbl">净争用延迟 ΔT</span>
+                  <div class="smbn-val danger">
+                    +{{ selectedRun.metrics.summary.net_delay_mean_ms }}<small>ms</small>
+                    <em class="smbn-sub danger">+{{ selectedRun.metrics.summary.net_delay_pct }}%</em>
+                  </div>
+                </div>
+
+                <div class="smbn-col">
+                  <span class="smbn-lbl">时限余量 ({{ rtArchSummary.deadlineMs }}ms)</span>
+                  <div class="smbn-val" :class="rtArchSummary.deadlineMet ? 'ok' : 'danger'">
+                    {{ rtArchSummary.slackMs }}<small>ms</small>
+                    <em class="smbn-sub" :class="rtArchSummary.deadlineMet ? 'ok' : 'danger'">
+                      {{ rtArchSummary.deadlineMet ? 'MET' : 'MISS' }}
+                    </em>
+                  </div>
+                </div>
+
+                <div class="smbn-col grow" :title="rtArchSummary.archMechanism">
+                  <span class="smbn-lbl">峰峰值抖动 / 主导瓶颈</span>
+                  <div class="smbn-mech">
+                    <strong>{{ rtArchSummary.jitterMs }} ms</strong>
+                    <span>· {{ rtArchSummary.archShort }}</span>
+                  </div>
+                </div>
+              </div>
+
+              <pre v-if="showRawLog && selectedRun" class="raw-log" style="margin-top: 10px">{{ selectedRun.log || '(暂无日志)' }}</pre>
+            </div>
+
+            <!-- 2) 开阔无框时序画布（纯文字模式切换，无满排按钮框） -->
+            <div
+              v-if="chartRuns.length > 0"
+              class="sl-plot-section"
+              :class="{ 'is-fullscreen': studioFullscreenChart }"
+            >
+              <div class="sps-head">
+                <div class="sps-modes">
+                  <button type="button" :class="{ active: splitInspectorTab === 'etp' }" @click="splitInspectorTab = 'etp'">
+                    分布直方图
+                  </button>
+                  <button type="button" :class="{ active: splitInspectorTab === 'trace_overlay' }" @click="splitInspectorTab = 'trace_overlay'">
+                    逐轮折线
+                  </button>
+                  <button type="button" :class="{ active: splitInspectorTab === 'ecdf_overlay' }" @click="splitInspectorTab = 'ecdf_overlay'">
+                    累积 CDF
+                  </button>
+                  <button type="button" :class="{ active: splitInspectorTab === 'decomp' }" @click="splitInspectorTab = 'decomp'">
+                    耗时构成
+                  </button>
+                </div>
+
+                <div class="sps-opts">
+                  <template v-if="splitInspectorTab === 'etp'">
+                    <button type="button" :class="{ active: splitEtpMode === 'hist' }" @click="splitEtpMode = 'hist'">直方+密度</button>
+                    <button type="button" :class="{ active: splitEtpMode === 'kde' }" @click="splitEtpMode = 'kde'">平滑包络</button>
+                    <button type="button" :class="{ active: splitEtpMode === 'cdf' }" @click="splitEtpMode = 'cdf'">单次CDF</button>
+                    <span class="sps-dot">·</span>
+                    <button type="button" :class="{ active: splitZoomKey === 'full' }" @click="splitZoomKey = 'full'">全域</button>
+                    <button type="button" :class="{ active: splitZoomKey === 'solo' }" @click="splitZoomKey = 'solo'">Solo</button>
+                    <button type="button" :class="{ active: splitZoomKey === 'corun' }" @click="splitZoomKey = 'corun'">争用峰</button>
+                  </template>
+                  <template v-else-if="splitInspectorTab === 'decomp'">
+                    <label class="sps-chk">
+                      <input v-model="splitDecompNorm" type="checkbox" />
+                      100% 占比
+                    </label>
+                  </template>
+
+                  <button
+                    v-if="cursorAMs !== null || cursorBMs !== null"
+                    type="button"
+                    class="sl-link-btn muted"
+                    @click="clearDualCursors"
+                  >
+                    清除游标
+                  </button>
+
+                  <span class="sps-readout">
+                    <template v-if="caliperSummary">{{ caliperSummary.text }}</template>
+                    <template v-else-if="splitInspectorTab === 'etp' && singleRunEtpSvg?.crosshair">
+                      X={{ singleRunEtpSvg.crosshair.xMs.toFixed(2) }}ms · {{ singleRunEtpSvg.crosshair.points[0]?.label }}={{ singleRunEtpSvg.crosshair.points[0]?.yFmt }}
+                    </template>
+                    <template v-else-if="splitInspectorTab === 'ecdf_overlay' && multiRunOverlayEcdfSvg?.crosshair">
+                      X={{ multiRunOverlayEcdfSvg.crosshair.xMs.toFixed(2) }}ms · Y={{ multiRunOverlayEcdfSvg.crosshair.points[0]?.yFmt }}
+                    </template>
+                    <template v-else-if="splitInspectorTab === 'trace_overlay' && multiRunOverlayTraceSvg?.crosshair">
+                      {{ multiRunOverlayTraceSvg.crosshair.xHeader }} · {{ multiRunOverlayTraceSvg.crosshair.points[0]?.yFmt }}
+                    </template>
+                  </span>
+
+                  <button
+                    type="button"
+                    class="sl-link-btn muted"
+                    @click="studioFullscreenChart = !studioFullscreenChart"
+                  >
+                    {{ studioFullscreenChart ? '退出全屏' : '全屏' }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="sps-canvas">
+                <template v-if="splitInspectorTab === 'etp' && singleRunEtpSvg && selectedRun">
+                  <svg
+                    :viewBox="`0 0 ${singleRunEtpSvg.W} ${singleRunEtpSvg.H}`"
+                    class="sl-clean-svg rvs-interactive-svg"
+                    @mousemove="onTimePlotMouseMove($event, singleRunEtpSvg.lo, singleRunEtpSvg.hi, singleRunEtpSvg.padL, singleRunEtpSvg.innerW, singleRunEtpSvg.W, singleRunEtpSvg.H)"
+                    @mouseleave="onTimePlotMouseLeave"
+                    @click="onTimePlotClick($event, singleRunEtpSvg.lo, singleRunEtpSvg.hi, singleRunEtpSvg.padL, singleRunEtpSvg.innerW, singleRunEtpSvg.W)"
+                  >
+                    <g v-for="(yt, yi) in singleRunEtpSvg.yTicks" :key="'ey-' + yi">
+                      <line :x1="singleRunEtpSvg.padL" :y1="yt.y" :x2="singleRunEtpSvg.W - singleRunEtpSvg.padR" :y2="yt.y" stroke="#edf2f7" />
+                      <text :x="singleRunEtpSvg.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" fill="#64748b" font-family="Consolas, monospace">{{ yt.label }}</text>
+                    </g>
+                    <line
+                      :x1="singleRunEtpSvg.padL"
+                      :y1="singleRunEtpSvg.padT + singleRunEtpSvg.innerH"
+                      :x2="singleRunEtpSvg.W - singleRunEtpSvg.padR"
+                      :y2="singleRunEtpSvg.padT + singleRunEtpSvg.innerH"
+                      stroke="#cbd5e1"
+                    />
+                    <g v-for="(xt, xi) in singleRunEtpSvg.xTicks" :key="'ex-' + xi">
+                      <text :x="xt.x" :y="singleRunEtpSvg.H - 8" text-anchor="middle" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ xt.label }}</text>
+                    </g>
+                    <template v-if="splitEtpMode === 'hist'">
+                      <g v-for="b in singleRunEtpSvg.bars" :key="b.bi">
+                        <rect v-if="b.sc > 0" :x="b.x" :y="b.yS" :width="b.w" :height="b.hS" fill="rgba(56, 107, 94, 0.45)" />
+                        <rect v-if="b.cc > 0" :x="b.x" :y="b.yC" :width="b.w" :height="b.hC" fill="rgba(47, 85, 104, 0.48)" />
+                      </g>
+                    </template>
+                    <template v-if="splitEtpMode === 'hist' || splitEtpMode === 'kde'">
+                      <path :d="singleRunEtpSvg.soloKdePath" fill="none" stroke="#386b5e" stroke-width="1.8" />
+                      <path :d="singleRunEtpSvg.corunKdePath" fill="none" stroke="#2f5568" stroke-width="2" />
+                    </template>
+                    <template v-if="splitEtpMode === 'cdf'">
+                      <path :d="singleRunEtpSvg.soloCdfPath" fill="none" stroke="#386b5e" stroke-width="2" stroke-dasharray="4 2" />
+                      <path :d="singleRunEtpSvg.corunCdfPath" fill="none" stroke="#2f5568" stroke-width="2.2" />
+                    </template>
+                    <g v-if="singleRunEtpSvg.soloInView">
+                      <line :x1="singleRunEtpSvg.soloX" :y1="singleRunEtpSvg.padT" :x2="singleRunEtpSvg.soloX" :y2="singleRunEtpSvg.padT + singleRunEtpSvg.innerH" stroke="#386b5e" stroke-width="1.3" stroke-dasharray="3 2" />
+                      <text :x="singleRunEtpSvg.soloX + 4" :y="singleRunEtpSvg.padT - 5" font-size="9" fill="#386b5e" font-weight="700" font-family="Consolas, monospace">Solo {{ singleRunEtpSvg.sMean }}ms</text>
+                    </g>
+                    <g v-if="singleRunEtpSvg.hwmInView">
+                      <line :x1="singleRunEtpSvg.hwmX" :y1="singleRunEtpSvg.padT - 2" :x2="singleRunEtpSvg.hwmX" :y2="singleRunEtpSvg.padT + singleRunEtpSvg.innerH" stroke="#b8624b" stroke-width="1.6" />
+                      <text :x="singleRunEtpSvg.hwmX - 4" :y="singleRunEtpSvg.padT - 5" text-anchor="end" font-size="9" fill="#9e4736" font-weight="700" font-family="Consolas, monospace">WCET {{ singleRunEtpSvg.cHwm }}ms</text>
+                    </g>
+                    <rect
+                      v-if="cursorAMs !== null && cursorBMs !== null"
+                      :x="Math.min(singleRunEtpSvg.xOf(cursorAMs), singleRunEtpSvg.xOf(cursorBMs))"
+                      :y="singleRunEtpSvg.padT"
+                      :width="Math.abs(singleRunEtpSvg.xOf(cursorBMs) - singleRunEtpSvg.xOf(cursorAMs))"
+                      :height="singleRunEtpSvg.innerH"
+                      fill="rgba(47, 85, 104, 0.08)"
+                    />
+                    <line v-if="cursorAMs !== null" :x1="singleRunEtpSvg.xOf(cursorAMs)" :y1="singleRunEtpSvg.padT" :x2="singleRunEtpSvg.xOf(cursorAMs)" :y2="singleRunEtpSvg.padT + singleRunEtpSvg.innerH" stroke="#2f5568" stroke-width="1.5" />
+                    <line v-if="cursorBMs !== null" :x1="singleRunEtpSvg.xOf(cursorBMs)" :y1="singleRunEtpSvg.padT" :x2="singleRunEtpSvg.xOf(cursorBMs)" :y2="singleRunEtpSvg.padT + singleRunEtpSvg.innerH" stroke="#b8624b" stroke-width="1.5" />
+                    <g v-if="singleRunEtpSvg.crosshair" style="pointer-events: none">
+                      <line :x1="singleRunEtpSvg.crosshair.cx" :y1="singleRunEtpSvg.padT" :x2="singleRunEtpSvg.crosshair.cx" :y2="singleRunEtpSvg.padT + singleRunEtpSvg.innerH" stroke="#64748b" stroke-width="1" stroke-dasharray="3 2" />
+                      <line :x1="singleRunEtpSvg.padL" :y1="singleRunEtpSvg.crosshair.cy" :x2="singleRunEtpSvg.W - singleRunEtpSvg.padR" :y2="singleRunEtpSvg.crosshair.cy" :stroke="singleRunEtpSvg.crosshair.color" stroke-width="1" stroke-dasharray="3 2" />
+                      <g v-for="pt in singleRunEtpSvg.crosshair.points" :key="'sre-pt-' + pt.id">
+                        <circle :cx="singleRunEtpSvg.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 3.6 : 2.6" :fill="pt.color" stroke="#ffffff" stroke-width="1" />
+                      </g>
+                    </g>
+                  </svg>
+                </template>
+
+                <template v-else-if="splitInspectorTab === 'ecdf_overlay' && multiRunOverlayEcdfSvg">
+                  <svg
+                    :viewBox="`0 0 ${multiRunOverlayEcdfSvg.W} ${multiRunOverlayEcdfSvg.H}`"
+                    class="sl-clean-svg rvs-interactive-svg"
+                    @mousemove="onTimePlotMouseMove($event, multiRunOverlayEcdfSvg.lo, multiRunOverlayEcdfSvg.hi, multiRunOverlayEcdfSvg.padL, multiRunOverlayEcdfSvg.innerW, multiRunOverlayEcdfSvg.W, multiRunOverlayEcdfSvg.H)"
+                    @mouseleave="onTimePlotMouseLeave"
+                    @click="onTimePlotClick($event, multiRunOverlayEcdfSvg.lo, multiRunOverlayEcdfSvg.hi, multiRunOverlayEcdfSvg.padL, multiRunOverlayEcdfSvg.innerW, multiRunOverlayEcdfSvg.W)"
+                  >
+                    <line :x1="multiRunOverlayEcdfSvg.padL" :y1="multiRunOverlayEcdfSvg.yP50" :x2="multiRunOverlayEcdfSvg.W - multiRunOverlayEcdfSvg.padR" :y2="multiRunOverlayEcdfSvg.yP50" stroke="#e2e8f0" stroke-dasharray="3 3" />
+                    <text :x="multiRunOverlayEcdfSvg.padL - 6" :y="multiRunOverlayEcdfSvg.yP50 + 3.5" text-anchor="end" font-size="9.5" fill="#64748b" font-family="Consolas, monospace">P50</text>
+                    <line :x1="multiRunOverlayEcdfSvg.padL" :y1="multiRunOverlayEcdfSvg.yP95" :x2="multiRunOverlayEcdfSvg.W - multiRunOverlayEcdfSvg.padR" :y2="multiRunOverlayEcdfSvg.yP95" stroke="#dfd2c3" stroke-dasharray="4 2" />
+                    <text :x="multiRunOverlayEcdfSvg.padL - 6" :y="multiRunOverlayEcdfSvg.yP95 + 3.5" text-anchor="end" font-size="9.5" fill="#865f2d" font-family="Consolas, monospace">P95</text>
+                    <line
+                      :x1="multiRunOverlayEcdfSvg.padL"
+                      :y1="multiRunOverlayEcdfSvg.padT + multiRunOverlayEcdfSvg.innerH"
+                      :x2="multiRunOverlayEcdfSvg.W - multiRunOverlayEcdfSvg.padR"
+                      :y2="multiRunOverlayEcdfSvg.padT + multiRunOverlayEcdfSvg.innerH"
+                      stroke="#cbd5e1"
+                    />
+                    <g v-for="(xt, xi) in multiRunOverlayEcdfSvg.xTicks" :key="'ox-' + xi">
+                      <text :x="xt.x" :y="multiRunOverlayEcdfSvg.H - 8" text-anchor="middle" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ xt.label }}</text>
+                    </g>
+                    <path v-if="multiRunOverlayEcdfSvg.soloPath" :d="multiRunOverlayEcdfSvg.soloPath" fill="none" stroke="#386b5e" stroke-width="1.8" stroke-dasharray="4 3" />
+                    <g v-for="cv in multiRunOverlayEcdfSvg.curves" :key="cv.id">
+                      <path :d="cv.path" fill="none" :stroke="cv.color" :stroke-width="cv.isPrimary ? 2.4 : 1.8" />
+                    </g>
+                  </svg>
+                </template>
+
+                <template v-else-if="splitInspectorTab === 'trace_overlay' && multiRunOverlayTraceSvg">
+                  <svg
+                    :viewBox="`0 0 ${multiRunOverlayTraceSvg.W} ${multiRunOverlayTraceSvg.H}`"
+                    class="sl-clean-svg rvs-interactive-svg"
+                    @mousemove="onTracePlotMouseMove($event, multiRunOverlayTraceSvg.maxRounds, multiRunOverlayTraceSvg.padL, multiRunOverlayTraceSvg.innerW, multiRunOverlayTraceSvg.W, multiRunOverlayTraceSvg.H)"
+                    @mouseleave="onTracePlotMouseLeave"
+                  >
+                    <g v-for="(yt, yi) in multiRunOverlayTraceSvg.yTicks" :key="'ty-' + yi">
+                      <line :x1="multiRunOverlayTraceSvg.padL" :y1="yt.y" :x2="multiRunOverlayTraceSvg.W - multiRunOverlayTraceSvg.padR" :y2="yt.y" stroke="#edf2f7" />
+                      <text :x="multiRunOverlayTraceSvg.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" fill="#64748b" font-family="Consolas, monospace">{{ yt.label }}</text>
+                    </g>
+                    <g v-for="(rt, ri) in multiRunOverlayTraceSvg.roundTicks" :key="'tr-' + ri">
+                      <text :x="rt.x" :y="multiRunOverlayTraceSvg.H - 8" text-anchor="middle" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ rt.label }}</text>
+                    </g>
+                    <path v-if="multiRunOverlayTraceSvg.soloPath" :d="multiRunOverlayTraceSvg.soloPath" fill="none" stroke="#386b5e" stroke-width="1.8" stroke-dasharray="4 3" />
+                    <g v-for="sr in multiRunOverlayTraceSvg.series" :key="sr.id">
+                      <path :d="sr.path" fill="none" :stroke="sr.color" :stroke-width="sr.isPrimary ? 2.4 : 1.7" />
+                      <circle
+                        v-for="nd in sr.nodes"
+                        :key="nd.round"
+                        :cx="nd.cx"
+                        :cy="nd.cy"
+                        :r="nd.trimmed ? 4.4 : 3"
+                        :fill="nd.trimmed ? '#ffffff' : sr.color"
+                        :stroke="nd.trimmed ? '#865f2d' : '#ffffff'"
+                        :stroke-width="nd.trimmed ? 1.7 : 1"
+                      />
+                    </g>
+                  </svg>
+                </template>
+
+                <template v-else-if="splitInspectorTab === 'decomp'">
+                  <div class="sl-decomp-list">
+                    <div
+                      v-for="row in timingProfileRows"
+                      :key="'dc-' + row.id"
+                      class="sdl-row"
+                      :class="{ active: selectedRun?.id === row.id }"
+                      @click="selectHistoryRun(row.run)"
+                    >
+                      <div class="sdl-meta">
+                        <span>{{ row.name }}</span>
+                        <code>WCET {{ row.hwmMs }}ms ({{ row.hwmIf }}×) · ΔT +{{ row.netMs }}ms</code>
+                      </div>
+                      <div class="bar-track">
+                        <div class="seg solo" :style="{ width: `${row.wSoloPct}%` }"></div>
+                        <div class="seg ovh" :style="{ width: `${row.wOvhPct}%` }"></div>
+                        <div class="seg net" :style="{ width: `${row.wNetPct}%` }"></div>
+                        <div class="seg tail" :style="{ width: `${row.wTailPct}%` }"></div>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <!-- 3) 无外框学术三线/横线明细表 -->
+            <div v-if="chartRuns.length > 0" class="sl-table-section">
+              <div class="sts-head">
+                <div class="sts-tabs">
+                  <button
+                    type="button"
+                    :class="{ active: benchLeftTab === 'rounds' }"
+                    @click="benchLeftTab = 'rounds'"
+                  >
+                    逐轮采样明细 ({{ selectedRun?.metrics?.rounds?.length || 0 }})
+                  </button>
+                  <button
+                    type="button"
+                    :class="{ active: benchLeftTab === 'runs' }"
+                    @click="benchLeftTab = 'runs'"
+                  >
+                    多组记录对比 ({{ timingProfileRows.length }})
+                  </button>
+                </div>
+                <div v-if="benchLeftTab === 'runs'" class="sts-actions">
+                  <button type="button" class="sl-link-btn muted" @click="selectTop3Overlay">叠绘前3</button>
+                  <button type="button" class="sl-link-btn muted" @click="selectOnlyCurrentOverlay">仅当前</button>
+                </div>
+              </div>
+
+              <table
+                v-if="benchLeftTab === 'rounds' && selectedRun?.metrics?.rounds?.length && rtArchSummary"
+                class="sl-clean-table"
+              >
+                <thead>
+                  <tr>
+                    <th>轮次</th>
+                    <th class="num">单核基线 T<sub>solo</sub></th>
+                    <th class="num">同步开销 O<sub>sync</sub></th>
+                    <th class="num">并发耗时 T<sub>corun</sub></th>
+                    <th class="num">净争用 ΔT</th>
+                    <th class="num">减速比</th>
+                    <th class="num">时限余量 ({{ rtArchSummary.deadlineMs }}ms)</th>
+                    <th class="num">结温</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="pt in selectedRun.metrics.rounds"
+                    :key="pt.round"
+                    :class="{ muted: selectedRun.metrics.summary?.dropped_round_numbers?.includes(pt.round) }"
+                  >
+                    <td>
+                      <strong>R{{ pt.round }}</strong>
+                      <span v-if="pt.round === rtArchSummary.wcetRound" class="sl-inline-mark warn">★WCET</span>
+                      <span
+                        v-else-if="selectedRun.metrics.summary?.dropped_round_numbers?.includes(pt.round)"
+                        class="sl-inline-mark"
+                      >
+                        极值剔除
+                      </span>
+                    </td>
+                    <td class="num">{{ Number(pt.solo_ms).toFixed(2) }} ms</td>
+                    <td class="num">{{ Number(pt.overhead_ms).toFixed(2) }} ms</td>
+                    <td class="num"><strong>{{ Number(pt.corun_ms).toFixed(2) }} ms</strong></td>
+                    <td class="num accent">+{{ Number(pt.net_delay_ms).toFixed(2) }} ms</td>
+                    <td class="num">{{ Number(pt.slowdown).toFixed(2) }}×</td>
+                    <td
+                      class="num"
+                      :class="rtArchSummary.deadlineMsNum - Number(pt.corun_ms) >= 0 ? 'ok-txt' : 'err-txt'"
+                    >
+                      {{
+                        rtArchSummary.deadlineMsNum - Number(pt.corun_ms) >= 0
+                          ? `+${(rtArchSummary.deadlineMsNum - Number(pt.corun_ms)).toFixed(2)} ms`
+                          : `${(rtArchSummary.deadlineMsNum - Number(pt.corun_ms)).toFixed(2)} ms`
+                      }}
+                    </td>
+                    <td class="num">{{ pt.temp_c ? `${pt.temp_c}°C` : '—' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <table v-else class="sl-clean-table">
+                <thead>
+                  <tr>
+                    <th style="width: 38px">叠绘</th>
+                    <th>实验方案</th>
+                    <th class="num">单核 T<sub>solo</sub></th>
+                    <th class="num">并发均值</th>
+                    <th class="num">实测最坏 WCET</th>
+                    <th class="num">净争用增幅</th>
+                    <th>判定</th>
+                    <th style="width: 28px"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="row in timingProfileRows"
+                    :key="row.id"
+                    :class="{ selected: selectedRun?.id === row.id }"
+                    @click="selectHistoryRun(row.run)"
+                  >
+                    <td @click.stop>
+                      <input type="checkbox" :checked="row.isOverlay" @change="toggleOverlayRun(row.id)" />
+                    </td>
+                    <td>
+                      <i class="run-swatch" :style="{ background: row.color }"></i>
+                      <strong>{{ row.name }}</strong>
+                      <span v-if="row.isDemo" class="sl-inline-mark">样本</span>
+                    </td>
+                    <td class="num">{{ row.soloMs }} ms</td>
+                    <td class="num">{{ row.meanMs }} ms</td>
+                    <td class="num"><strong>{{ row.hwmMs }} ms</strong> ({{ row.hwmIf }}×)</td>
+                    <td class="num accent">+{{ row.netPct }}%</td>
+                    <td>
+                      <span :class="row.sig ? 'ok-txt' : 'muted-txt'">
+                        {{ row.sig ? '显著 (≥3%)' : row.highJitter ? '波动较大' : '微弱' }}
+                      </span>
+                    </td>
+                    <td @click.stop>
+                      <button class="btn-del-xs" @click="removeRun(row.run)">✕</button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+        </div>
+
+        <!-- ===== 舞台视图 2：源码、@param 与 Fig.1 CFG 结构图解（支持任意被测核/干扰核与真实/合成负载） ===== -->
+        <div v-else-if="stageView === 'code_cfg'" class="sl-padded-stage">
+          <div class="sl-sub-tabs">
+            <button
+              v-for="cid in physicalCoreIds"
+              :key="'sc-core-' + cid"
+              type="button"
+              :class="{ active: inspectedCoreId === cid }"
+              @click="inspectedCoreId = cid"
+            >
+              <template v-if="cid === victimCoreId">
+                ★CPU {{ cid }} 被测 ({{ victimShortDisplay.slice(0, 10) }})
+              </template>
+              <template v-else>
+                CPU {{ cid }} ({{
+                  getInterfererForCore(cid)?.enabled
+                    ? isInterfererRealMode(getInterfererForCore(cid))
+                      ? getInterfererForCore(cid)?.real_prog_label || '真实程序'
+                      : primShortLabel[getInterfererForCore(cid)!.primitive] || getInterfererForCore(cid)!.primitive
+                    : '空闲'
+                }})
+              </template>
+            </button>
+            <button
+              v-if="victim.kind !== 'shell_cmd'"
+              type="button"
+              :class="{ active: inspectedCoreId === 'gcc_opt' }"
+              @click="inspectedCoreId = 'gcc_opt'"
+            >
+              GCC 优化与目标码对比 ({{ victim.compile_flags || '-O2' }})
+            </button>
+            <button type="button" :class="{ active: inspectedCoreId === 'full_asm' }" @click="openCodeStageForCore('full_asm')">
+              完整 C11 ↔ ARM64 汇编
+            </button>
+            <button type="button" :class="{ active: inspectedCoreId === 'full_c' }" @click="openCodeStageForCore('full_c')">
+              完整 C11 定制
+            </button>
+            <button type="button" :class="{ active: inspectedCoreId === 'atlas' }" @click="inspectedCoreId = 'atlas'">
+              原语机理图解库
+            </button>
+          </div>
+
+          <!-- 当前 ★被测计时核 代码与 CFG -->
+          <div v-if="inspectedCoreId === victimCoreId">
+            <div v-if="!victimIsSyntheticMode && victim.kind !== 'custom_c' && victim.kind !== 'shell_cmd'" class="sl-stage-bar" style="margin-bottom: 10px">
+              <span>当前检视 ★CPU {{ victimCoreId }} 内置受测模板，可一键转入在线编辑或跳转至程序库编辑标签并另存</span>
+              <div style="display: flex; gap: 14px">
+                <button type="button" class="sl-link-btn" @click="editCpu0CodeOnRightStage(); inspectedCoreId = victimCoreId">
+                  就地编辑 CPU {{ victimCoreId }} 源码
+                </button>
+                <button type="button" class="sl-link-btn" @click="jumpToEditProgramInLibrary()">
+                  跳转至程序库编辑/另存 →
+                </button>
+              </div>
+            </div>
+            <div v-if="!victimIsSyntheticMode && victim.kind === 'custom_c'" style="margin-bottom: 14px">
+              <div class="sbs-bar">
+                <span><strong>★CPU {{ victimCoreId }} 受测 C11 循环体</strong>（槽位：<code>vbuf</code>, <code>vlen</code>, <code>checksum</code>）</span>
+                <div class="sbs-tools">
+                  <select v-model="victimRefKey" class="sbs-ref-sel">
+                    <option v-for="(item, k) in victimRefMap" :key="k" :value="k">{{ item.title }}</option>
+                  </select>
+                  <button type="button" class="sl-link-btn" @click="victim.custom_c_code = victimRefMap[victimRefKey].code">还原参考</button>
+                  <button type="button" class="sl-link-btn" @click="jumpToEditProgramInLibrary()">在程序库中编辑标签/另存 →</button>
                 </div>
               </div>
               <div class="sbs-panes">
                 <div class="sbs-pane ref">
-                  <div class="sbs-pane-hd">
-                    <span>只读原语/汇编参考</span>
-                    <select v-model="interfererRefKey" class="sbs-ref-sel">
-                      <option v-for="(item, k) in interfererRefMap" :key="k" :value="k">{{ item.title }}</option>
-                    </select>
-                  </div>
                   <HighlightedCodePane
-                    :code="interfererRefMap[interfererRefKey].code"
-                    :compare-to="ic.custom_c_code || ''"
+                    :code="victimRefMap[victimRefKey].code"
+                    :compare-to="victim.custom_c_code"
                     lang="c"
-                    :min-height="155"
-                    :max-height="215"
-                    :param-values="[ic.working_set_kb, ic.stride_bytes, ic.duty_pct || 100]"
-                    title-tag="REF C11/ASM"
+                    :min-height="170"
+                    :max-height="230"
+                    :param-values="[victim.working_set_kb, victim.iterations]"
+                    :title-tag="`REF C${victimCoreId}`"
                   />
                 </div>
                 <div class="sbs-pane edit">
-                  <div class="sbs-pane-hd">
-                    <span>CPU {{ ic.core_id }} 可编辑干扰代码（C关键词/汇编/参数位高亮）</span>
-                    <span class="sbs-live-tag">EDIT</span>
-                  </div>
                   <HighlightedCodePane
-                    v-model="ic.custom_c_code"
-                    :compare-to="interfererRefMap[interfererRefKey].code"
+                    v-model="victim.custom_c_code"
+                    :compare-to="victimRefMap[victimRefKey].code"
                     editable
                     lang="c"
-                    :min-height="155"
-                    :max-height="215"
-                    :param-values="[ic.working_set_kb, ic.stride_bytes, ic.duty_pct || 100]"
-                    :title-tag="`CPU${ic.core_id} C11/ASM`"
+                    :min-height="170"
+                    :max-height="230"
+                    :param-values="[victim.working_set_kb, victim.iterations, ...Object.values(victim.tag_params || {})]"
+                    :title-tag="`CPU${victimCoreId} C11`"
                   />
+                </div>
+              </div>
+              <CodeParamTagsBar
+                v-model="victim.tag_params"
+                :c-code="victim.custom_c_code"
+                allow-insert-snippets
+                compact
+                :title="`★CPU ${victimCoreId} @param 标签参数`"
+                @insert-tag-line="insertTagLineToVictim"
+              />
+            </div>
+
+            <InterferenceCodeVisualizer
+              v-if="victim.kind !== 'shell_cmd'"
+              :primitive="victimIsSyntheticMode ? victim.kind : 'victim_c'"
+              :core-label="`★CPU ${victimCoreId} [被测]`"
+              :program-title="victimShortDisplay"
+              :working-set-kb="victim.working_set_kb"
+              :stride-bytes="victim.stride_bytes || 64"
+              :access-mode="victim.access_mode || 'write'"
+              :duty-pct="victim.duty_pct || 100"
+              :iterations="victim.iterations"
+              :llc-kb="boardLlcKb"
+              :custom-c-code="victimEffectiveCode"
+              :tag-values="!victimIsSyntheticMode && victim.kind === 'custom_c' ? victim.tag_params : null"
+              :co-runner-primitive="firstActiveCoRunnerPrim"
+            />
+          </div>
+
+          <!-- 被测核不同 GCC 优化等级目标码与争用行为对比工作台 -->
+          <div v-else-if="inspectedCoreId === 'gcc_opt' && victim.kind !== 'shell_cmd'">
+            <GccOptInspector
+              v-model:active-flags="victim.compile_flags"
+              :board-id="selectedBoardId || null"
+              :board-name="currentBoard?.name || ''"
+              :program-name="victimShortDisplay"
+              :c-code="victimEffectiveCode"
+              :ref-code="victim.kind === 'custom_c' ? (activeCpu0LibItem?.c_code || victimRefMap[victimRefKey].code) : ''"
+              :ref-title="victim.kind === 'custom_c' ? (activeCpu0LibItem?.name || victimRefMap[victimRefKey].title) : ''"
+              :library-programs="cLibraryPrograms"
+              :tag-params="victim.kind === 'custom_c' ? (victim.tag_params || {}) : {}"
+              :working-set-kb="victim.working_set_kb"
+              :iterations="victim.iterations"
+            />
+          </div>
+
+          <!-- 任意干扰核 代码与机理 (同时支持 custom_c 与真实程序库 real_prog) -->
+          <template v-else-if="typeof inspectedCoreId === 'number'">
+            <div v-for="ic in interferers.filter((x) => x.core_id === inspectedCoreId)" :key="ic.core_id">
+              <div v-if="ic.primitive === 'custom_c' || ic.primitive === 'real_prog'" style="margin-bottom: 14px">
+                <div class="sbs-bar">
+                  <span>
+                    <strong>
+                      CPU {{ ic.core_id }}
+                      {{ ic.primitive === 'real_prog' ? `并发真实基准 (${ic.real_prog_label || 'Real'})` : '自定义干扰 C11 / 内联汇编' }}
+                    </strong>
+                    （兼容槽位：<code>buf/vbuf</code>, <code>len/vlen</code>, <code>sink/checksum</code>）
+                  </span>
+                  <div class="sbs-tools">
+                    <select v-model="interfererRefKey" class="sbs-ref-sel">
+                      <option v-for="(item, k) in interfererRefMap" :key="k" :value="k">{{ item.title }}</option>
+                    </select>
+                    <button type="button" class="sl-link-btn" @click="ic.custom_c_code = interfererRefMap[interfererRefKey].code">载入模板</button>
+                  </div>
+                </div>
+                <div class="sbs-panes">
+                  <div class="sbs-pane ref">
+                    <HighlightedCodePane
+                      :code="interfererRefMap[interfererRefKey].code"
+                      :compare-to="ic.custom_c_code || ''"
+                      lang="c"
+                      :min-height="170"
+                      :max-height="230"
+                      :param-values="[ic.working_set_kb, ic.stride_bytes, ic.duty_pct || 100]"
+                      title-tag="REF"
+                    />
+                  </div>
+                  <div class="sbs-pane edit">
+                    <HighlightedCodePane
+                      v-model="ic.custom_c_code"
+                      :compare-to="interfererRefMap[interfererRefKey].code"
+                      editable
+                      lang="c"
+                      :min-height="170"
+                      :max-height="230"
+                      :param-values="[ic.working_set_kb, ic.stride_bytes, ic.duty_pct || 100, ...Object.values(ic.tag_params || {})]"
+                      :title-tag="`CPU${ic.core_id}`"
+                    />
+                  </div>
+                </div>
+                <CodeParamTagsBar
+                  v-model="ic.tag_params"
+                  :c-code="ic.custom_c_code"
+                  allow-insert-snippets
+                  compact
+                  :title="`CPU ${ic.core_id} @param 标签参数`"
+                  @insert-tag-line="(ln) => insertTagLineToInterferer(ic, ln)"
+                />
+              </div>
+
+              <InterferenceCodeVisualizer
+                :primitive="ic.primitive === 'real_prog' ? 'custom_c' : ic.primitive"
+                :core-label="`CPU ${ic.core_id}`"
+                :program-title="ic.real_prog_label || ''"
+                :working-set-kb="ic.working_set_kb"
+                :llc-kb="boardLlcKb"
+                :stride-bytes="ic.stride_bytes"
+                :access-mode="ic.access_mode"
+                :duty-pct="ic.duty_pct"
+                :custom-c-code="ic.custom_c_code"
+                :tag-values="ic.primitive === 'custom_c' || ic.primitive === 'real_prog' ? ic.tag_params : null"
+              />
+            </div>
+          </template>
+
+          <!-- 完整 C11 ↔ ARM64 汇编 -->
+          <div v-else-if="inspectedCoreId === 'full_asm'">
+            <div class="sl-stage-bar">
+              <span>板端完整 C11 同步测量源码 ↔ {{ asmArchLabel }}</span>
+              <div style="display: flex; gap: 10px">
+                <button type="button" class="sl-link-btn" :disabled="loadingAsm || !selectedBoardId" @click="fetchLiveBoardAsm">
+                  {{ loadingAsm ? '提取中...' : '实板 gcc -O2 -S 提取汇编' }}
+                </button>
+                <button type="button" class="sl-link-btn muted" :disabled="loadingCode" @click="refreshCodePreview">重新生成</button>
+              </div>
+            </div>
+            <div class="sbs-panes full-drawer-panes">
+              <div class="sbs-pane ref">
+                <HighlightedCodePane :code="previewCode || generatedBaselineCode" lang="c" :min-height="420" :max-height="540" :param-values="studioParamHighlightValues" title-tag="C11 RUNNER" />
+              </div>
+              <div class="sbs-pane edit">
+                <HighlightedCodePane :code="asmPreviewCode" lang="asm" :min-height="420" :max-height="540" :param-values="studioParamHighlightValues" title-tag="ARMv8-A ASM" />
+              </div>
+            </div>
+          </div>
+
+          <!-- 完整 C11 定制 -->
+          <div v-else-if="inspectedCoreId === 'full_c'">
+            <div class="sl-stage-bar">
+              <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer">
+                <input v-model="useCustomFullSource" type="checkbox" />
+                <strong>启用右侧手工定制源码下发至 /dev/shm 编译</strong>
+              </label>
+              <button
+                v-if="countDiffLines(generatedBaselineCode || previewCode, previewCode) > 0"
+                type="button"
+                class="sl-link-btn"
+                @click="previewCode = generatedBaselineCode; useCustomFullSource = false"
+              >
+                还原生成基准
+              </button>
+            </div>
+            <div class="sbs-panes full-drawer-panes">
+              <div class="sbs-pane ref">
+                <HighlightedCodePane :code="generatedBaselineCode || previewCode" :compare-to="previewCode" lang="c" :min-height="420" :max-height="540" :param-values="studioParamHighlightValues" title-tag="BASELINE" />
+              </div>
+              <div class="sbs-pane edit">
+                <HighlightedCodePane v-model="previewCode" :compare-to="generatedBaselineCode || previewCode" editable lang="c" :min-height="420" :max-height="540" :param-values="studioParamHighlightValues" title-tag="CUSTOM" @update:model-value="useCustomFullSource = true" />
+              </div>
+            </div>
+          </div>
+
+          <!-- 原语机理图解库 -->
+          <div v-else>
+            <div class="sl-sub-tabs" style="margin-bottom: 10px">
+              <button
+                v-for="ap in atlasPrimList"
+                :key="ap.key"
+                type="button"
+                :class="{ active: atlasPrimitiveKey === ap.key }"
+                @click="atlasPrimitiveKey = ap.key"
+              >
+                {{ ap.label }}
+              </button>
+            </div>
+            <InterferenceCodeVisualizer
+              :primitive="atlasPrimitiveKey"
+              :core-label="primShortLabel[atlasPrimitiveKey] || '干扰原语'"
+              :working-set-kb="Math.max(64, Math.round(boardLlcKb * (atlasPrimList.find((x) => x.key === atlasPrimitiveKey)?.wsMult || 1)))"
+              :llc-kb="boardLlcKb"
+              :stride-bytes="atlasPrimList.find((x) => x.key === atlasPrimitiveKey)?.stride || 64"
+              :access-mode="atlasPrimList.find((x) => x.key === atlasPrimitiveKey)?.mode || 'write'"
+              :duty-pct="atlasPrimList.find((x) => x.key === atlasPrimitiveKey)?.duty || 75"
+              :custom-c-code="interfererRefMap[interfererRefKey].code"
+            />
+          </div>
+        </div>
+
+        <!-- ===== 舞台视图 3：交互式多核共享存储层次拓扑与 PMU 路径（高内聚对齐排版：消除重复双拓扑散落） ===== -->
+        <div v-else-if="stageView === 'topology'" class="sl-padded-stage">
+          <div class="sl-topo-container">
+            <div class="sl-topo-toolbar">
+              <div class="stt-left">
+                <span class="stt-lbl">典型对比</span>
+                <button
+                  type="button"
+                  class="stt-pill"
+                  :class="{ active: activeTopoPreset === 'hetero' }"
+                  @click="applyTopoContrastPreset('hetero')"
+                >
+                  三核异构
+                </button>
+                <button
+                  type="button"
+                  class="stt-pill"
+                  :class="{ active: activeTopoPreset === 'llc' }"
+                  @click="applyTopoContrastPreset('llc')"
+                >
+                  仅压 LLC
+                </button>
+                <button
+                  type="button"
+                  class="stt-pill"
+                  :class="{ active: activeTopoPreset === 'tlb' }"
+                  @click="applyTopoContrastPreset('tlb')"
+                >
+                  仅压 dTLB
+                </button>
+                <button
+                  type="button"
+                  class="stt-pill"
+                  :class="{ active: activeTopoPreset === 'bus' }"
+                  @click="applyTopoContrastPreset('bus')"
+                >
+                  仅压总线
+                </button>
+                <button
+                  type="button"
+                  class="stt-pill"
+                  :class="{ active: activeTopoPreset === 'dram' }"
+                  @click="applyTopoContrastPreset('dram')"
+                >
+                  仅压 DRAM
+                </button>
+              </div>
+
+              <div class="stt-right">
+                <div class="stt-legend" title="底色深浅、边框粗细、连线线宽与进度条均按五级资源使用强度联动">
+                  <span><i style="background: #94a3b8"></i>&lt;15% 微弱</span>
+                  <span><i style="background: #6c8ca1"></i>轻度</span>
+                  <span><i style="background: #2f5568"></i>中度</span>
+                  <span><i style="background: #b3823e"></i>高度</span>
+                  <span><i style="background: #a84a38"></i>≥80% 饱和</span>
+                </div>
+                <div v-if="selectedRun?.metrics?.summary?.pmu_topology" class="stt-src-switch">
+                  <button
+                    type="button"
+                    :class="{ active: pmuTopoSource === 'live' }"
+                    @click="pmuTopoSource = 'live'"
+                  >
+                    实时标定
+                  </button>
+                  <button
+                    type="button"
+                    :class="{ active: pmuTopoSource === 'run' }"
+                    @click="pmuTopoSource = 'run'"
+                  >
+                    运行快照
+                  </button>
                 </div>
               </div>
             </div>
 
-            <!-- 可展开的该核干扰代码访存几何与硬件冲击直观图示 -->
-            <InterferenceCodeVisualizer
-              v-if="ic.enabled && expandedCoreVisuals[ic.core_id]"
-              :primitive="ic.primitive"
-              :core-label="`CPU ${ic.core_id}`"
-              :working-set-kb="ic.working_set_kb"
-              :llc-kb="boardLlcKb"
-              :stride-bytes="ic.stride_bytes"
-              :access-mode="ic.access_mode"
-              :duty-pct="ic.duty_pct"
-              :custom-c-code="ic.custom_c_code"
-            />
-          </div>
-        </div>
-      </div>
-    </div>
+            <!-- 上半区：左片上拓扑图 + 右紧致列对齐使用度矩阵表（进度条与百分比紧邻对齐） -->
+            <div class="sl-topo-grid">
+              <div class="sl-topo-svg-col">
+                <svg viewBox="0 0 460 316" class="soc-svg interactive-topo-svg">
+                  <rect x="4" y="4" width="452" height="308" rx="2" fill="#fbfcfd" stroke="#dce4ec" stroke-width="1" @click.self="selectedTopoNode = 'all'" />
+                  <text x="16" y="22" fill="#64748b" font-size="9.8" font-weight="600" font-family="Consolas, 'Microsoft YaHei', monospace">
+                    点击物理核或共享硬件层可高亮访存路径 · 线宽与色阶对应资源使用程度
+                  </text>
 
-    <!-- 可展开的完整板端 C11 同步测量源码 ↔ ARM64 汇编 / 定制源码左右对照检视抽屉 -->
-    <div v-if="showCodeDrawer" class="code-drawer card">
-      <div class="cd-head">
-        <div>
-          <h3>
-            {{
-              codeDrawerMode === 'c_asm'
-                ? `板端 C11 逐核绑核源码 ↔ ${asmArchLabel} 汇编指令左右对照检视器`
-                : '板端 C11 逐核亲和性绑定与三相配对计时完整源码（左右对照定制编辑）'
-            }}
-          </h3>
-          <p v-if="codeDrawerMode === 'c_asm'">
-            左栏展示注入硬件参数后的完整 C11 测量源码，右栏对应展示各核关键循环的 ARMv8-A 汇编指令序列、寄存器绑定与 <code>[PARAM]</code> 参数槽位（支持一键调用开发板真实 <code>gcc -O2 -S</code> 提取）。
-          </p>
-          <p v-else>
-            左栏保留系统生成的标准 C11 基准源码，右栏支持直接手工定制并下发至 <code>/dev/shm</code> 以 <code>gcc -O2 -std=c11 -pthread</code> 编译执行。
-          </p>
-        </div>
-        <div class="cd-btns">
-          <div class="drawer-mode-switch">
-            <button
-              type="button"
-              class="dm-btn"
-              :class="{ active: codeDrawerMode === 'c_asm' }"
-              @click="codeDrawerMode = 'c_asm'"
-            >
-              C11 ↔ ARM64 汇编对照
-            </button>
-            <button
-              type="button"
-              class="dm-btn"
-              :class="{ active: codeDrawerMode === 'c_diff' }"
-              @click="codeDrawerMode = 'c_diff'"
-            >
-              C11 源码定制编辑
-            </button>
-          </div>
+                  <template v-for="cid in [0, 1, 2, 3]" :key="'topo-core-' + cid">
+                    <g
+                      v-if="cid === victimCoreId"
+                      :transform="`translate(${16 + cid * 109}, 32)`"
+                      class="topo-node"
+                      :opacity="isTopoCoreHighlighted(cid) ? 1 : 0.36"
+                      @click="selectTopoNode(`cpu${cid}` as any)"
+                    >
+                      <rect
+                        width="99"
+                        height="58"
+                        rx="2"
+                        :fill="selectedTopoNode === `cpu${cid}` ? '#e2efec' : '#eff5f4'"
+                        stroke="#386b5e"
+                        :stroke-width="selectedTopoNode === `cpu${cid}` ? 2.0 : 1.45"
+                      />
+                      <text x="49.5" y="17" text-anchor="middle" fill="#2d574c" font-size="10.4" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
+                        ★CPU {{ cid }} [被测]
+                      </text>
+                      <text x="49.5" y="33" text-anchor="middle" fill="#1e293b" font-size="9.2" font-weight="600">
+                        {{ victimShortDisplay.slice(0, 12) }}
+                      </text>
+                      <text x="49.5" y="47" text-anchor="middle" fill="#526071" font-size="8.6" font-family="Consolas, monospace">
+                        {{ victim.working_set_kb }}K · {{ victimIsSyntheticMode ? '探针' : '真实' }}
+                      </text>
+                    </g>
 
-          <template v-if="codeDrawerMode === 'c_asm'">
-            <span class="sbs-diff-pill dark" :class="{ changed: asmLiveOnBoard }">
-              {{ asmLiveOnBoard ? 'LIVE BOARD gcc -O2 -S' : 'ANNOTATED ARMv8-A' }}
-            </span>
-            <button
-              type="button"
-              class="btn-sm asm-live-btn"
-              :disabled="loadingAsm || !selectedBoardId"
-              @click="fetchLiveBoardAsm"
-            >
-              {{ loadingAsm ? '正在板端编译提取...' : '实板 gcc -O2 -S 提取汇编' }}
-            </button>
-          </template>
+                    <g
+                      v-else
+                      :transform="`translate(${16 + cid * 109}, 32)`"
+                      class="topo-node"
+                      :opacity="isTopoCoreHighlighted(cid) ? 1 : 0.36"
+                      @click="selectTopoNode(`cpu${cid}` as any)"
+                    >
+                      <rect
+                        width="99"
+                        height="58"
+                        rx="2"
+                        :fill="selectedTopoNode === `cpu${cid}` ? '#e5eef5' : getInterfererForCore(cid)?.enabled ? '#f3f7fa' : '#f8fafc'"
+                        :stroke="getInterfererForCore(cid)?.enabled || selectedTopoNode === `cpu${cid}` ? '#2f5568' : '#cbd5e1'"
+                        :stroke-width="selectedTopoNode === `cpu${cid}` ? 2.0 : getInterfererForCore(cid)?.enabled ? 1.35 : 1"
+                        :stroke-dasharray="getInterfererForCore(cid)?.enabled ? 'none' : '3 2'"
+                      />
+                      <text
+                        x="49.5"
+                        y="17"
+                        text-anchor="middle"
+                        :fill="getInterfererForCore(cid)?.enabled ? '#2f5568' : '#94a3b8'"
+                        font-size="10.4"
+                        font-weight="700"
+                        font-family="Consolas, monospace"
+                      >
+                        CPU {{ cid }} [{{ getInterfererForCore(cid)?.enabled ? '干扰' : 'OFF' }}]
+                      </text>
+                      <text
+                        x="49.5"
+                        y="33"
+                        text-anchor="middle"
+                        :fill="getInterfererForCore(cid)?.enabled ? '#1e293b' : '#94a3b8'"
+                        font-size="9.2"
+                        font-weight="600"
+                      >
+                        {{
+                          getInterfererForCore(cid)?.enabled
+                            ? isInterfererRealMode(getInterfererForCore(cid))
+                              ? (getInterfererForCore(cid)?.real_prog_label || '真实程序').slice(0, 12)
+                              : primShortLabel[getInterfererForCore(cid)!.primitive] || getInterfererForCore(cid)!.primitive
+                            : '空闲'
+                        }}
+                      </text>
+                      <text x="49.5" y="47" text-anchor="middle" fill="#64748b" font-size="8.6" font-family="Consolas, monospace">
+                        {{
+                          getInterfererForCore(cid)?.enabled
+                            ? isInterfererRealMode(getInterfererForCore(cid))
+                              ? `${getInterfererForCore(cid)!.working_set_kb}K · 真实`
+                              : `${getInterfererForCore(cid)!.working_set_kb}K / +${getInterfererForCore(cid)!.stride_bytes}B`
+                            : 'IDLE'
+                        }}
+                      </text>
+                    </g>
 
-          <template v-else>
-            <span
-              class="sbs-diff-pill dark"
-              :class="{ changed: countDiffLines(generatedBaselineCode || previewCode, previewCode) > 0 }"
-            >
-              {{
-                countDiffLines(generatedBaselineCode || previewCode, previewCode) > 0
-                  ? `已修改 ${countDiffLines(generatedBaselineCode || previewCode, previewCode)} 行`
-                  : '与生成基准一致'
-              }}
-            </span>
-            <label class="edit-toggle">
-              <input type="checkbox" v-model="useCustomFullSource" />
-              按右栏修改稿下发
-            </label>
-            <button
-              v-if="countDiffLines(generatedBaselineCode || previewCode, previewCode) > 0"
-              class="btn-sm"
-              @click="previewCode = generatedBaselineCode; useCustomFullSource = false"
-            >
-              还原基准源码
-            </button>
-          </template>
+                    <template v-if="cid === victimCoreId || getInterfererForCore(cid)?.enabled">
+                      <path
+                        v-if="liveTopoModel.corePaths[`cpu${cid}`]?.includes('tlb')"
+                        :d="`M ${65 + cid * 109} 90 L ${65 + cid * 109} 110 L ${52 + cid * 24} 110 L ${52 + cid * 24} 142`"
+                        :stroke="cid === victimCoreId ? '#386b5e' : '#526b7d'"
+                        :stroke-dasharray="cid === victimCoreId ? 'none' : '3 2'"
+                        :stroke-width="coreWireWidth(cid, 'tlb')"
+                        :opacity="isTopoCoreHighlighted(cid) ? 0.85 : 0.18"
+                        fill="none"
+                      />
+                      <path
+                        :d="`M ${65 + cid * 109} 90 L ${65 + cid * 109} 124 L ${215 + cid * 36} 124 L ${215 + cid * 36} 142`"
+                        :stroke="cid === victimCoreId ? '#386b5e' : '#2f5568'"
+                        :stroke-width="coreWireWidth(cid, 'llc')"
+                        :opacity="isTopoCoreHighlighted(cid) ? 0.92 : 0.18"
+                        fill="none"
+                      />
+                    </template>
+                  </template>
 
-          <button class="btn-sm" :disabled="loadingCode" @click="refreshCodePreview">
-            {{ loadingCode ? '同步生成中...' : '按当前参数重新生成' }}
-          </button>
-        </div>
-      </div>
+                  <!-- 1. MMU / dTLB 区块 -->
+                  <g transform="translate(16, 142)" class="topo-node" :opacity="isTopoLayerHighlighted('tlb') || selectedTopoNode === 'all' ? 1 : 0.36" @click="selectTopoNode('tlb')">
+                    <rect
+                      width="136"
+                      height="44"
+                      rx="2"
+                      :fill="selectedTopoNode === 'tlb' ? '#e3edf5' : liveTopoModel.byKey.tlb.boxFill"
+                      :stroke="liveTopoModel.byKey.tlb.boxStroke"
+                      :stroke-width="liveTopoModel.byKey.tlb.strokeW"
+                      :stroke-dasharray="liveTopoModel.byKey.tlb.dash"
+                    />
+                    <text x="68" y="18" text-anchor="middle" fill="#1e293b" font-size="10.0" font-weight="700">
+                      MMU / dTLB 页表
+                    </text>
+                    <text x="68" y="34" text-anchor="middle" :fill="liveTopoModel.byKey.tlb.textColor" font-size="8.9" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
+                      {{ liveTopoModel.byKey.tlb.pct }}% · {{ liveTopoModel.byKey.tlb.levelText }}
+                    </text>
+                  </g>
 
-      <!-- 对照视图 1：C11 源码 ↔ ARM64 汇编指令左右并排检视 -->
-      <div v-if="codeDrawerMode === 'c_asm'" class="sbs-panes full-drawer-panes">
-        <div class="sbs-pane ref">
-          <div class="sbs-pane-hd">
-            <span>C11 多核同步测量源码 ({{ (previewCode || generatedBaselineCode).split('\n').length }} 行)</span>
-            <span class="sbs-ro-tag">ISO C11 + INLINE ASM</span>
-          </div>
-          <HighlightedCodePane
-            :code="previewCode || generatedBaselineCode"
-            lang="c"
-            :min-height="360"
-            :max-height="440"
-            :param-values="studioParamHighlightValues"
-            title-tag="C11 RUNNER"
-          />
-        </div>
-        <div class="sbs-pane edit">
-          <div class="sbs-pane-hd">
-            <span>{{ asmArchLabel }} ({{ asmPreviewCode.split('\n').length }} 行)</span>
-            <span class="sbs-live-tag">{{ asmLiveOnBoard ? 'GCC -O2 -S LIVE' : 'AARCH64 ASM' }}</span>
-          </div>
-          <HighlightedCodePane
-            :code="asmPreviewCode"
-            lang="asm"
-            :min-height="360"
-            :max-height="440"
-            :param-values="studioParamHighlightValues"
-            title-tag="ARMv8-A ASM"
-          />
-        </div>
-      </div>
+                  <!-- 2. Shared LLC 区块 -->
+                  <g transform="translate(162, 142)" class="topo-node" :opacity="isTopoLayerHighlighted('llc') || selectedTopoNode === 'all' ? 1 : 0.36" @click="selectTopoNode('llc')">
+                    <rect
+                      width="282"
+                      height="44"
+                      rx="2"
+                      :fill="selectedTopoNode === 'llc' ? '#e3edf5' : liveTopoModel.byKey.llc.boxFill"
+                      :stroke="liveTopoModel.byKey.llc.boxStroke"
+                      :stroke-width="liveTopoModel.byKey.llc.strokeW"
+                      :stroke-dasharray="liveTopoModel.byKey.llc.dash"
+                    />
+                    <text x="141" y="18" text-anchor="middle" fill="#1e293b" font-size="10.3" font-weight="700">
+                      Shared LLC ({{ boardLlcKb }} KiB)
+                      <tspan v-if="liveTopoModel.byKey.llc.isFirstBottleneck" fill="#8c3727"> ★首交点</tspan>
+                    </text>
+                    <text x="141" y="34" text-anchor="middle" :fill="liveTopoModel.byKey.llc.textColor" font-size="8.9" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
+                      {{ liveTopoModel.byKey.llc.pct }}% ({{ liveTopoModel.byKey.llc.levelText }}) · {{ liveTopoModel.byKey.llc.visitors.join(',') || '空闲' }}
+                    </text>
+                  </g>
 
-      <!-- 对照视图 2：C11 生成基准 ↔ 手工定制修改稿左右对照编辑 -->
-      <div v-else class="sbs-panes full-drawer-panes">
-        <div class="sbs-pane ref">
-          <div class="sbs-pane-hd">
-            <span>只读基准 · 自动生成的 C11 标准源码 ({{ (generatedBaselineCode || previewCode).split('\n').length }} 行)</span>
-            <span class="sbs-ro-tag">BASELINE</span>
-          </div>
-          <HighlightedCodePane
-            :code="generatedBaselineCode || previewCode"
-            :compare-to="previewCode"
-            lang="c"
-            :min-height="360"
-            :max-height="440"
-            :param-values="studioParamHighlightValues"
-            title-tag="BASELINE C11"
-          />
-        </div>
-        <div class="sbs-pane edit">
-          <div class="sbs-pane-hd">
-            <span>定制下发稿 · C 关键词、汇编指令与参数槽位实时高亮 ({{ previewCode.split('\n').length }} 行)</span>
-            <span class="sbs-live-tag">{{ useCustomFullSource ? 'CUSTOM ACTIVE' : 'EDITABLE' }}</span>
-          </div>
-          <HighlightedCodePane
-            v-model="previewCode"
-            :compare-to="generatedBaselineCode || previewCode"
-            editable
-            lang="c"
-            :min-height="360"
-            :max-height="440"
-            :param-values="studioParamHighlightValues"
-            title-tag="CUSTOM C11"
-            @update:model-value="useCustomFullSource = true"
-          />
-        </div>
-      </div>
-    </div>
+                  <line
+                    x1="84"
+                    y1="186"
+                    x2="84"
+                    y2="204"
+                    :stroke="liveTopoModel.byKey.tlb.barColor"
+                    :stroke-width="0.9 + (liveTopoModel.byKey.tlb.pct / 100) * 1.9"
+                    :stroke-dasharray="liveTopoModel.byKey.tlb.pct < 15 ? '3 2' : 'none'"
+                  />
+                  <line
+                    x1="286"
+                    y1="186"
+                    x2="286"
+                    y2="204"
+                    :stroke="liveTopoModel.byKey.bus.barColor"
+                    :stroke-width="1.0 + (liveTopoModel.byKey.bus.pct / 100) * 2.1"
+                  />
 
-    <!-- 基于 HEM/PMU 与主从事务模型的共享资源占用率与争用通道图示 -->
-    <PmuResourceDiagram
-      :topology="activePmuTopology"
-      title="HEM / PMU 共享资源使用率与主从事务争用路径图"
-    />
+                  <!-- 3. 一致性总线与 MC 队列区块 -->
+                  <g transform="translate(16, 204)" class="topo-node" :opacity="isTopoLayerHighlighted('bus') || selectedTopoNode === 'all' ? 1 : 0.36" @click="selectTopoNode('bus')">
+                    <rect
+                      width="428"
+                      height="42"
+                      rx="2"
+                      :fill="selectedTopoNode === 'bus' ? '#e3edf5' : liveTopoModel.byKey.bus.boxFill"
+                      :stroke="liveTopoModel.byKey.bus.boxStroke"
+                      :stroke-width="liveTopoModel.byKey.bus.strokeW"
+                      :stroke-dasharray="liveTopoModel.byKey.bus.dash"
+                    />
+                    <text x="214" y="17" text-anchor="middle" fill="#1e293b" font-size="10.1" font-weight="700">
+                      片上一致性互连总线 &amp; 内存控制器队列 (AXI / MOESI / MC FIFO)
+                    </text>
+                    <text x="214" y="33" text-anchor="middle" :fill="liveTopoModel.byKey.bus.textColor" font-size="8.8" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
+                      {{ liveTopoModel.byKey.bus.pct }}% · {{ liveTopoModel.byKey.bus.levelText }} · {{ liveTopoModel.byKey.bus.visitors.length }}核活跃
+                    </text>
+                  </g>
 
-    <!-- ===== 实验室计时剖面、三相并发时序与高水位 (HWM) 数据区 ===== -->
-    <div class="results-section" v-if="selectedRun || allDisplayRuns.length > 0">
-      <!-- 运行状态提示条 -->
-      <div v-if="selectedRun?.status === 'running'" class="running-banner card">
-        <div class="rb-left">
-          <span class="spinner"></span>
-          <div>
-            <strong>[RUNNING] 节点独占测量中：{{ selectedRun.name }}</strong>
-            <p>{{ selectedRun.metrics?.phase || '正在执行三相同步配对计时（后台巡检已静默保护）...' }}</p>
-          </div>
-        </div>
-        <button class="btn-stop" :disabled="stopping" @click="handleStopRun">
-          {{ stopping ? '正在中止...' : '中止测量' }}
-        </button>
-      </div>
+                  <line
+                    x1="230"
+                    y1="246"
+                    x2="230"
+                    y2="264"
+                    :stroke="liveTopoModel.byKey.dram.barColor"
+                    :stroke-width="0.9 + (liveTopoModel.byKey.dram.pct / 100) * 2.1"
+                    :stroke-dasharray="liveTopoModel.byKey.dram.pct < 15 ? '3 2' : 'none'"
+                  />
 
-      <!-- 编译或连接报错直显框 -->
-      <div v-if="selectedRun?.status === 'failed'" class="fail-card card">
-        <h4>[EXEC-FAILED] 测量未完成（单次快速失败，未重复重试）：</h4>
-        <pre>{{ selectedRun.error_reason || selectedRun.log || '未知错误' }}</pre>
-      </div>
+                  <!-- 4. DRAM 存储体与行缓冲区块 -->
+                  <g transform="translate(16, 264)" class="topo-node" :opacity="isTopoLayerHighlighted('dram') || selectedTopoNode === 'all' ? 1 : 0.36" @click="selectTopoNode('dram')">
+                    <rect
+                      width="428"
+                      height="42"
+                      rx="2"
+                      :fill="selectedTopoNode === 'dram' ? '#e3edf5' : liveTopoModel.byKey.dram.boxFill"
+                      :stroke="liveTopoModel.byKey.dram.boxStroke"
+                      :stroke-width="liveTopoModel.byKey.dram.strokeW"
+                      :stroke-dasharray="liveTopoModel.byKey.dram.dash"
+                    />
+                    <text x="214" y="17" text-anchor="middle" fill="#1e293b" font-size="10.1" font-weight="700">
+                      DRAM 存储体与行缓冲器 (Banks &amp; Row Buffers)
+                    </text>
+                    <text x="214" y="33" text-anchor="middle" :fill="liveTopoModel.byKey.dram.textColor" font-size="8.8" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
+                      {{ liveTopoModel.byKey.dram.pct }}% · {{ liveTopoModel.byKey.dram.levelText }} · {{ liveTopoModel.byKey.dram.visitors.length ? liveTopoModel.byKey.dram.visitors.join(',') : '片上驻留未溢出' }}
+                    </text>
+                  </g>
+                </svg>
+              </div>
 
-      <!-- 核心统计指标仪器读数栏 -->
-      <div
-        v-if="selectedRun?.status === 'completed' && selectedRun.metrics?.summary"
-        class="kpi-grid"
-      >
-        <div class="kpi-card solo">
-          <span class="kpi-lbl">SOLO BASELINE // T<sub>solo</sub></span>
-          <span class="kpi-val">{{ selectedRun.metrics.summary.solo_mean_ms }} <small>ms</small></span>
-          <span class="kpi-sub">
-            去极值有效样本: {{ selectedRun.metrics.summary.trimmed_rounds }}/{{ selectedRun.metrics.summary.total_rounds }} 轮
-          </span>
-        </div>
+              <!-- 右侧紧致对齐表格：消除左右两端遥远发散 -->
+              <div class="sl-topo-side">
+                <div class="sts-subhd">
+                  <strong>四层共享存储资源使用程度与单通道压测</strong>
+                  <button v-if="selectedTopoNode !== 'all'" type="button" class="sl-link-btn muted" @click="selectedTopoNode = 'all'">还原高亮</button>
+                </div>
 
-        <div class="kpi-card warn">
-          <span class="kpi-lbl">CO-RUN MEAN &amp; HWM // T<sub>corun</sub></span>
-          <span class="kpi-val">
-            {{ selectedRun.metrics.summary.corun_mean_ms }} <small>ms</small>
-            <em class="badge-slow">IF {{ selectedRun.metrics.summary.slowdown_ratio }}×</em>
-          </span>
-          <span class="kpi-sub">
-            HWM 观测上界: {{ phaseTimelineData?.hwm }} ms ({{ phaseTimelineData?.hwmIf }}×) · O={{ selectedRun.metrics.summary.overhead_mean_ms }}ms
-          </span>
-        </div>
-
-        <div class="kpi-card danger">
-          <span class="kpi-lbl">NET CONTENTION DELAY // ΔT</span>
-          <span class="kpi-val">
-            +{{ selectedRun.metrics.summary.net_delay_mean_ms }} <small>ms</small>
-            <em class="badge-pct">+{{ selectedRun.metrics.summary.net_delay_pct }}%</em>
-          </span>
-          <span class="kpi-sub">
-            样本标准差 σ = ±{{ selectedRun.metrics.summary.net_delay_std_ms }} ms
-          </span>
-        </div>
-
-        <div
-          class="kpi-card"
-          :class="
-            selectedRun.metrics.summary.significant_3pct
-              ? 'ok'
-              : Math.abs(Number(selectedRun.metrics.summary.net_delay_pct || 0)) >= 3.0
-                ? 'warn'
-                : ''
-          "
-        >
-          <span class="kpi-lbl">STATISTICAL VERDICT &amp; THERMAL</span>
-          <span class="kpi-val sig-text">
-            {{
-              selectedRun.metrics.summary.significant_3pct
-                ? 'SIGNIFICANT (ΔT ≥ 3.0%, p < 0.05)'
-                : Math.abs(Number(selectedRun.metrics.summary.net_delay_pct || 0)) >= 3.0
-                  ? 'HIGH JITTER (ΔT ≥ 3.0%, p ≥ 0.05)'
-                  : 'BELOW THRESHOLD (|ΔT| < 3.0%)'
-            }}
-          </span>
-          <span class="kpi-sub">
-            t = {{ selectedRun.metrics.summary.t_stat }}, p = {{ selectedRun.metrics.summary.p_value }}
-            <template v-if="selectedRun.metrics.summary.max_temp_c">
-              · Peak {{ selectedRun.metrics.summary.max_temp_c }}°C
-            </template>
-          </span>
-        </div>
-      </div>
-
-      <!-- 分位数置信区间 & HEM / perf PMU 计数器读数条 -->
-      <div
-        v-if="selectedRun?.status === 'completed' && (selectedRun.metrics?.summary?.slow_and_steady || selectedRun.metrics?.summary?.pmu_events)"
-        class="paper-sub-strip card"
-      >
-        <template v-if="selectedRun.metrics.summary?.slow_and_steady">
-          <span class="pss-tag">QUANTILE &amp; CI PROFILE</span>
-          <span>
-            P50 IF: <strong>{{ selectedRun.metrics.summary.slow_and_steady.slowdown_p50 }}×</strong>
-          </span>
-          <span>
-            P95 IF: <strong>{{ selectedRun.metrics.summary.slow_and_steady.slowdown_p95 }}×</strong>
-            (95% CI [{{ selectedRun.metrics.summary.slow_and_steady.p95_ci95[0] }}×, {{ selectedRun.metrics.summary.slow_and_steady.p95_ci95[1] }}×])
-          </span>
-          <span>
-            CV: <strong>{{ selectedRun.metrics.summary.slow_and_steady.cv_pct }}%</strong>
-          </span>
-          <span>
-            Wilcoxon: <code>p={{ selectedRun.metrics.summary.slow_and_steady.wilcoxon_p }}</code>
-          </span>
-          <span
-            class="steady-chip"
-            :class="{ pass: selectedRun.metrics.summary.slow_and_steady.is_steady_ci_5pct }"
-          >
-            {{ selectedRun.metrics.summary.slow_and_steady.is_steady_ci_5pct ? 'STEADY (CI半宽 ≤5%)' : `CI半宽 ±${selectedRun.metrics.summary.slow_and_steady.p95_ci_var_pct}%` }}
-          </span>
-        </template>
-        <template v-if="selectedRun.metrics.summary?.pmu_events">
-          <span class="pss-tag pmu">HEM / PMU</span>
-          <span v-for="(val, ev) in selectedRun.metrics.summary.pmu_events" :key="ev">
-            {{ ev }}: <code>{{ val.toLocaleString() }}</code>
-          </span>
-        </template>
-      </div>
-
-      <!-- 新增：三相同步并发时序与高水位 (HWM) 阻塞延长剖面视图 -->
-      <div v-if="phaseTimelineData && selectedRun" class="phase-trace-card card">
-        <div class="sec-head">
-          <div>
-            <h3>三相同步并发执行时序与争用延长剖面 — {{ selectedRun.name }}</h3>
-            <span class="trace-sub">
-              对标配对测量规程：Phase I 单核隔离基线 → Phase II 空转屏障同步开销 → Phase III 多核共运行争用窗口及 HWM 观测上界
-            </span>
-          </div>
-          <div class="legend-row compact">
-            <span><i class="lg solo"></i> T<sub>solo</sub> ({{ phaseTimelineData.solo }}ms)</span>
-            <span><i class="lg ovh"></i> O<sub>sched</sub> ({{ phaseTimelineData.ovh }}ms)</span>
-            <span><i class="lg net"></i> ΔT 净争用阻塞 (+{{ phaseTimelineData.net }}ms)</span>
-            <span><i class="lg hwm-mark"></i> HWM 上界 ({{ phaseTimelineData.hwm }}ms / {{ phaseTimelineData.hwmIf }}×)</span>
-          </div>
-        </div>
-
-        <div class="trace-lanes">
-          <!-- 时间刻度尺 -->
-          <div class="trace-ruler">
-            <div class="lane-meta">TIME SCALE (ms)</div>
-            <div class="lane-canvas ruler-canvas">
-              <span
-                v-for="(tk, ti) in phaseTimelineData.ticks"
-                :key="ti"
-                class="ruler-tick"
-                :style="{ left: `${tk.pct}%` }"
-              >
-                {{ tk.ms }}ms
-              </span>
-            </div>
-          </div>
-
-          <!-- Phase I: Solo -->
-          <div class="trace-row">
-            <div class="lane-meta">
-              <strong>PHASE I · SOLO</strong>
-              <small>CPU 0 独占 · CPU 1..3 静默</small>
-            </div>
-            <div class="lane-canvas">
-              <div class="tbar solo" :style="{ width: `${phaseTimelineData.soloW}%` }">
-                CPU 0 [UUT]: {{ phaseTimelineData.solo }} ms
+                <table class="sl-topo-matrix">
+                  <thead>
+                    <tr>
+                      <th>共享硬件层</th>
+                      <th style="width: 186px">资源使用程度</th>
+                      <th style="width: 96px">活跃涉及核</th>
+                      <th style="width: 74px; text-align: right">压测注入</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr
+                      v-for="bar in liveTopoModel.bars"
+                      :key="bar.key"
+                      class="sl-topo-row"
+                      :class="{ active: selectedTopoNode === bar.key }"
+                      :title="bar.detail"
+                      @click="selectTopoNode(bar.key)"
+                    >
+                      <td>
+                        <strong class="stm-title">{{ bar.shortName }}</strong>
+                        <span class="stm-sub">{{ bar.title.split('(')[0].trim() }}</span>
+                      </td>
+                      <td>
+                        <div class="stm-meter-cell">
+                          <div class="smz-line stm-bar">
+                            <div class="smz-fill" :class="bar.level" :style="{ width: `${bar.pct}%` }"></div>
+                          </div>
+                          <span class="str-tier-badge" :class="bar.level">{{ bar.pct }}% {{ bar.levelText.slice(0, 2) }}</span>
+                        </div>
+                      </td>
+                      <td class="stm-cores">
+                        {{ bar.visitors.length ? bar.visitors.map((v) => v.replace('CPU ', 'C')).join(', ') : '片上命中' }}
+                      </td>
+                      <td class="stm-acts" @click.stop>
+                        <button type="button" class="sl-link-btn" @click="applyChannelStressFromTopo(bar.key, 'single_add')">单核</button>
+                        <span class="sct-dot">·</span>
+                        <button type="button" class="sl-link-btn muted" @click="applyChannelStressFromTopo(bar.key, 'all_isolate')">三核</button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
             </div>
-          </div>
 
-          <!-- Phase II: Idle Barrier Overhead -->
-          <div class="trace-row">
-            <div class="lane-meta">
-              <strong>PHASE II · BARRIER</strong>
-              <small>空转同步线程开销标定</small>
-            </div>
-            <div class="lane-canvas">
-              <div class="tbar solo" :style="{ width: `${phaseTimelineData.soloW}%` }"></div>
-              <div class="tbar ovh" :style="{ width: `${Math.max(0.8, phaseTimelineData.ovhW)}%` }"></div>
-              <span class="tbar-note">{{ (phaseTimelineData.solo + phaseTimelineData.ovh).toFixed(3) }} ms (O={{ phaseTimelineData.ovh }}ms)</span>
-            </div>
-          </div>
-
-          <!-- Phase III: Co-Run UUT + HWM Caliper -->
-          <div class="trace-row highlight">
-            <div class="lane-meta">
-              <strong>PHASE III · CO-RUN [UUT]</strong>
-              <small>CPU 0 受争用拉伸与 HWM</small>
-            </div>
-            <div class="lane-canvas">
-              <div class="tbar solo" :style="{ width: `${phaseTimelineData.soloW}%` }">
-                T_solo
-              </div>
-              <div class="tbar ovh" :style="{ width: `${Math.max(0.8, phaseTimelineData.ovhW)}%` }"></div>
-              <div class="tbar net" :style="{ width: `${phaseTimelineData.netW}%` }">
-                +ΔT {{ phaseTimelineData.net }} ms
-              </div>
-              <!-- P95 & HWM 垂直卡尺标线 -->
-              <div class="caliper p95" :style="{ left: `${phaseTimelineData.p95X}%` }" :title="`P95: ${phaseTimelineData.p95} ms`"></div>
-              <div class="caliper hwm" :style="{ left: `${phaseTimelineData.hwmX}%` }" :title="`HWM (Max Observed): ${phaseTimelineData.hwm} ms`">
-                <span>HWM {{ phaseTimelineData.hwm }}ms</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Phase III: Concurrent Background Interferer Lanes -->
-          <div class="trace-row bg-lane">
-            <div class="lane-meta">
-              <strong>PHASE III · DAEMONS</strong>
-              <small>CPU 1..{{ boardCores - 1 }} 并发施压窗口</small>
-            </div>
-            <div class="lane-canvas daemon-stack">
-              <div
-                v-for="dm in phaseTimelineData.activeDaemons"
-                :key="dm.coreId"
-                class="daemon-bar"
-                :class="{ off: !dm.enabled }"
-                :style="{ width: dm.enabled ? `${phaseTimelineData.hwmX}%` : '18%' }"
-              >
-                CPU {{ dm.coreId }}: {{ dm.label }}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 单测结果多图表视图模式切换条 -->
-      <div v-if="chartRuns.length > 0" class="studio-chart-mode-bar">
-        <span class="scm-lbl">CHART DISPLAY MODE // 图表展示模式：</span>
-        <button
-          type="button"
-          class="scm-btn"
-          :class="{ active: manualChartMode === 'standard' }"
-          @click="manualChartMode = 'standard'"
-        >
-          [双联精测视图] ETP 直方分布 + 堆叠分解 + 逐轮轨迹/ECDF/箱线
-        </button>
-        <button
-          type="button"
-          class="scm-btn"
-          :class="{ active: manualChartMode === 'gallery' }"
-          @click="manualChartMode = 'gallery'"
-        >
-          [9类多图表画廊] 四宫格总览 / 簇状柱图 / 折线 / 箱线 / 热力 / 雷达 / 帕累托 (支持 SVG/PNG 导出)
-        </button>
-      </div>
-
-      <!-- 模式 B: 9 类多图表画廊对比模式 -->
-      <MultiChartGallery
-        v-if="chartRuns.length > 0 && manualChartMode === 'gallery'"
-        :rows="studioLedgerRows"
-        title="历史实测方案多类型科研图表对比台（支持一键导出 SVG 矢量图与 2× 高清 PNG）"
-      />
-
-      <!-- 模式 A: 双图并列可视化：左 = ETP 直方图 + 耗时分解堆叠图；右 = 逐轮折线 / ECDF / 箱线三合一 -->
-      <div class="charts-grid" v-else-if="chartRuns.length > 0">
-        <!-- 图 1：选中记录的 ETP 执行时间频率分布直方图 + 多配置耗时分解对比 -->
-        <div class="chart-card card">
-          <template v-if="singleRunEtpSvg && selectedRun">
-            <div class="sec-head">
-              <h3>执行时间频率分布剖面（ETP Histogram &amp; HWM 标尺）— {{ selectedRun.name }}</h3>
-            </div>
-            <div class="legend-row">
-              <span><i class="lg solo"></i> Solo 隔离分布</span>
-              <span><i class="lg net"></i> Co-Run 受扰分布</span>
-              <span><i class="lg hwm-mark"></i> HWM 上界 ({{ singleRunEtpSvg.cHwm }}ms)</span>
-            </div>
-            <svg :viewBox="`0 0 ${singleRunEtpSvg.W} ${singleRunEtpSvg.H}`" class="line-svg etp-inline-svg">
-              <rect
-                :x="singleRunEtpSvg.padL"
-                :y="singleRunEtpSvg.padT"
-                :width="singleRunEtpSvg.innerW"
-                :height="singleRunEtpSvg.innerH"
-                fill="#fbfdff"
-                stroke="#cbd5e1"
-              />
-              <g v-for="(yt, yi) in singleRunEtpSvg.yTicks" :key="'sy-' + yi">
-                <line :x1="singleRunEtpSvg.padL" :y1="yt.y" :x2="singleRunEtpSvg.W - singleRunEtpSvg.padR" :y2="yt.y" stroke="#e2e8f0" />
-                <text :x="singleRunEtpSvg.padL - 5" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" fill="#475569" font-family="Consolas, monospace">
-                  {{ yt.label }}
-                </text>
-              </g>
-              <g v-for="(xt, xi) in singleRunEtpSvg.xTicks" :key="'sx-' + xi">
-                <line :x1="xt.x" :y1="singleRunEtpSvg.padT" :x2="xt.x" :y2="singleRunEtpSvg.padT + singleRunEtpSvg.innerH" stroke="#edf2f7" />
-                <text :x="xt.x" :y="singleRunEtpSvg.H - 8" text-anchor="middle" font-size="9.5" fill="#334155" font-family="Consolas, monospace">
-                  {{ xt.label }}
-                </text>
-              </g>
-              <g v-for="b in singleRunEtpSvg.bars" :key="b.bi">
-                <rect v-if="b.sc > 0" :x="b.x" :y="b.yS" :width="b.w" :height="b.hS" fill="rgba(15, 118, 110, 0.78)" stroke="#0f766e" stroke-width="0.7" />
-                <rect v-if="b.cc > 0" :x="b.x" :y="b.yC" :width="b.w" :height="b.hC" fill="rgba(217, 119, 6, 0.76)" stroke="#b45309" stroke-width="0.7" />
-              </g>
-              <line :x1="singleRunEtpSvg.soloX" :y1="singleRunEtpSvg.padT" :x2="singleRunEtpSvg.soloX" :y2="singleRunEtpSvg.padT + singleRunEtpSvg.innerH" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="3 2" />
-              <text :x="singleRunEtpSvg.soloX + 3" :y="singleRunEtpSvg.padT - 5" font-size="9.5" fill="#0f766e" font-weight="700" font-family="Consolas, monospace">
-                T_solo {{ singleRunEtpSvg.sMean }}ms
-              </text>
-              <line :x1="singleRunEtpSvg.hwmX" :y1="singleRunEtpSvg.padT - 3" :x2="singleRunEtpSvg.hwmX" :y2="singleRunEtpSvg.padT + singleRunEtpSvg.innerH" stroke="#991b1b" stroke-width="2" />
-              <text :x="singleRunEtpSvg.hwmX - 3" :y="singleRunEtpSvg.padT - 5" text-anchor="end" font-size="9.5" fill="#991b1b" font-weight="700" font-family="Consolas, monospace">
-                HWM {{ singleRunEtpSvg.cHwm }}ms
-              </text>
-            </svg>
-          </template>
-
-          <div class="sec-head" :style="singleRunEtpSvg ? 'margin-top: 10px; padding-top: 8px; border-top: 1px dashed #cbd5e1;' : ''">
-            <h3>历史方案执行时间分解对比（T<sub>solo</sub> + O<sub>sched</sub> + ΔT<sub>net</sub>）</h3>
-          </div>
-          <div class="legend-row">
-            <span><i class="lg solo"></i> 单核基线 T<sub>solo</sub></span>
-            <span><i class="lg ovh"></i> 同步开销 O<sub>sched</sub></span>
-            <span><i class="lg net"></i> 净存储争用 ΔT<sub>net</sub></span>
-          </div>
-
-          <div class="stacked-bars">
-            <div
-              v-for="r in chartRuns"
-              :key="r.id"
-              class="bar-row"
-              :class="{ active: selectedRun?.id === r.id }"
-              @click="selectHistoryRun(r)"
-            >
-              <div class="bar-title">
-                <strong>{{ r.name }}</strong>
-                <span class="mono-num">
-                  {{ r.metrics.summary?.corun_mean_ms }} ms ·
-                  <em>IF {{ r.metrics.summary?.slowdown_ratio }}×</em>
-                  (ΔT +{{ r.metrics.summary?.net_delay_mean_ms }} ms)
+            <!-- 下半区：单视图聚焦切换（默认整洁 PMU 三线对比表，按需切换主从事务路径图，不再同屏堆叠两张拓扑框图） -->
+            <div class="sl-topo-bottom-dock">
+              <div class="stbd-head">
+                <div class="stbd-tabs">
+                  <button
+                    type="button"
+                    :class="{ active: topoSubTab === 'pmu_table' }"
+                    @click="topoSubTab = 'pmu_table'"
+                  >
+                    PMU 硬件计数器 Solo vs 并发对比表
+                  </button>
+                  <button
+                    type="button"
+                    :class="{ active: topoSubTab === 'master_slave' }"
+                    @click="topoSubTab = 'master_slave'"
+                  >
+                    主从总线架构与事务争用树 ({{ activePmuTopology.contended_components.length }}项交集)
+                  </button>
+                </div>
+                <span class="stbd-meta">
+                  {{ activePmuTopology.channel_classification }}
+                  <template v-if="activePmuTopology.first_bottleneck && activePmuTopology.first_bottleneck !== 'none'">
+                    · 首交点 <code>{{ activePmuTopology.first_bottleneck }}</code>
+                  </template>
                 </span>
               </div>
-              <div class="bar-track">
-                <div
-                  class="seg solo"
-                  :style="{ width: `${((r.metrics.summary?.solo_mean_ms || 0) / maxChartMs) * 100}%` }"
-                  :title="`Solo: ${r.metrics.summary?.solo_mean_ms} ms`"
-                ></div>
-                <div
-                  class="seg ovh"
-                  :style="{ width: `${((r.metrics.summary?.overhead_mean_ms || 0) / maxChartMs) * 100}%` }"
-                  :title="`空转开销 O: ${r.metrics.summary?.overhead_mean_ms} ms`"
-                ></div>
-                <div
-                  class="seg net"
-                  :style="{ width: `${((r.metrics.summary?.net_delay_mean_ms || 0) / maxChartMs) * 100}%` }"
-                  :title="`净多核干扰 ΔT: +${r.metrics.summary?.net_delay_mean_ms} ms`"
-                ></div>
-              </div>
-            </div>
-          </div>
-        </div>
 
-        <!-- 图 2：选中记录的逐轮多视图 (轨迹折线 / ECDF 阶梯曲线 / 四分位箱线散点) -->
-        <div class="chart-card card" v-if="roundSeriesSvg && selectedRun">
-          <div class="sec-head">
-            <h3>单次采样分布视图：{{ selectedRun.name }}</h3>
-            <div class="mini-subchart-tabs">
-              <button type="button" :class="{ active: singleRoundSubChart === 'trace' }" @click="singleRoundSubChart = 'trace'">
-                逐轮折线
-              </button>
-              <button type="button" :class="{ active: singleRoundSubChart === 'ecdf' }" @click="singleRoundSubChart = 'ecdf'">
-                阶梯 ECDF
-              </button>
-              <button type="button" :class="{ active: singleRoundSubChart === 'box' }" @click="singleRoundSubChart = 'box'">
-                双箱线散点
-              </button>
-              <button class="btn-xs" @click="exportSelectedCsv">导出 CSV</button>
-            </div>
-          </div>
+              <table v-if="topoSubTab === 'pmu_table'" class="sl-clean-table pmu-summary-tbl">
+                <thead>
+                  <tr>
+                    <th>性能计数器指标 (PMU Event)</th>
+                    <th>关联存储组件</th>
+                    <th class="num" style="width: 96px">单核 Solo</th>
+                    <th class="num" style="width: 96px">多核并发</th>
+                    <th class="num" style="width: 96px">变化幅度</th>
+                    <th style="width: 210px">组件使用程度</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in activePmuTopology.pmu_table" :key="row.event">
+                    <td><strong>{{ row.event }}</strong></td>
+                    <td class="muted-cell">{{ row.target_component }}</td>
+                    <td class="num">{{ row.solo }}</td>
+                    <td class="num"><strong>{{ row.corun }}</strong></td>
+                    <td class="num" :class="row.usage_pct >= 60 ? 'accent' : ''">
+                      {{ row.delta_pct >= 0 ? '+' : '' }}{{ row.delta_pct }}%
+                    </td>
+                    <td>
+                      <div class="stm-meter-cell">
+                        <div class="smz-line stm-bar">
+                          <div
+                            class="smz-fill"
+                            :class="tierOfUsagePct(row.usage_pct).level"
+                            :style="{ width: `${Math.min(100, row.usage_pct)}%` }"
+                          ></div>
+                        </div>
+                        <span class="str-tier-badge" :class="tierOfUsagePct(row.usage_pct).level">
+                          {{ row.usage_pct }}% {{ tierOfUsagePct(row.usage_pct).levelText.slice(0, 2) }}
+                        </span>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
 
-          <!-- 子视图 2-A: 逐轮配对轨迹折线 -->
-          <template v-if="singleRoundSubChart === 'trace'">
-            <div class="legend-row">
-              <span><i class="lg corun-line"></i> 并发耗时 T<sub>corun</sub></span>
-              <span><i class="lg solo-line"></i> 单核基线 T<sub>solo</sub></span>
-              <span><i class="lg trim-dot"></i> 去极值剔除样本</span>
-            </div>
-
-            <svg :viewBox="`0 0 ${roundSeriesSvg.W} ${roundSeriesSvg.H}`" class="line-svg">
-            <g v-for="(tk, i) in roundSeriesSvg.yTicks" :key="i">
-              <line
-                :x1="roundSeriesSvg.padL"
-                :y1="tk.y"
-                :x2="roundSeriesSvg.W - roundSeriesSvg.padR"
-                :y2="tk.y"
-                stroke="#e2e8f0"
-                stroke-width="1"
+              <PmuResourceDiagram
+                v-else
+                :topology="activePmuTopology"
+                title="片上主从总线架构 (SI/NSI) 与并发事务共享交集树"
               />
-              <text
-                :x="roundSeriesSvg.padL - 6"
-                :y="tk.y + 4"
-                text-anchor="end"
-                fill="#64748b"
-                font-size="10"
-                font-family="Consolas, monospace"
-              >
-                {{ tk.label }}
-              </text>
-            </g>
-
-            <polygon :points="roundSeriesSvg.areaPoints" fill="rgba(185, 28, 28, 0.10)" />
-
-            <path
-              :d="roundSeriesSvg.soloPath"
-              fill="none"
-              stroke="#0f766e"
-              stroke-width="2"
-              stroke-dasharray="5 3"
-            />
-            <path
-              :d="roundSeriesSvg.corunPath"
-              fill="none"
-              stroke="#b91c1c"
-              stroke-width="2.3"
-            />
-
-            <g v-for="nd in roundSeriesSvg.nodes" :key="nd.round">
-              <circle :cx="nd.cx" :cy="nd.cySolo" r="3.2" fill="#0f766e" />
-              <circle
-                :cx="nd.cx"
-                :cy="nd.cyCorun"
-                :r="nd.isTrimmed ? 5.5 : 3.8"
-                :fill="nd.isTrimmed ? '#fff' : '#b91c1c'"
-                :stroke="nd.isTrimmed ? '#b45309' : '#fff'"
-                :stroke-width="nd.isTrimmed ? 2.2 : 1.1"
-              >
-                <title>
-                  R{{ nd.round }}{{ nd.isTrimmed ? ' [TRIMMED]' : '' }}: Solo={{ nd.solo_ms }}ms, Co-run={{ nd.corun_ms }}ms, ΔT=+{{ nd.net_delay_ms }}ms
-                </title>
-              </circle>
-              <text
-                :x="nd.cx"
-                :y="roundSeriesSvg.H - 10"
-                text-anchor="middle"
-                fill="#475569"
-                font-size="10"
-                font-family="Consolas, monospace"
-              >
-                R{{ nd.round }}
-              </text>
-            </g>
-          </svg>
-          </template>
-
-          <!-- 子视图 2-B: 单次采样 Solo vs Co-Run 经验累积分布 ECDF -->
-          <template v-else-if="singleRoundSubChart === 'ecdf' && singleRoundDistSvg">
-            <div class="legend-row">
-              <span><i class="lg solo-line"></i> Solo 累积概率 F(t)</span>
-              <span><i class="lg corun-line"></i> Co-Run 累积概率 F(t)</span>
             </div>
-            <svg :viewBox="`0 0 ${singleRoundDistSvg.W} ${singleRoundDistSvg.H}`" class="line-svg">
-              <rect :x="singleRoundDistSvg.padL" :y="singleRoundDistSvg.padT" :width="singleRoundDistSvg.innerW" :height="singleRoundDistSvg.innerH" fill="#fbfdff" stroke="#cbd5e1" />
-              <line :x1="singleRoundDistSvg.padL" :y1="singleRoundDistSvg.yP50" :x2="singleRoundDistSvg.W - singleRoundDistSvg.padR" :y2="singleRoundDistSvg.yP50" stroke="#cbd5e1" stroke-dasharray="3 3" />
-              <text :x="singleRoundDistSvg.padL - 5" :y="singleRoundDistSvg.yP50 + 3.5" text-anchor="end" font-size="9.5" fill="#475569" font-family="Consolas, monospace">P50</text>
-              <line :x1="singleRoundDistSvg.padL" :y1="singleRoundDistSvg.yP95" :x2="singleRoundDistSvg.W - singleRoundDistSvg.padR" :y2="singleRoundDistSvg.yP95" stroke="#d97706" stroke-dasharray="4 2" />
-              <text :x="singleRoundDistSvg.padL - 5" :y="singleRoundDistSvg.yP95 + 3.5" text-anchor="end" font-size="9.5" fill="#b45309" font-family="Consolas, monospace">P95</text>
-              <g v-for="(xt, xi) in singleRoundDistSvg.xTicks" :key="xi">
-                <text :x="xt.x" :y="singleRoundDistSvg.H - 8" text-anchor="middle" font-size="9.5" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
-              </g>
-              <path :d="singleRoundDistSvg.soloEcdf" fill="none" stroke="#0f766e" stroke-width="2.2" />
-              <path :d="singleRoundDistSvg.corunEcdf" fill="none" stroke="#b91c1c" stroke-width="2.4" />
-            </svg>
-          </template>
-
-          <!-- 子视图 2-C: 单次采样 Solo vs Co-Run 水平四分位双箱线 + 采样散点图 -->
-          <template v-else-if="singleRoundDistSvg">
-            <div class="legend-row">
-              <span><i class="lg solo"></i> Solo 四分位箱体与各轮采样</span>
-              <span><i class="lg net"></i> Co-Run 四分位箱体与各轮采样</span>
-            </div>
-            <svg :viewBox="`0 0 ${singleRoundDistSvg.W} ${singleRoundDistSvg.H}`" class="line-svg">
-              <rect :x="singleRoundDistSvg.padL" :y="singleRoundDistSvg.padT" :width="singleRoundDistSvg.innerW" :height="singleRoundDistSvg.innerH" fill="#fbfdff" stroke="#cbd5e1" />
-              <g v-for="(xt, xi) in singleRoundDistSvg.xTicks" :key="xi">
-                <line :x1="xt.x" :y1="singleRoundDistSvg.padT" :x2="xt.x" :y2="singleRoundDistSvg.padT + singleRoundDistSvg.innerH" stroke="#e2e8f0" />
-                <text :x="xt.x" :y="singleRoundDistSvg.H - 8" text-anchor="middle" font-size="9.5" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
-              </g>
-              <g v-for="bx in singleRoundDistSvg.boxes" :key="bx.label">
-                <text :x="singleRoundDistSvg.padL + 6" :y="bx.cy - 18" font-size="10" font-weight="700" :fill="bx.color" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ bx.label }}</text>
-                <line :x1="bx.xMin" :y1="bx.cy" :x2="bx.xMax" :y2="bx.cy" stroke="#475569" stroke-width="1.4" />
-                <line :x1="bx.xMin" :y1="bx.cy - 8" :x2="bx.xMin" :y2="bx.cy + 8" stroke="#475569" stroke-width="1.4" />
-                <line :x1="bx.xMax" :y1="bx.cy - 8" :x2="bx.xMax" :y2="bx.cy + 8" stroke="#475569" stroke-width="1.4" />
-                <rect :x="bx.xQ1" :y="bx.cy - 11" :width="Math.max(3, bx.xQ3 - bx.xQ1)" height="22" :fill="bx.color" fill-opacity="0.18" :stroke="bx.color" stroke-width="1.4" />
-                <line :x1="bx.xMed" :y1="bx.cy - 11" :x2="bx.xMed" :y2="bx.cy + 11" :stroke="bx.color" stroke-width="2.4" />
-                <circle v-for="(d, di) in bx.dots" :key="di" :cx="d.x" :cy="d.y" r="3.2" :fill="bx.color" stroke="#fff" stroke-width="0.9">
-                  <title>{{ bx.label }}: {{ d.val }} ms</title>
-                </circle>
-              </g>
-            </svg>
-          </template>
-        </div>
-      </div>
-
-      <!-- 新增：精密计时剖面与观测高水位 (HWM) 数据明细表（点击任意行切换全部图形） -->
-      <div class="history-card card" v-if="timingProfileRows.length > 0">
-        <div class="sec-head">
-          <h3>执行时间剖面与观测高水位（HWM）统计明细表（点击行切换活动剖面）</h3>
-          <button
-            v-if="selectedRun && !selectedRun.is_demo"
-            class="btn-xs"
-            @click="showRawLog = !showRawLog"
-          >
-            {{ showRawLog ? '收起板端原始日志' : '查看板端编译与原始输出' }}
-          </button>
+          </div>
         </div>
 
-        <pre v-if="showRawLog && selectedRun" class="raw-log">{{ selectedRun.log || '(暂无日志)' }}</pre>
-
-        <div class="hwm-table-wrap">
-          <table class="hwm-table">
-            <thead>
-              <tr>
-                <th>实验配置方案</th>
-                <th>有效轮次</th>
-                <th>T<sub>solo</sub> (ms)</th>
-                <th>O<sub>sched</sub> (ms)</th>
-                <th>Mean (ms)</th>
-                <th>P95 (ms)</th>
-                <th>HWM 上界 (ms / IF<sub>max</sub>)</th>
-                <th>净争用 ΔT</th>
-                <th>去极值 IF</th>
-                <th>抖动 CV</th>
-                <th>p-value</th>
-                <th>状态</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="row in timingProfileRows"
-                :key="row.id"
-                :class="{ selected: selectedRun?.id === row.id }"
-                @click="selectHistoryRun(row.run)"
-              >
-                <td class="name-col">
-                  <strong>{{ row.name }}</strong>
-                  <span v-if="row.isDemo" class="demo-chip">REF</span>
-                </td>
-                <td class="num">{{ row.nLabel }}</td>
-                <td class="num">{{ row.soloMs }}</td>
-                <td class="num">{{ row.ovhMs }}</td>
-                <td class="num">{{ row.meanMs }}</td>
-                <td class="num" :title="`95% CI: ${row.p95Ci}`">{{ row.p95Ms }}</td>
-                <td class="num hwm-col">{{ row.hwmMs }} ({{ row.hwmIf }}×)</td>
-                <td class="num delta-col">+{{ row.netMs }} (+{{ row.netPct }}%)</td>
-                <td class="num"><strong>{{ row.ifTrim }}×</strong></td>
-                <td class="num">{{ row.cvPct }}</td>
-                <td class="num">{{ row.pVal }}</td>
-                <td>
-                  <span
-                    class="verdict-tag"
-                    :class="{ sig: row.sig, noisy: row.highJitter }"
-                    :title="
-                      row.sig
-                        ? '配对 t 检验显著且净争用延迟 ΔT ≥ 3.0%'
-                        : row.highJitter
-                          ? '净争用延迟 ΔT ≥ 3.0%，但轮间方差较大 (p ≥ 0.05)，建议增加配对轮次 N ≥ 6 或清理外部背景进程'
-                          : '净争用延迟幅度 < 3.0%（未显著或发生饱和掩蔽）'
-                    "
-                  >
-                    {{ row.sig ? 'SIGNIFICANT' : row.highJitter ? 'HIGH JITTER' : 'MASKED' }}
-                  </span>
-                </td>
-                <td>
-                  <button class="btn-del-xs" @click.stop="removeRun(row.run)" title="移除记录">✕</button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+        <!-- ===== 舞台视图 4：参数规律与十类论文图表 ===== -->
+        <div v-else-if="stageView === 'charts'" class="sl-padded-stage">
+          <ParamImpactExplorer
+            :llc-kb="boardLlcKb"
+            :bg-cores="Math.max(1, boardCores - 1)"
+            :active-interferers="interferers"
+            :measured-rows="studioLedgerRows"
+            @apply-recommended="handleApplyRecommendedFromChart"
+            @send-param-sweep="handleSendParamSweepToBatch"
+          />
+          <div v-if="studioLedgerRows.length > 0" style="margin-top: 18px">
+            <MultiChartGallery :rows="studioLedgerRows" title="历史实测记录十类科研图表与 SVG / PNG 导出" />
+          </div>
         </div>
-      </div>
+
+        <!-- ===== 舞台视图 5：板端命令行 ===== -->
+        <div v-else class="sl-padded-stage">
+          <LinuxCliConsole
+            :board="currentBoard"
+            :board-id="selectedBoardId"
+            :rounds="rounds"
+            :collect-pmu="collectPmu"
+            :victim="victim"
+            :interferers="interferers"
+            @run-triggered="reloadCatalogForBoard"
+          />
+        </div>
+      </section>
     </div>
-    </template>
 
-    <!-- Tab 2: M 款受测程序 × N 组干扰配置/参数扫描 批量矩阵注入与板端批跑台 -->
-    <BatchRunnerPanel
-      v-else-if="studioTab === 'batch'"
-      v-model:queued-configs="batchQueue"
-      :board-id="selectedBoardId"
-      :board-name="currentBoard?.name || '嵌入式开发板'"
-      :llc-kb="boardLlcKb"
-      :total-cores="boardCores"
-      @apply-config="handleApplyTunedConfig"
-      @open-workbook="studioTab = 'workbook'"
-    />
+    <!-- ==================== 其余子模块：全幅连续工作区容器 ==================== -->
+    <div v-else class="sl-subpage-wrap">
+      <BatchRunnerPanel
+        v-if="studioTab === 'batch'"
+        v-model:queued-configs="batchQueue"
+        :board-id="selectedBoardId"
+        :board-name="currentBoard?.name || '嵌入式开发板'"
+        :llc-kb="boardLlcKb"
+        :total-cores="boardCores"
+        :saved-schemes="savedSchemesList"
+        @apply-config="handleApplyTunedConfig"
+        @open-workbook="studioTab = 'workbook'"
+        @save-queue-scheme="handleSaveBatchQueueScheme"
+        @open-scheme-library="showSchemeDrawer = !showSchemeDrawer"
+        @edit-program="jumpToEditProgramInLibrary"
+      />
 
-    <!-- Tab 3: C 程序基准库多选与四框架多核干扰自动调参面板 -->
-    <AutoTunePanel
-      v-else-if="studioTab === 'autotune'"
-      :board-id="selectedBoardId"
-      :board-name="currentBoard?.name || '嵌入式开发板'"
-      :llc-kb="boardLlcKb"
-      :total-cores="boardCores"
-      :initial-mode="selectedAutoTuneMode"
-      @apply-config="handleApplyTunedConfig"
-      @send-suite-to-batch="handleSendSuiteToBatch"
-    />
+      <AutoTunePanel
+        v-else-if="studioTab === 'autotune'"
+        :board-id="selectedBoardId"
+        :board-name="currentBoard?.name || '嵌入式开发板'"
+        :llc-kb="boardLlcKb"
+        :total-cores="boardCores"
+        :initial-mode="selectedAutoTuneMode"
+        :initial-edit-prog-key="pendingEditProgKey"
+        :return-tab-label="editReturnTabLabel"
+        @clear-edit-prog="pendingEditProgKey = ''"
+        @return-from-edit="handleReturnFromProgramEdit"
+        @apply-config="handleApplyTunedConfig"
+        @send-suite-to-batch="handleSendSuiteToBatch"
+        @save-suite-scheme="handleSaveAutoTuneSuiteScheme"
+        @apply-victim-program="handleApplyVictimFromLibrary"
+      />
 
-    <!-- Tab 4: 多核执行时间剖面 (ETP / Boxplot / Swimlane)、HEM 归因与统计评估中心 -->
-    <PaperAnalyticsPanel
-      v-else-if="studioTab === 'analytics'"
-      :board-id="selectedBoardId"
-      :board-name="currentBoard?.name || '嵌入式开发板'"
-      @launch-framework-autotune="handleLaunchFrameworkAutoTune"
-    />
+      <MultiBoardScenarioPanel
+        v-else-if="studioTab === 'multiboard'"
+        :boards="boards"
+        :default-board-id="selectedBoardId"
+        :programs="cLibraryPrograms"
+      />
 
-    <!-- Tab 5: 跨模块统一实验数据总库、多维透视整理、A/B 差分与五格式导出工作簿 -->
-    <DataWorkbookPanel
-      v-else-if="studioTab === 'workbook'"
-      :board-id="selectedBoardId"
-      :board-name="currentBoard?.name || '嵌入式开发板'"
-      @apply-config="handleApplyTunedConfig"
-      @enqueue-batch="handleEnqueueFromWorkbook"
-    />
+      <PaperAnalyticsPanel
+        v-else-if="studioTab === 'analytics'"
+        :board-id="selectedBoardId"
+        :board-name="currentBoard?.name || '嵌入式开发板'"
+        @launch-framework-autotune="handleLaunchFrameworkAutoTune"
+      />
 
-    <!-- Tab 6: Linux CLI 命令行接口与等价 gcc/taskset/perf 命令控制台 -->
-    <div v-else class="card">
+      <DataWorkbookPanel
+        v-else-if="studioTab === 'workbook'"
+        :board-id="selectedBoardId"
+        :board-name="currentBoard?.name || '嵌入式开发板'"
+        @apply-config="handleApplyTunedConfig"
+        @enqueue-batch="handleEnqueueFromWorkbook"
+      />
+
       <LinuxCliConsole
+        v-else
         :board="currentBoard"
         :board-id="selectedBoardId"
         :rounds="rounds"
@@ -2957,283 +6598,2999 @@ function exportSelectedCsv() {
 </template>
 
 <style scoped>
-.card { background: #ffffff; border-radius: 4px; padding: 14px 16px; box-shadow: none; border: 1px solid #cfd7e3; margin-bottom: 14px; }
-.studio-hero { background: #ffffff; border-top: 3px solid #1e3a5f; }
-.inst-eyebrow { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: #64748b; margin-bottom: 3px; }
-.hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
-.hero-top h2 { font-size: 18px; color: #0f172a; margin-bottom: 4px; font-weight: 700; }
-.hero-sub { font-size: 12.5px; color: #475569; max-width: 760px; line-height: 1.5; }
-.hero-sub code { background: #f1f5f9; border: 1px solid #cbd5e1; padding: 0 5px; border-radius: 2px; font-family: 'Consolas', monospace; color: #0f172a; }
-.hero-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.card { background: #fcfdfd; border-radius: 3px; padding: 16px 18px; box-shadow: none; border: 1px solid #cfd8e1; margin-bottom: 16px; }
+.studio-hero { background: #fcfdfd; border-top: 2px solid #2f5568; padding: 15px 18px; }
+.inst-eyebrow { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; color: #566473; margin-bottom: 2px; }
+.hero-top { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; }
+.hero-top h2 { font-size: 18px; color: #1f2a36; margin: 0; font-weight: 700; }
+.hero-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
-.verdict-tag.noisy { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
-.mode-tabs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 12px; }
-@media (max-width: 1440px) { .mode-tabs { grid-template-columns: repeat(3, 1fr); } }
-@media (max-width: 820px) { .mode-tabs { grid-template-columns: 1fr; } }
-.btn-cli-toggle { background: #0f172a; color: #38bdf8; border: 1px solid #334155; padding: 7px 11px; border-radius: 3px; font-size: 12px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', monospace; }
-.btn-cli-toggle.active { background: #38bdf8; color: #0f172a; border-color: #38bdf8; }
-.inline-cli-card { padding: 10px 12px; background: #0f172a; border-color: #1e293b; }
-.drawer-mode-switch { display: inline-flex; border: 1px solid #334155; border-radius: 2px; overflow: hidden; }
-.dm-btn { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 11px; font-weight: 700; padding: 4px 9px; background: #0f172a; color: #94a3b8; border: 0; cursor: pointer; }
-.dm-btn.active { background: #38bdf8; color: #0f172a; }
-.asm-live-btn { border-color: #f472b6 !important; color: #f9a8d4 !important; }
-.q-badge { font-style: normal; font-size: 10.5px; background: #0284c7; color: #ffffff; padding: 1px 6px; border-radius: 2px; margin-left: 5px; font-family: 'Consolas', monospace; }
-.btn-queue { background: #f0f9ff; color: #0c4a6e; border: 1px solid #38bdf8; padding: 7px 12px; border-radius: 3px; font-size: 12.5px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.btn-queue:hover { background: #e0f2fe; border-color: #0284c7; }
-.pmu-chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #1e293b; font-weight: 600; cursor: pointer; background: #f8fafc; border: 1px solid #cbd5e1; padding: 5px 9px; border-radius: 3px; }
-.paper-sub-strip { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 9px 14px; font-size: 12px; color: #1e293b; background: #f8fafc; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.pss-tag { background: #e2e8f0; color: #1e293b; font-weight: 700; padding: 2px 7px; border-radius: 2px; font-size: 10.5px; font-family: 'Consolas', monospace; letter-spacing: 0.4px; }
-.pss-tag.pmu { background: #dbeafe; color: #1e3a8a; }
-.steady-chip { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 2px; background: #fee2e2; color: #991b1b; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.steady-chip.pass { background: #dcfce7; color: #166534; }
-.mode-tab-btn { text-align: left; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #94a3b8; border-radius: 3px; padding: 8px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; transition: all 0.14s; }
-.mode-tab-btn:hover { border-color: #64748b; background: #f1f5f9; }
-.mode-tab-btn.active { background: #162231; border-color: #162231; border-left-color: #38bdf8; color: #f8fafc; }
-.mt-title { font-size: 12.5px; font-weight: 700; color: inherit; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.mt-desc { font-size: 11px; color: #64748b; }
-.mode-tab-btn.active .mt-desc { color: #cbd5e1; }
+.rvs-tab-strip { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; background: #e6ecf1; border: 1px solid #c7d2dc; padding: 4px 5px 0 5px; border-radius: 3px; }
+.rvs-tab-btn { background: transparent; border: 1px solid transparent; border-bottom: none; padding: 7px 14px; font-size: 13px; font-weight: 600; color: #4a5968; cursor: pointer; border-radius: 3px 3px 0 0; display: inline-flex; align-items: center; gap: 5px; }
+.rvs-tab-btn:hover { background: #eef3f6; color: #1f2a36; }
+.rvs-tab-btn.active { background: #fcfdfd; border-color: #c7d2dc; border-top: 2px solid #2f5568; color: #1f2a36; font-weight: 700; margin-bottom: -1px; padding-bottom: 8px; }
 
-.cs-hw-summary { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: #334155; }
-.cs-hw-summary code { background: #f1f5f9; border: 1px solid #cbd5e1; color: #0f172a; padding: 1px 6px; border-radius: 2px; font-weight: 600; font-family: 'Consolas', monospace; }
-.ok-toast-box { margin-top: 10px; background: #f0fdf4; color: #166534; border: 1px solid #86efac; padding: 7px 12px; border-radius: 3px; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; }
-.ok-toast-box button { background: none; border: none; color: #166534; cursor: pointer; font-size: 14px; }
+.quick-utility-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 11px 16px; background: #f4f7fa; }
+.qu-presets { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-.btn-demo { background: #f8fafc; color: #1e3a5f; border: 1px solid #94a3b8; padding: 7px 12px; border-radius: 3px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
-.btn-demo:hover { background: #eef2f6; }
-.btn-code { background: #fff; color: #1e293b; border: 1px solid #94a3b8; padding: 7px 12px; border-radius: 3px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
-.btn-code:hover { background: #f8fafc; }
-.btn-launch { background: #1e3a5f; color: #fff; border: 1px solid #1e3a5f; padding: 7px 15px; border-radius: 3px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
-.btn-launch:hover:not(:disabled) { background: #152a45; }
-.btn-launch:disabled { background: #94a3b8; border-color: #94a3b8; cursor: not-allowed; }
+.verdict-tag.noisy { background: #f5f1e8; color: #6e522c; border: 1px solid #d5c6a9; }
+.btn-cli-toggle { background: #f2f5f9; color: #2b3440; border: 1px solid #bcc6d4; padding: 5px 10px; border-radius: 2px; font-size: 11.5px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', monospace; }
+.btn-cli-toggle.active { background: #364152; color: #f8fafc; border-color: #364152; }
+.inline-cli-card { padding: 10px 12px; background: #262c35; border-color: #3a4350; }
+.drawer-mode-switch { display: inline-flex; border: 1px solid #4b5563; border-radius: 2px; overflow: hidden; }
+.dm-btn { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 11px; font-weight: 700; padding: 4px 9px; background: #262c35; color: #cbd5e1; border: 0; cursor: pointer; }
+.dm-btn.active { background: #4a6585; color: #ffffff; }
+.asm-live-btn { border-color: #7c93b0 !important; color: #dbe5f0 !important; }
+.q-badge { font-style: normal; font-size: 10px; background: #2b4c7e; color: #ffffff; padding: 0 5px; border-radius: 2px; font-family: 'Consolas', monospace; }
+.btn-queue { background: #f2f5f9; color: #2b4c7e; border: 1px solid #b8c7db; padding: 5px 10px; border-radius: 2px; font-size: 11.5px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.btn-queue:hover { background: #e6edf5; border-color: #2b4c7e; }
+.pmu-chk { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: #2b3440; font-weight: 600; cursor: pointer; background: #f4f6f9; border: 1px solid #c8d1dd; padding: 4px 8px; border-radius: 2px; }
+.paper-sub-strip { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 8px 13px; font-size: 11.5px; color: #2b3440; background: #f4f6f9; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.pss-tag { background: #e2e7ee; color: #2b3440; font-weight: 700; padding: 2px 7px; border-radius: 2px; font-size: 10px; font-family: 'Consolas', monospace; letter-spacing: 0.4px; }
+.pss-tag.pmu { background: #e4ebf4; color: #2b4c7e; }
+.steady-chip { font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 2px; background: #f3e9e8; color: #7f2d2a; border: 1px solid #dfc5c2; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.steady-chip.pass { background: #ebf3f1; color: #2d5e56; border-color: #bfd6d1; }
 
-.config-strip { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 12px; padding-top: 12px; border-top: 1px solid #e2e8f0; }
-.cs-field { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #334155; font-weight: 600; }
-.cs-field.grow { flex: 1; min-width: 220px; }
+.cs-hw-summary { display: flex; gap: 16px; flex-wrap: wrap; font-size: 11.5px; color: #374151; }
+.cs-hw-summary code { background: #f2f5f9; border: 1px solid #cbd5e1; color: #1f2937; padding: 1px 6px; border-radius: 2px; font-weight: 600; font-family: 'Consolas', monospace; }
+.ok-toast-box { margin-top: 9px; background: #eef3f2; color: #2d5450; border: 1px solid #bed2ce; padding: 6px 11px; border-radius: 2px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; }
+.ok-toast-box button { background: none; border: none; color: #2d5450; cursor: pointer; font-size: 13px; }
+
+.btn-demo { background: #f4f6f9; color: #2b3440; border: 1px solid #bcc6d4; padding: 5px 10px; border-radius: 2px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.btn-demo:hover { background: #e8edf3; }
+.btn-code { background: #fbfcfd; color: #2b3440; border: 1px solid #bcc6d4; padding: 5px 10px; border-radius: 2px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.btn-code:hover { background: #f1f4f8; }
+.btn-launch { background: #2f5568; color: #ffffff; border: 1px solid #244352; padding: 5px 13px; border-radius: 2px; font-size: 11.5px; font-weight: 700; cursor: pointer; }
+.btn-launch:hover:not(:disabled) { background: #234150; }
+.btn-launch:disabled { background: #9aa5b4; border-color: #9aa5b4; cursor: not-allowed; }
+
+.config-strip { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 9px; padding-top: 9px; border-top: 1px solid #dde3ec; }
+.cs-field { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #374151; font-weight: 600; }
+.cs-field.grow { flex: 1; min-width: 210px; }
 .cs-field.grow input { flex: 1; }
-.cs-field select, .cs-field input { padding: 5px 9px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 12.5px; background: #fff; color: #0f172a; }
+.cs-field select, .cs-field input { padding: 4px 8px; border: 1px solid #c5cedb; border-radius: 2px; font-size: 12px; background: #ffffff; color: #1f2937; }
 
-.err-box { margin-top: 10px; background: #fef2f2; color: #991b1b; border: 1px solid #fca5a5; padding: 8px 12px; border-radius: 3px; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; }
-.load-warn-box { margin-top: 10px; background: #fffbeb; color: #92400e; border: 1px solid #fcd34d; padding: 8px 12px; border-radius: 3px; font-size: 12px; line-height: 1.5; }
-.load-warn-box a { color: #1e3a8a; font-weight: 700; }
-.err-box button { background: none; border: none; color: #991b1b; cursor: pointer; font-size: 14px; }
+.err-box { margin-top: 9px; background: #f6eceb; color: #7f2d2a; border: 1px solid #ddbdbc; padding: 7px 11px; border-radius: 2px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; }
+.load-warn-box { margin-top: 9px; background: #f5f2eb; color: #5c4b2e; border: 1px solid #d8ceb8; padding: 7px 11px; border-radius: 2px; font-size: 11.5px; line-height: 1.5; }
+.load-warn-box a { color: #2b4c7e; font-weight: 700; }
+.err-box button { background: none; border: none; color: #7f2d2a; cursor: pointer; font-size: 13px; }
 
-.presets-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 14px; background: #f8fafc; }
-.p-title { font-size: 12px; color: #334155; font-weight: 700; }
-.p-title code { background: #fff; border: 1px solid #cbd5e1; color: #0f172a; padding: 1px 5px; border-radius: 2px; font-family: 'Consolas', monospace; }
-.p-list { display: flex; gap: 6px; flex-wrap: wrap; }
-.preset-btn { background: #fff; border: 1px solid #cbd5e1; padding: 4px 10px; border-radius: 3px; font-size: 11.5px; cursor: pointer; color: #1e293b; font-weight: 500; transition: all 0.12s; }
-.preset-btn:hover { background: #1e3a5f; color: #fff; border-color: #1e3a5f; }
+.presets-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 13px; background: #f4f6f9; }
+.p-title { font-size: 11.5px; color: #374151; font-weight: 700; }
+.p-title code { background: #fbfcfd; border: 1px solid #c8d1dd; color: #1f2937; padding: 1px 5px; border-radius: 2px; font-family: 'Consolas', monospace; }
+.p-list { display: flex; gap: 5px; flex-wrap: wrap; }
+.preset-btn { background: #fbfcfd; border: 1px solid #c5cedb; padding: 3px 9px; border-radius: 2px; font-size: 11px; cursor: pointer; color: #2b3440; font-weight: 500; transition: all 0.12s; }
+.preset-btn:hover { background: #2b4c7e; color: #ffffff; border-color: #2b4c7e; }
 
-/* 可展开的八类干扰代码机理图解库 */
-.atlas-card { padding: 10px 14px; background: #ffffff; }
-.atlas-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* 可展开的干扰代码机理图解库 */
+.atlas-card { padding: 9px 13px; background: #fbfcfd; }
+.atlas-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .atlas-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.atlas-title { font-size: 12px; color: #0f172a; font-weight: 700; }
-.atlas-pills { display: flex; gap: 5px; flex-wrap: wrap; }
-.atlas-pill { background: #f8fafc; border: 1px solid #cbd5e1; color: #334155; font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 3px; cursor: pointer; transition: all 0.12s; }
-.atlas-pill:hover { border-color: #1e3a5f; color: #1e3a5f; }
-.btn-atlas-toggle { background: #f1f5f9; border: 1px solid #94a3b8; color: #1e293b; font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 3px; cursor: pointer; white-space: nowrap; }
-.btn-atlas-toggle:hover { background: #e2e8f0; }
-.atlas-body { margin-top: 10px; padding-top: 10px; border-top: 1px solid #e2e8f0; }
-.atlas-apply-strip { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #334155; background: #f8fafc; border: 1px solid #e2e8f0; padding: 6px 10px; border-radius: 3px; }
-.atlas-apply-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.btn-apply-core { background: #1e3a5f; color: #fff; border: none; border-radius: 2px; padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.btn-apply-core:hover { background: #0f172a; }
+.atlas-title { font-size: 11.5px; color: #1f2937; font-weight: 700; }
+.atlas-pills { display: flex; gap: 4px; flex-wrap: wrap; }
+.atlas-pill { background: #f4f6f9; border: 1px solid #c8d1dd; color: #374151; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 2px; cursor: pointer; transition: all 0.12s; }
+.atlas-pill:hover { border-color: #2b4c7e; color: #2b4c7e; }
+.atlas-right-btns { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.btn-atlas-toggle { background: #f2f5f9; border: 1px solid #b8c2cf; color: #2b3440; font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 2px; cursor: pointer; white-space: nowrap; }
+.btn-atlas-toggle:hover { background: #e5ebf2; }
+.btn-atlas-toggle.impact { background: #eaeff6; border-color: #b8c7db; color: #2b4c7e; }
+.btn-atlas-toggle.impact.active { background: #2b4c7e; border-color: #2b4c7e; color: #ffffff; }
+.atlas-body { margin-top: 9px; padding-top: 9px; border-top: 1px solid #dde3ec; }
+.atlas-apply-strip { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11.5px; color: #374151; background: #f4f6f9; border: 1px solid #d5dde7; padding: 6px 10px; border-radius: 2px; }
+.atlas-spec-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.atlas-rec-inline { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 10.5px; font-weight: 700; color: #2b4c7e; background: #eaeff6; border: 1px solid #b9c8dc; padding: 1px 7px; border-radius: 2px; font-variant-numeric: tabular-nums; }
+.atlas-range-inline { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 10.5px; color: #2b3440; background: #e8ecf2; border: 1px solid #cbd5e1; padding: 1px 7px; border-radius: 2px; font-variant-numeric: tabular-nums; }
+.rounds-num-inp { width: 62px; font-family: 'Consolas', monospace; font-weight: 700; font-variant-numeric: tabular-nums; }
+.atlas-apply-btns { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.btn-apply-core { background: #2b4c7e; color: #ffffff; border: none; border-radius: 2px; padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.btn-apply-core:hover { background: #203a61; }
 
-.composer-grid { display: grid; grid-template-columns: 440px 1fr; gap: 14px; align-items: start; }
-.sec-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; flex-wrap: wrap; }
-.sec-head h3 { font-size: 14px; color: #0f172a; font-weight: 700; }
-.hw-tag { font-size: 11px; background: #f1f5f9; border: 1px solid #cbd5e1; color: #1e293b; padding: 2px 7px; border-radius: 2px; font-weight: 600; font-family: 'Consolas', monospace; }
+.composer-grid { display: grid; grid-template-columns: 430px 1fr; gap: 12px; align-items: start; }
+.sec-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 9px; gap: 8px; flex-wrap: wrap; }
+.sec-head h3 { font-size: 13.5px; color: #1f2937; font-weight: 700; }
+.hw-tag { font-size: 10.5px; background: #f2f5f9; border: 1px solid #c8d1dd; color: #2b3440; padding: 2px 7px; border-radius: 2px; font-weight: 600; font-family: 'Consolas', monospace; }
 
-.soc-svg { width: 100%; height: auto; display: block; border-radius: 3px; }
-.formula-tip { margin-top: 10px; background: #f8fafc; border: 1px solid #d5dbe3; border-left: 3px solid #1e3a5f; border-radius: 2px; padding: 8px 10px; font-size: 11.5px; color: #334155; display: flex; flex-direction: column; gap: 2px; }
-.math-line { font-family: 'Consolas', monospace; font-weight: 700; color: #0f172a; }
+.soc-svg { width: 100%; height: auto; display: block; border-radius: 2px; }
+.interactive-topo-svg .topo-node { cursor: pointer; transition: opacity 0.14s ease; }
+.interactive-topo-svg .topo-node:hover rect { stroke-width: 2.3; }
+.btn-topo-reset {
+  background: #eaeff6;
+  border: 1px solid #b8c8dd;
+  color: #2b4c7e;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.btn-topo-reset:hover { background: #2b4c7e; color: #ffffff; }
+.topo-guide-strip {
+  background: #eef2f7;
+  border: 1px solid #d4dde8;
+  border-radius: 2px;
+  padding: 5px 9px;
+  margin-bottom: 7px;
+  font-size: 11.5px;
+  color: #334155;
+}
+.topo-action-box {
+  margin-top: 8px;
+  background: #eef3f9;
+  border: 1px solid #b8c9e0;
+  border-left: 3px solid #2b4c7e;
+  border-radius: 2px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.topo-action-box .tab-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.8px;
+  color: #1f2937;
+}
+.topo-action-box .tab-sub {
+  font-size: 11.3px;
+  color: #475569;
+}
+.topo-action-box .tab-btns {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.topo-action-box .btn-xs.primary {
+  background: #2b4c7e;
+  border-color: #2b4c7e;
+  color: #ffffff;
+}
+.topo-res-bars {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid #d5dde8;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.trb-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  color: #334155;
+}
+.trb-header span {
+  font-size: 10.5px;
+  color: #64748b;
+}
+.trb-item {
+  background: #f5f7fa;
+  border: 1px solid #d4dde8;
+  border-radius: 2px;
+  padding: 6px 8px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.trb-item:hover,
+.trb-item.active {
+  background: #eaf0f8;
+  border-color: #2b4c7e;
+}
+.trb-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 11.3px;
+}
+.trb-name {
+  font-weight: 700;
+  color: #1f2937;
+}
+.trb-first-tag {
+  font-style: normal;
+  font-size: 10px;
+  background: #f5eceb;
+  color: #7f3b36;
+  border: 1px solid #dfc2bf;
+  padding: 0 5px;
+  border-radius: 2px;
+  margin-left: 5px;
+}
+.trb-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  font-size: 11px;
+}
+.trb-meta small {
+  color: #64748b;
+  font-size: 10.2px;
+}
+.trb-meta strong.low { color: #2e6258; }
+.trb-meta strong.mid { color: #7c5829; }
+.trb-meta strong.high { color: #7f3b36; }
+.trb-track {
+  height: 7px;
+  background: #e2e8f0;
+  border-radius: 2px;
+  overflow: hidden;
+}
+.trb-fill {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.2s ease;
+}
+.trb-fill.low { background: #3d6b66; }
+.trb-fill.mid { background: #876240; }
+.trb-fill.high { background: #7f3b36; }
+.core0-box.topo-focused,
+.ic-card.topo-focused {
+  box-shadow: 0 0 0 2px rgba(43, 76, 126, 0.28);
+  border-color: #2b4c7e;
+}
+.formula-tip { margin-top: 9px; background: #f4f6f9; border: 1px solid #d2dae5; border-left: 3px solid #4a6585; border-radius: 2px; padding: 7px 10px; font-size: 11px; color: #374151; display: flex; flex-direction: column; gap: 2px; }
+.math-line { font-family: 'Consolas', monospace; font-weight: 700; color: #1f2937; }
 .formula-tip small { color: #64748b; }
 
-/* 逐核编排器 */
-.core0-box { background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid #0f766e; border-radius: 3px; padding: 10px 12px; margin-bottom: 10px; }
-.c-head { margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-.btn-vis-all { background: #f8fafc; border: 1px solid #94a3b8; color: #1e293b; font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 3px; cursor: pointer; }
-.btn-vis-all:hover { background: #e2e8f0; }
-.btn-vis-toggle { background: #f8fafc; border: 1px solid #94a3b8; color: #1e293b; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 3px; cursor: pointer; white-space: nowrap; }
-.btn-vis-toggle.open { background: #1e3a5f; border-color: #1e3a5f; color: #fff; }
-.btn-vis-toggle.victim { background: #f0fdfa; border-color: #5eead4; color: #0f766e; }
-.btn-vis-toggle.victim.open { background: #0f766e; border-color: #0f766e; color: #fff; }
-.core-pill { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 2px; background: #1e293b; color: #fff; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.core-pill.victim { background: #0f766e; color: #fff; }
-.core-pill.off { background: #e2e8f0; color: #64748b; }
+/* 逐核编排器：增大字号与留白，减少挤压感 */
+.core0-box { background: #f5f8f9; border: 1px solid #c7d3dd; border-left: 3px solid #386b5e; border-radius: 3px; padding: 12px 14px; margin-bottom: 12px; }
+.c-head { margin-bottom: 9px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.c0-lib-import-sel {
+  margin-left: auto;
+  padding: 3px 8px;
+  border: 1px solid #b5cbc5;
+  border-radius: 2px;
+  background: #ffffff;
+  color: #264d43;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.c0-lib-import-sel:hover { border-color: #386b5e; }
+.btn-vis-all { background: #f4f7f9; border: 1px solid #b8c4d0; color: #2b3440; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 2px; cursor: pointer; }
+.btn-vis-all:hover { background: #e7eef3; }
+.btn-vis-toggle { background: #f4f7f9; border: 1px solid #b8c4d0; color: #2b3440; font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 2px; cursor: pointer; white-space: nowrap; }
+.btn-vis-toggle.open { background: #2f5568; border-color: #2f5568; color: #ffffff; }
+.btn-vis-toggle.victim { background: #ecf4f1; border-color: #b7cec8; color: #295248; }
+.btn-vis-toggle.victim.open { background: #386b5e; border-color: #386b5e; color: #ffffff; }
+.core-pill { display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 2px; background: #2f5568; color: #ffffff; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.core-pill.victim { background: #386b5e; color: #ffffff; }
+.core-pill.off { background: #e2e7ee; color: #64748b; }
 
-.c0-grid { display: grid; grid-template-columns: 1fr 120px 110px; gap: 10px; }
-.fg { display: flex; flex-direction: column; gap: 3px; }
-.fg label { font-size: 11px; color: #475569; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
-.fg select, .fg input { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 12px; background: #fff; color: #0f172a; }
+.c0-grid { display: grid; grid-template-columns: 1.35fr 1fr 0.8fr; gap: 12px; align-items: start; }
+.fg { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.fg label { font-size: 12px; color: #334155; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: wrap; }
+.fg select, .fg input { padding: 6px 9px; border: 1px solid #c5cedb; border-radius: 2px; font-size: 12.8px; background: #ffffff; color: #1f2937; font-variant-numeric: tabular-nums; }
+.fg select:disabled, .fg input:disabled, .param-disabled-inp { background: #eef1f5; color: #64748b; cursor: not-allowed; }
+.param-chip-pair { display: inline-flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+.param-rec-chip { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 10.5px; font-weight: 600; color: #2b4c7e; background: #eaeff6; border: 1px solid #c7d5e8; padding: 0 6px; border-radius: 2px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.param-range-chip { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 10.5px; font-weight: 600; color: #475569; background: #ebeef3; border: 1px solid #cfd6e0; padding: 0 6px; border-radius: 2px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.btn-rec-reset { background: #eaeff6; border: 1px solid #bccbe0; color: #2b4c7e; font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 2px; cursor: pointer; white-space: nowrap; }
+.btn-rec-reset:hover { background: #2b4c7e; border-color: #2b4c7e; color: #ffffff; }
+.param-sub-row { display: flex; align-items: center; justify-content: space-between; gap: 5px; flex-wrap: wrap; margin-top: 3px; }
+.param-rec-hint { font-size: 10.5px; color: #64748b; line-height: 1.4; font-variant-numeric: tabular-nums; }
 
-.bg-cores-list { display: flex; flex-direction: column; gap: 8px; }
-.ic-card { border: 1px solid #cfd7e3; border-left: 3px solid #b91c1c; border-radius: 3px; padding: 9px 12px; background: #ffffff; }
-.ic-card.disabled { background: #f8fafc; opacity: 0.76; }
-.ic-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-.ic-switch { display: flex; align-items: center; gap: 6px; cursor: pointer; }
-.prim-select { flex: 1; min-width: 220px; padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 12px; font-weight: 600; background: #fff; color: #0f172a; }
+.bg-cores-list { display: flex; flex-direction: column; gap: 10px; }
+.ic-card { border: 1px solid #cfd6e0; border-left: 3px solid #2b4c7e; border-radius: 3px; padding: 11px 14px; background: #fbfcfd; }
+.ic-card.disabled { background: #f4f6f9; border-left-color: #c5cedb; opacity: 0.82; }
+.ic-top { display: flex; justify-content: space-between; align-items: center; gap: 9px; flex-wrap: wrap; }
+.ic-switch { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.prim-select { flex: 1; min-width: 210px; padding: 6px 10px; border: 1px solid #c5cedb; border-radius: 2px; font-size: 12.8px; font-weight: 600; background: #ffffff; color: #1f2937; }
 
-.ic-params { display: grid; grid-template-columns: 1.2fr 1.1fr 1fr; gap: 10px; margin-top: 8px; }
-.quick-mults { display: inline-flex; gap: 3px; }
-.quick-mults button { background: #f1f5f9; color: #1e3a5f; border: 1px solid #cbd5e1; border-radius: 2px; font-size: 10px; padding: 1px 5px; cursor: pointer; font-family: 'Consolas', monospace; }
+.ic-params { display: grid; grid-template-columns: 1.2fr 1.1fr 1fr; gap: 12px; margin-top: 10px; }
+.ic-params.ic-params-4col { grid-template-columns: 1.15fr 1.15fr 1.05fr 0.95fr; align-items: start; }
+@media (max-width: 1360px) {
+  .ic-params.ic-params-4col { grid-template-columns: 1fr 1fr; }
+}
+.quick-mults { display: inline-flex; gap: 3px; flex-wrap: wrap; }
+.quick-mults button { background: #f2f5f9; color: #374151; border: 1px solid #cbd5e1; border-radius: 2px; font-size: 9.5px; padding: 1px 5px; cursor: pointer; font-family: 'Consolas', monospace; }
+.quick-mults button.rec { border-color: #b9c8dc; background: #eaeff6; color: #2b4c7e; font-weight: 700; }
+.quick-mults button:hover, .quick-mults button.active { background: #2b4c7e; color: #ffffff; border-color: #2b4c7e; }
+.ic-range-summary { margin-top: 6px; padding: 4px 8px; background: #f4f6f9; border: 1px solid #dde3ec; border-left: 2px solid #4a6585; border-radius: 2px; font-size: 10px; color: #374151; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.irs-rec-pill { color: #2b4c7e; font-weight: 700; }
+.irs-bounds-txt { color: #526071; }
 
-.inline-code-box { margin-top: 9px; display: flex; flex-direction: column; gap: 5px; }
-.inline-code-box label { font-size: 11.5px; color: #334155; }
-.inline-code-box textarea { width: 100%; background: #0f172a; color: #e2e8f0; border: none; padding: 8px 10px; font-family: 'Consolas', monospace; font-size: 11.5px; line-height: 1.55; resize: vertical; min-height: 120px; outline: none; }
-.shell-inp { width: 100%; padding: 6px 10px; border: 1px solid #94a3b8; border-radius: 3px; font-family: 'Consolas', monospace; font-size: 12px; }
+.inline-code-box { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
+.inline-code-box label { font-size: 11px; color: #374151; }
+.inline-code-box textarea { width: 100%; background: #232830; color: #d5dce4; border: none; padding: 8px 10px; font-family: 'Consolas', monospace; font-size: 11.5px; line-height: 1.55; resize: vertical; min-height: 120px; outline: none; }
+.shell-inp { width: 100%; padding: 5px 9px; border: 1px solid #b8c2cf; border-radius: 2px; font-family: 'Consolas', monospace; font-size: 11.5px; }
 
 /* 左右对照代码编辑器 */
-.sbs-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: #334155; }
-.sbs-bar code { background: #e2e8f0; color: #0f172a; padding: 1px 5px; border-radius: 2px; font-family: 'Consolas', monospace; }
+.sbs-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: #374151; }
+.sbs-bar code { background: #e8ecf2; color: #1f2937; padding: 1px 5px; border-radius: 2px; font-family: 'Consolas', monospace; }
 .sbs-tools { display: flex; align-items: center; gap: 6px; }
-.sbs-diff-pill { font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 2px; background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.sbs-diff-pill.changed { background: #fef3c7; color: #92400e; border-color: #f59e0b; }
-.sbs-diff-pill.dark { background: #1e293b; color: #94a3b8; border-color: #334155; }
-.sbs-diff-pill.dark.changed { background: #451a03; color: #fcd34d; border-color: #b45309; }
-.sbs-reset-btn { background: #fff; color: #334155; border: 1px solid #cbd5e1; border-radius: 2px; padding: 2px 8px; font-size: 11px; font-weight: 600; cursor: pointer; }
-.sbs-reset-btn:hover { border-color: #1e3a5f; color: #1e3a5f; }
+.sbs-diff-pill { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 2px; background: #f2f5f9; color: #64748b; border: 1px solid #cbd5e1; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.sbs-diff-pill.changed { background: #f5f1e8; color: #6e522c; border-color: #d5c6a9; }
+.sbs-diff-pill.dark { background: #313844; color: #cbd5e1; border-color: #475569; }
+.sbs-diff-pill.dark.changed { background: #3f382c; color: #e6d0a8; border-color: #8c734b; }
+.sbs-reset-btn { background: #fbfcfd; color: #374151; border: 1px solid #c5cedb; border-radius: 2px; padding: 2px 8px; font-size: 10.5px; font-weight: 600; cursor: pointer; }
+.sbs-reset-btn:hover { border-color: #2b4c7e; color: #2b4c7e; }
 
-.sbs-panes { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid #334155; border-radius: 3px; overflow: hidden; background: #0b1220; }
+.sbs-panes { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid #3c4452; border-radius: 2px; overflow: hidden; background: #232830; }
 .sbs-pane { display: flex; flex-direction: column; min-width: 0; }
-.sbs-pane.ref { border-right: 1px solid #1e293b; background: #0b111e; }
-.sbs-pane.edit { background: #0f172a; }
-.sbs-pane-hd { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 10px; background: #1e293b; color: #cbd5e1; font-size: 11px; font-weight: 600; border-bottom: 1px solid #334155; }
-.sbs-ref-sel { background: #0f172a; color: #e2e8f0; border: 1px solid #475569; border-radius: 2px; padding: 1px 6px; font-size: 11px; max-width: 195px; }
-.sbs-live-tag { font-size: 9.5px; background: #064e3b; color: #a7f3d0; padding: 1px 6px; border-radius: 2px; font-weight: 700; font-family: 'Consolas', monospace; }
-.sbs-ro-tag { font-size: 9.5px; background: #334155; color: #cbd5e1; padding: 1px 6px; border-radius: 2px; font-family: 'Consolas', monospace; }
+.sbs-pane.ref { border-right: 1px solid #353c48; background: #21262e; }
+.sbs-pane.edit { background: #252b34; }
+.sbs-pane-hd { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 10px; background: #2d343f; color: #d0d7e0; font-size: 10.5px; font-weight: 600; border-bottom: 1px solid #3d4654; }
+.sbs-ref-sel { background: #22272f; color: #d5dce4; border: 1px solid #4b5563; border-radius: 2px; padding: 1px 6px; font-size: 10.5px; max-width: 195px; }
+.sbs-live-tag { font-size: 9.5px; background: #324a46; color: #c7dfd9; padding: 1px 6px; border-radius: 2px; font-weight: 700; font-family: 'Consolas', monospace; }
+.sbs-ro-tag { font-size: 9.5px; background: #3b4452; color: #cbd5e1; padding: 1px 6px; border-radius: 2px; font-family: 'Consolas', monospace; }
 
-.sbs-ref-lines { padding: 6px 0; font-family: 'Consolas', monospace; font-size: 11.5px; line-height: 1.55; color: #94a3b8; overflow-x: auto; overflow-y: auto; max-height: 165px; }
+.sbs-ref-lines { padding: 6px 0; font-family: 'Consolas', monospace; font-size: 11.5px; line-height: 1.55; color: #9aa5b4; overflow-x: auto; overflow-y: auto; max-height: 165px; }
 .sbs-ref-lines.tall { max-height: 400px; }
 .sbs-line { display: flex; padding: 0 8px 0 0; white-space: pre; }
-.sbs-line.diff { background: rgba(245, 158, 11, 0.16); color: #fde68a; }
-.ln-no { width: 32px; flex-shrink: 0; text-align: right; padding-right: 8px; color: #64748b; user-select: none; border-right: 1px solid #1e293b; margin-right: 8px; }
+.sbs-line.diff { background: rgba(207, 178, 132, 0.14); color: #e8d5b0; }
+.ln-no { width: 32px; flex-shrink: 0; text-align: right; padding-right: 8px; color: #64748b; user-select: none; border-right: 1px solid #353c48; margin-right: 8px; }
 .ln-tx { flex: 1; }
 
-.code-drawer { background: #111827; color: #e2e8f0; border-color: #1e293b; }
-.cd-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
-.cd-head h3 { color: #f8fafc; font-size: 14.5px; margin-bottom: 3px; }
-.cd-head p { font-size: 11.5px; color: #94a3b8; }
-.cd-head code { background: #1e293b; padding: 1px 5px; border-radius: 2px; color: #7dd3fc; font-family: 'Consolas', monospace; }
-.cd-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.edit-toggle { font-size: 12px; color: #cbd5e1; display: flex; align-items: center; gap: 5px; cursor: pointer; }
-.full-c-editor { width: 100%; height: 400px; background: #090d16; color: #e2e8f0; border: none; padding: 8px 12px; font-family: 'Consolas', monospace; font-size: 11.5px; line-height: 1.55; resize: vertical; outline: none; }
+.code-drawer { background: #262c35; color: #d5dce4; border-color: #3a4350; }
+.cd-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 9px; flex-wrap: wrap; }
+.cd-head h3 { color: #f1f5f9; font-size: 13.5px; margin-bottom: 2px; }
+.cd-head p { font-size: 11px; color: #a3afbf; }
+.cd-head code { background: #323a46; padding: 1px 5px; border-radius: 2px; color: #b9cde5; font-family: 'Consolas', monospace; }
+.cd-btns { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.edit-toggle { font-size: 11.5px; color: #cbd5e1; display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.full-c-editor { width: 100%; height: 400px; background: #20252d; color: #d5dce4; border: none; padding: 8px 12px; font-family: 'Consolas', monospace; font-size: 11.5px; line-height: 1.55; resize: vertical; outline: none; }
 
-/* 运行中与仪器读数栏 */
-.running-banner { display: flex; justify-content: space-between; align-items: center; background: #f8fafc; border-left: 4px solid #1d4ed8; }
+/* 运行中与低眩光仪器读数栏 */
+.running-banner { display: flex; justify-content: space-between; align-items: center; background: #f4f6f9; border-left: 3px solid #2b4c7e; }
 .rb-left { display: flex; align-items: center; gap: 12px; }
-.rb-left p { font-size: 12px; color: #334155; margin-top: 2px; }
-.spinner { width: 16px; height: 16px; border: 2.5px solid #cbd5e1; border-top-color: #1e3a5f; border-radius: 50%; animation: spin 0.9s linear infinite; }
+.rb-left p { font-size: 11.5px; color: #475569; margin-top: 2px; }
+.spinner { width: 15px; height: 15px; border: 2px solid #cbd5e1; border-top-color: #2b4c7e; border-radius: 50%; animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.btn-stop { background: #991b1b; color: #fff; border: none; padding: 6px 12px; border-radius: 3px; font-weight: 600; cursor: pointer; font-size: 12px; }
+.btn-stop { background: #7f2d2a; color: #ffffff; border: none; padding: 5px 11px; border-radius: 2px; font-weight: 600; cursor: pointer; font-size: 11.5px; }
 
-.fail-card { background: #fef2f2; border-color: #fca5a5; color: #991b1b; }
-.fail-card pre { margin-top: 8px; background: #0f172a; color: #fca5a5; padding: 10px 12px; border-radius: 3px; font-size: 11.5px; white-space: pre-wrap; word-break: break-all; }
+.fail-card { background: #f6eceb; border-color: #ddbdbc; color: #7f2d2a; }
+.fail-card pre { margin-top: 7px; background: #262c35; color: #e8c5c3; padding: 9px 11px; border-radius: 2px; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
 
-.kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; margin-bottom: 12px; background: #121b26; border: 1px solid #263649; border-top: 3px solid #38bdf8; border-radius: 3px; overflow: hidden; }
+.kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; margin-bottom: 11px; background: #f2f5f9; border: 1px solid #c8d1dd; border-top: 2px solid #2b4c7e; border-radius: 2px; overflow: hidden; }
 @media (max-width: 980px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
-.kpi-card { background: transparent; border: none; border-right: 1px solid #243346; border-radius: 0; padding: 10px 14px; display: flex; flex-direction: column; gap: 3px; }
+.kpi-card { background: transparent; border: none; border-right: 1px solid #d5dde7; border-radius: 0; padding: 9px 13px; display: flex; flex-direction: column; gap: 2px; }
 .kpi-card:last-child { border-right: none; }
-.kpi-card.ok { background: rgba(21, 128, 61, 0.20); }
-.kpi-lbl { font-size: 10px; color: #8da2be; font-weight: 700; font-family: 'Consolas', monospace; letter-spacing: 0.4px; }
-.kpi-val { font-size: 20px; font-weight: 700; color: #f8fafc; font-family: 'Consolas', monospace; display: flex; align-items: baseline; gap: 6px; }
-.kpi-val small { font-size: 11.5px; font-weight: 600; color: #94a3b8; }
-.kpi-val.sig-text { font-size: 13px; font-family: 'Consolas', monospace; padding: 3px 0; color: #86efac; }
-.badge-slow { font-style: normal; font-size: 10.5px; background: rgba(245, 158, 11, 0.2); border: 1px solid #d97706; color: #fcd34d; padding: 1px 6px; border-radius: 2px; }
-.badge-pct { font-style: normal; font-size: 10.5px; background: rgba(220, 38, 38, 0.24); border: 1px solid #ef4444; color: #fecaca; padding: 1px 6px; border-radius: 2px; }
-.kpi-sub { font-size: 10.5px; color: #94a3b8; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.kpi-card.ok { background: #eef4f3; }
+.kpi-lbl { font-size: 9.5px; color: #526071; font-weight: 700; font-family: 'Consolas', monospace; letter-spacing: 0.4px; }
+.kpi-val { font-size: 18px; font-weight: 700; color: #1f2937; font-family: 'Consolas', monospace; display: flex; align-items: baseline; gap: 6px; font-variant-numeric: tabular-nums; }
+.kpi-val small { font-size: 11px; font-weight: 600; color: #64748b; }
+.kpi-val.sig-text { font-size: 12px; font-family: 'Consolas', monospace; padding: 3px 0; color: #2d5e56; }
+.badge-slow { font-style: normal; font-size: 10px; background: #eaeff6; border: 1px solid #b8c7db; color: #2b4c7e; padding: 1px 5px; border-radius: 2px; }
+.badge-pct { font-style: normal; font-size: 10px; background: #f3e9e8; border: 1px solid #dbbebe; color: #7f2d2a; padding: 1px 5px; border-radius: 2px; }
+.kpi-sub { font-size: 10px; color: #64748b; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
 
 /* 三相同步并发时序与 HWM 阻塞延长剖面 */
-.phase-trace-card { background: #ffffff; }
-.trace-sub { display: block; font-size: 11.5px; color: #64748b; margin-top: 2px; }
-.trace-lanes { border: 1px solid #cfd7e3; border-radius: 3px; overflow: hidden; background: #f8fafc; }
-.trace-ruler, .trace-row { display: grid; grid-template-columns: 185px 1fr; border-bottom: 1px solid #e2e8f0; align-items: stretch; }
+.phase-trace-card { background: #fbfcfd; }
+.trace-sub { display: block; font-size: 11px; color: #64748b; margin-top: 2px; }
+.trace-lanes { border: 1px solid #cfd6e0; border-radius: 2px; overflow: hidden; background: #f6f8fb; }
+.trace-ruler, .trace-row { display: grid; grid-template-columns: 180px 1fr; border-bottom: 1px solid #e1e6ee; align-items: stretch; }
 .trace-row:last-child { border-bottom: none; }
-.trace-row.highlight { background: #fffafa; }
-.lane-meta { padding: 7px 10px; border-right: 1px solid #cfd7e3; background: #f1f5f9; display: flex; flex-direction: column; justify-content: center; }
-.lane-meta strong { font-family: 'Consolas', monospace; font-size: 11px; color: #0f172a; }
-.lane-meta small { font-size: 10.5px; color: #64748b; }
-.trace-ruler .lane-meta { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; color: #475569; padding: 5px 10px; }
-.lane-canvas { position: relative; padding: 7px 14px; display: flex; align-items: center; min-height: 36px; background-image: linear-gradient(to right, rgba(203, 213, 225, 0.4) 1px, transparent 1px); background-size: 25% 100%; }
-.ruler-canvas { min-height: 24px; padding: 0 14px; }
-.ruler-tick { position: absolute; top: 5px; transform: translateX(-50%); font-family: 'Consolas', monospace; font-size: 10px; color: #475569; }
+.trace-row.highlight { background: #f2f6fa; }
+.lane-meta { padding: 6px 10px; border-right: 1px solid #cfd6e0; background: #eef2f6; display: flex; flex-direction: column; justify-content: center; }
+.lane-meta strong { font-family: 'Consolas', monospace; font-size: 10.5px; color: #1f2937; }
+.lane-meta small { font-size: 10px; color: #64748b; }
+.trace-ruler .lane-meta { font-family: 'Consolas', monospace; font-size: 9.5px; font-weight: 700; color: #526071; padding: 4px 10px; }
+.lane-canvas { position: relative; padding: 6px 14px; display: flex; align-items: center; min-height: 34px; background-image: linear-gradient(to right, rgba(195, 205, 218, 0.45) 1px, transparent 1px); background-size: 25% 100%; }
+.ruler-canvas { min-height: 22px; padding: 0 14px; }
+.ruler-tick { position: absolute; top: 4px; transform: translateX(-50%); font-family: 'Consolas', monospace; font-size: 9.5px; color: #526071; }
 .ruler-tick:first-child { transform: none; }
 .ruler-tick:last-child { transform: translateX(-100%); }
-.tbar { height: 20px; display: inline-flex; align-items: center; padding: 0 6px; font-family: 'Consolas', monospace; font-size: 10.5px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; }
-.tbar.solo { background: #0f766e; }
-.tbar.ovh { background: #64748b; }
-.tbar.net { background: repeating-linear-gradient(135deg, #b91c1c, #b91c1c 6px, #991b1b 6px, #991b1b 12px); }
-.tbar-note { margin-left: 8px; font-family: 'Consolas', monospace; font-size: 10.5px; color: #475569; }
+.tbar { height: 19px; display: inline-flex; align-items: center; padding: 0 6px; font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; color: #ffffff; white-space: nowrap; overflow: hidden; }
+.tbar.solo { background: #2f5568; }
+.tbar.ovh { background: #7b8794; }
+.tbar.net { background: repeating-linear-gradient(135deg, #c46d56, #c46d56 6px, #d4826c 6px, #d4826c 12px); }
+.tbar-note { margin-left: 8px; font-family: 'Consolas', monospace; font-size: 10px; color: #526071; }
 .caliper { position: absolute; top: 2px; bottom: 2px; width: 2px; pointer-events: auto; }
-.caliper.p95 { border-left: 1.5px dashed #b45309; }
-.caliper.hwm { background: #7f1d1d; }
-.caliper.hwm span { position: absolute; right: 4px; top: 0; background: #7f1d1d; color: #fff; font-family: 'Consolas', monospace; font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 2px; white-space: nowrap; }
-.daemon-stack { flex-direction: column; align-items: flex-start; gap: 3px; padding: 6px 14px; }
-.daemon-bar { height: 15px; background: #334155; border-left: 3px solid #b91c1c; color: #f8fafc; font-family: 'Consolas', monospace; font-size: 9.5px; padding: 0 6px; display: flex; align-items: center; white-space: nowrap; }
-.daemon-bar.off { background: #e2e8f0; border-left-color: #94a3b8; color: #64748b; }
+.caliper.p95 { border-left: 1.5px dashed #85603f; }
+.caliper.hwm { background: #7f2d2a; }
+.caliper.hwm span { position: absolute; right: 4px; top: 0; background: #7f2d2a; color: #ffffff; font-family: 'Consolas', monospace; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 2px; white-space: nowrap; }
+.daemon-stack { flex-direction: column; align-items: flex-start; gap: 3px; padding: 5px 14px; }
+.daemon-bar { height: 14px; background: #465466; border-left: 3px solid #2b4c7e; color: #f1f5f9; font-family: 'Consolas', monospace; font-size: 9.5px; padding: 0 6px; display: flex; align-items: center; white-space: nowrap; }
+.daemon-bar.off { background: #e5e9f0; border-left-color: #9aa5b4; color: #64748b; }
 
 /* 图表区 */
-.charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-.studio-chart-mode-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 6px 10px; border-radius: 3px; margin-bottom: 12px; }
-.scm-lbl { font-family: 'Consolas', monospace; font-size: 10.5px; font-weight: 700; color: #334155; margin-right: 4px; }
-.scm-btn { background: #ffffff; border: 1px solid #cbd5e1; color: #1e293b; padding: 4px 10px; border-radius: 2px; font-size: 11.5px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.scm-btn.active { background: #162231; border-color: #162231; color: #ffffff; }
+.charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.studio-chart-mode-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; background: #f2f5f9; border: 1px solid #c8d1dd; padding: 5px 10px; border-radius: 2px; margin-bottom: 11px; }
+.scm-lbl { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; color: #374151; margin-right: 4px; }
+.scm-btn { background: #fbfcfd; border: 1px solid #c5cedb; color: #2b3440; padding: 4px 10px; border-radius: 2px; font-size: 11px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.scm-btn.active { background: #2b4c7e; border-color: #2b4c7e; color: #ffffff; }
 .mini-subchart-tabs { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
-.mini-subchart-tabs button { background: #f8fafc; border: 1px solid #cbd5e1; color: #334155; padding: 2px 8px; border-radius: 2px; font-size: 11px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.mini-subchart-tabs button.active { background: #1e3a5f; border-color: #1e3a5f; color: #ffffff; }
-.legend-row { display: flex; gap: 14px; font-size: 11.5px; color: #475569; margin-bottom: 10px; flex-wrap: wrap; }
+.mini-subchart-tabs button { background: #f4f6f9; border: 1px solid #c8d1dd; color: #374151; padding: 2px 8px; border-radius: 2px; font-size: 10.5px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.mini-subchart-tabs button.active { background: #2b4c7e; border-color: #2b4c7e; color: #ffffff; }
+.legend-row { display: flex; gap: 14px; font-size: 11px; color: #475569; margin-bottom: 9px; flex-wrap: wrap; }
 .legend-row.compact { margin-bottom: 0; }
-.lg { display: inline-block; width: 11px; height: 11px; border-radius: 1px; vertical-align: middle; margin-right: 4px; }
-.lg.solo { background: #0f766e; }
-.lg.ovh { background: #64748b; }
-.lg.net { background: #b91c1c; }
-.lg.hwm-mark { width: 3px; height: 12px; background: #7f1d1d; }
-.lg.corun-line { background: #b91c1c; height: 3px; }
-.lg.solo-line { background: #0f766e; height: 3px; }
-.lg.trim-dot { width: 10px; height: 10px; border-radius: 50%; border: 2px solid #b45309; background: #fff; }
+.lg { display: inline-block; width: 10px; height: 10px; border-radius: 1px; vertical-align: middle; margin-right: 4px; }
+.lg.solo { background: #2f5568; }
+.lg.ovh { background: #7b8794; }
+.lg.net { background: #c46d56; }
+.lg.hwm-mark { width: 3px; height: 11px; background: #9e4736; }
+.lg.corun-line { background: #b8624b; height: 2.5px; }
+.lg.solo-line { background: #2f5568; height: 2.5px; }
+.lg.trim-dot { width: 9px; height: 9px; border-radius: 50%; border: 2px solid #85603f; background: #fcfdfd; }
 
-.stacked-bars { display: flex; flex-direction: column; gap: 8px; }
-.bar-row { padding: 7px 10px; border-radius: 3px; border: 1px solid #dce2ec; cursor: pointer; background: #fcfdff; }
-.bar-row:hover { background: #f8fafc; }
-.bar-row.active { border-color: #1e3a5f; background: #f1f5f9; }
-.bar-title { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; gap: 8px; flex-wrap: wrap; }
-.mono-num { font-family: 'Consolas', monospace; color: #334155; }
-.bar-title em { font-style: normal; font-weight: 700; color: #991b1b; }
-.bar-track { height: 16px; background: #e2e8f0; border-radius: 2px; overflow: hidden; display: flex; }
+.stacked-bars { display: flex; flex-direction: column; gap: 7px; }
+.bar-row { padding: 6px 9px; border-radius: 2px; border: 1px solid #d5dde7; cursor: pointer; background: #fcfdfd; }
+.bar-row:hover { background: #f4f7f9; }
+.bar-row.active { border-color: #2f5568; background: #edf3f7; }
+.bar-title { display: flex; justify-content: space-between; font-size: 11.5px; margin-bottom: 4px; gap: 8px; flex-wrap: wrap; }
+.mono-num { font-family: 'Consolas', monospace; color: #374151; }
+.bar-title em { font-style: normal; font-weight: 700; color: #a8513c; }
+.bar-track { height: 14px; background: #e5e9f0; border-radius: 2px; overflow: hidden; display: flex; }
 .seg { height: 100%; transition: width 0.25s ease; }
-.seg.solo { background: #0f766e; }
-.seg.ovh { background: #64748b; }
-.seg.net { background: #b91c1c; }
+.seg.solo { background: #2f5568; }
+.seg.ovh { background: #8592a0; }
+.seg.net { background: #c97861; }
+.seg.tail { background: #9e4736; }
+
+/* RVS 工业停靠式 [左表右图同步分屏] 工作台 */
+.studio-fs-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(30, 41, 59, 0.48);
+  z-index: 940;
+}
+.rvs-studio-split {
+  display: grid;
+  grid-template-columns: 470px minmax(0, 1fr);
+  gap: 11px;
+  align-items: stretch;
+  margin-bottom: 12px;
+}
+.rvs-studio-split.is-fullscreen {
+  position: fixed;
+  inset: 20px;
+  z-index: 950;
+  background: #e8ecf1;
+  padding: 12px;
+  border: 1px solid #9aa7b8;
+  box-shadow: 0 12px 36px rgba(15, 23, 42, 0.28);
+  overflow: auto;
+}
+@media (max-width: 1220px) {
+  .rvs-studio-split { grid-template-columns: 1fr; }
+}
+.rvs-dock-pane {
+  background: #fbfcfd;
+  border: 1px solid #c3cdd9;
+  border-top: 2px solid #2b4c7e;
+  border-radius: 2px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+.rvs-dock-hd {
+  background: #dfe5ee;
+  border-bottom: 1px solid #c3cdd9;
+  padding: 5px 9px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rvs-dock-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #1e293b;
+}
+.rvs-dock-badge {
+  font-family: 'Consolas', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  background: #2b4c7e;
+  color: #ffffff;
+  padding: 1px 5px;
+  border-radius: 2px;
+}
+.rvs-dock-tools { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.btn-dock-xs {
+  background: #f8fafc;
+  border: 1px solid #9aa7b8;
+  color: #1e293b;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 2px;
+  cursor: pointer;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.btn-dock-xs:hover { background: #e6ecf3; }
+.btn-dock-xs.primary { background: #2b4c7e; border-color: #2b4c7e; color: #ffffff; }
+.btn-dock-xs.primary:hover { background: #1e3a5f; }
+
+.rvs-chart-tabs { display: flex; gap: 3px; flex-wrap: wrap; }
+.rvs-chart-tabs button {
+  background: #eef2f7;
+  border: 1px solid #bcc7d6;
+  color: #334155;
+  font-size: 10.8px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 2px;
+  cursor: pointer;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.rvs-chart-tabs button:hover { background: #f8fafc; }
+.rvs-chart-tabs button.active {
+  background: #2b4c7e;
+  border-color: #2b4c7e;
+  color: #ffffff;
+}
+
+.rvs-sub-toolbar {
+  background: #f0f4f8;
+  border-bottom: 1px solid #d5dde8;
+  padding: 5px 9px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rvs-seg-group {
+  display: inline-flex;
+  border: 1px solid #b8c4d4;
+  border-radius: 2px;
+  overflow: hidden;
+  background: #ffffff;
+}
+.rvs-seg-group button {
+  background: transparent;
+  border: none;
+  border-right: 1px solid #cfd8e3;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #334155;
+  cursor: pointer;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.rvs-seg-group button:last-child { border-right: none; }
+.rvs-seg-group button.active { background: #364152; color: #ffffff; }
+.rvs-chk-lbl { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; color: #334155; cursor: pointer; }
+.rvs-hint-txt { font-size: 10.8px; color: #475569; font-weight: 600; }
+.rvs-cursor-readout {
+  margin-left: auto;
+  background: #e4ebf3;
+  border: 1px solid #bcc8d8;
+  color: #1e293b;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rvs-chart-body {
+  padding: 9px 11px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.rvs-interactive-svg { cursor: crosshair; }
+
+.rvs-split-table-wrap {
+  flex: 1;
+  max-height: 335px;
+  overflow: auto;
+}
+.rvs-studio-split.is-fullscreen .rvs-split-table-wrap { max-height: calc(100vh - 160px); }
+.rvs-split-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.rvs-split-table th,
+.rvs-split-table td {
+  border-bottom: 1px solid #dce3ec;
+  border-right: 1px solid #e6ebf2;
+  padding: 4px 6px;
+  text-align: left;
+}
+.rvs-split-table th:last-child,
+.rvs-split-table td:last-child { border-right: none; }
+.rvs-split-table th {
+  background: #eef2f7;
+  color: #334155;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.rvs-split-table tbody tr { cursor: pointer; background: #fbfcfd; }
+.rvs-split-table tbody tr:nth-child(even) { background: #f3f6fa; }
+.rvs-split-table tbody tr:hover { background: #eaf0f8; }
+.rvs-split-table tbody tr.selected { background: #dfe8f4; }
+.rvs-split-table td.num { text-align: right; font-family: 'Consolas', monospace; white-space: nowrap; color: #1e293b; }
+.chk-col { text-align: center !important; }
+.split-name-col {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 155px;
+}
+.run-swatch { width: 8px; height: 8px; border-radius: 1px; flex-shrink: 0; display: inline-block; }
+.rname-txt {
+  font-weight: 700;
+  color: #1e293b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hwm-meter-cell { min-width: 102px; }
+.rvs-inline-bar {
+  position: relative;
+  height: 15px;
+  background: #e6ecf2;
+  border: 1px solid #cfd8e3;
+  border-radius: 1px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+.rvs-inline-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  opacity: 0.26;
+}
+.rvs-inline-txt {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  text-align: right;
+  padding: 0 4px;
+  font-family: 'Consolas', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  color: #7f2d2a;
+  white-space: nowrap;
+}
+.rvs-dock-foot {
+  background: #eef2f7;
+  border-top: 1px solid #d5dde8;
+  padding: 5px 9px;
+  font-size: 10.5px;
+  color: #334155;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.split-log { margin: 6px; max-height: 140px; }
 
 .line-svg { width: 100%; height: auto; display: block; }
 
 /* HWM 精密数据表 */
 .hwm-table-wrap { overflow-x: auto; }
-.hwm-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.hwm-table th, .hwm-table td { border: 1px solid #cfd7e3; padding: 6px 8px; text-align: left; }
-.hwm-table th { background: #f1f5f9; color: #1e293b; font-weight: 700; font-size: 11px; white-space: nowrap; }
-.hwm-table tbody tr { cursor: pointer; background: #fff; }
-.hwm-table tbody tr:hover { background: #f8fafc; }
-.hwm-table tbody tr.selected { background: #eff6ff; }
-.hwm-table td.num { text-align: right; font-family: 'Consolas', monospace; white-space: nowrap; color: #1e293b; }
-.hwm-table td.hwm-col { color: #7f1d1d; font-weight: 700; background: #fffafa; }
-.hwm-table td.delta-col { color: #b91c1c; font-weight: 600; }
+.hwm-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.hwm-table th, .hwm-table td { border: 1px solid #cfd6e0; padding: 5px 8px; text-align: left; }
+.hwm-table th { background: #eef2f6; color: #2b3440; font-weight: 700; font-size: 10.5px; white-space: nowrap; }
+.hwm-table tbody tr { cursor: pointer; background: #fbfcfd; }
+.hwm-table tbody tr:hover { background: #f4f6f9; }
+.hwm-table tbody tr.selected { background: #eaeff6; }
+.hwm-table td.num { text-align: right; font-family: 'Consolas', monospace; white-space: nowrap; color: #1f2937; font-variant-numeric: tabular-nums; }
+.hwm-table td.hwm-col { color: #7f2d2a; font-weight: 700; background: #faf5f5; }
+.hwm-table td.delta-col { color: #2b4c7e; font-weight: 600; }
 .name-col { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-.demo-chip { font-size: 9.5px; background: #e2e8f0; color: #334155; padding: 1px 5px; border-radius: 2px; font-family: 'Consolas', monospace; font-weight: 700; }
-.verdict-tag { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 2px; background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; }
-.verdict-tag.sig { background: #dcfce7; color: #166534; border-color: #86efac; }
+.demo-chip { font-size: 9px; background: #e5e9f0; color: #475569; padding: 1px 5px; border-radius: 2px; font-family: 'Consolas', monospace; font-weight: 700; }
+.verdict-tag { font-family: 'Consolas', monospace; font-size: 9.5px; font-weight: 700; padding: 1px 6px; border-radius: 2px; background: #f2f5f9; color: #64748b; border: 1px solid #cfd6e0; }
+.verdict-tag.sig { background: #ebf3f1; color: #2d5e56; border-color: #bfd6d1; }
 
-.raw-log { background: #0f172a; color: #cbd5e1; padding: 10px 12px; border-radius: 3px; font-size: 11.5px; max-height: 220px; overflow-y: auto; margin-bottom: 10px; white-space: pre-wrap; font-family: 'Consolas', monospace; }
+.raw-log { background: #232830; color: #d0d7e0; padding: 9px 11px; border-radius: 2px; font-size: 11px; max-height: 220px; overflow-y: auto; margin-bottom: 9px; white-space: pre-wrap; font-family: 'Consolas', monospace; }
 
-.btn-sm { background: #1e293b; color: #fff; border: 1px solid #475569; padding: 4px 10px; border-radius: 3px; font-size: 11.5px; cursor: pointer; }
-.btn-xs { background: #f8fafc; border: 1px solid #cbd5e1; padding: 3px 9px; border-radius: 3px; font-size: 11.5px; cursor: pointer; font-weight: 600; color: #1e293b; }
-.btn-del-xs { background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 13px; }
-.btn-del-xs:hover { color: #991b1b; }
+.run-digest-card {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-left: 3px solid #2b4c7e;
+}
+.rd-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.rd-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.origin-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 2px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.origin-pill.live {
+  background: #e6f2ef;
+  color: #1f5c52;
+  border: 1px solid #a7d0c8;
+}
+.origin-pill.demo {
+  background: #f5efe4;
+  color: #7c5829;
+  border: 1px solid #d9c5a0;
+}
+.rd-title {
+  font-size: 14px;
+  color: #1f2937;
+}
+.rd-time {
+  font-size: 11.5px;
+  color: #64748b;
+}
+.rd-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.rd-switch-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: #475569;
+}
+.rd-switch-lbl select {
+  padding: 2px 6px;
+  font-size: 11.5px;
+  border: 1px solid #c5ceda;
+  border-radius: 2px;
+  background: #ffffff;
+}
+.rd-config-line {
+  background: #f1f5f9;
+  border: 1px solid #d5dde8;
+  border-radius: 2px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: #334155;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.rd-sep {
+  color: #94a3b8;
+}
+.rd-plain-verdict {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: #1f2937;
+}
+.rd-warn-note {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: #7c5829;
+}
+.round-raw-card {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+}
+.rrc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.rrc-head strong {
+  font-size: 13px;
+  color: #1f2937;
+}
+.rrc-hint {
+  margin-left: 10px;
+  font-size: 11.5px;
+  color: #64748b;
+}
+.rrc-trim-note {
+  font-size: 11.5px;
+  color: #7c5829;
+}
+.trimmed-row {
+  opacity: 0.76;
+}
+.arch-rt-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: 6px 10px;
+  background: #f1f5f9;
+  border: 1px solid #d3dce8;
+  border-radius: 2px;
+  font-size: 11.3px;
+  color: #1f2937;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.ars-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  cursor: help;
+}
+.ars-sep {
+  color: #94a3b8;
+}
+.ars-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 2px;
+  letter-spacing: 0.3px;
+}
+.ars-badge.arch {
+  background: #e2eaf5;
+  color: #2b4c7e;
+  border: 1px solid #b9cae0;
+}
+.ars-badge.rt {
+  background: #e4f0ed;
+  color: #2d5e56;
+  border: 1px solid #b7d3cd;
+}
+.rt-dl-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #1f2937;
+  background: #eef2f7;
+  border: 1px solid #c5d0de;
+  padding: 2px 7px;
+  border-radius: 2px;
+}
+.rt-dl-ctrl select {
+  border: 1px solid #b8c4d4;
+  border-radius: 2px;
+  background: #ffffff;
+  font-size: 11px;
+  padding: 1px 5px;
+  color: #1f2937;
+  font-weight: 600;
+}
+.badge-ok {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 700;
+  background: #e4f0ed;
+  color: #2d5e56;
+  border: 1px solid #b7d3cd;
+  padding: 1px 6px;
+  border-radius: 2px;
+  margin-left: 6px;
+}
+.wcet-peak-chip {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  background: #f5e9e8;
+  color: #7f2d2a;
+  border: 1px solid #dfc2bf;
+  border-radius: 2px;
+}
 
-@media (max-width: 1024px) {
-  .composer-grid, .charts-grid, .mode-tabs, .sbs-panes { grid-template-columns: 1fr; }
-  .kpi-grid { grid-template-columns: repeat(2, 1fr); }
-  .c0-grid, .ic-params, .trace-ruler, .trace-row { grid-template-columns: 1fr; }
+.btn-sm { background: #364152; color: #ffffff; border: 1px solid #4b5563; padding: 4px 9px; border-radius: 2px; font-size: 11px; cursor: pointer; }
+.btn-xs { background: #f4f6f9; border: 1px solid #c8d1dd; padding: 2px 8px; border-radius: 2px; font-size: 11px; cursor: pointer; font-weight: 600; color: #2b3440; }
+.btn-del-xs { background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 12.5px; }
+.btn-del-xs:hover { color: #7f2d2a; }
+
+/* ===== 扁平高密度实验仪器工作台布局 (无巨型装饰框) ===== */
+.wb-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: #fcfdfd;
+  border: 1px solid #c9d4df;
+  border-top: 2px solid #2f5568;
+  border-radius: 3px;
+  padding: 7px 12px;
+  margin-bottom: 8px;
+}
+.wbt-left,
+.wbt-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.wbt-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.8px;
+  font-weight: 600;
+  color: #334155;
+}
+.wbt-field select,
+.wbt-field input {
+  padding: 3px 7px;
+  border: 1px solid #c0ccd8;
+  border-radius: 2px;
+  font-size: 12px;
+  background: #ffffff;
+  color: #1f2a36;
+}
+.wbt-board-sel {
+  max-width: 196px;
+  font-weight: 600;
+}
+.wbt-name-inp {
+  width: 132px;
+}
+.wsb-preset-sel {
+  padding: 2px 7px;
+  border: 1px solid #bfcCD8;
+  border-radius: 2px;
+  font-size: 11.2px;
+  font-weight: 600;
+  background: #ffffff;
+  color: #263849;
+  cursor: pointer;
+}
+.wbt-rounds-inp {
+  width: 52px;
+  font-family: 'Consolas', monospace;
+  font-weight: 700;
+}
+.wbt-hw-pill {
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  color: #2c4a5b;
+  background: #edf3f7;
+  border: 1px solid #c6d5e0;
+  padding: 2px 8px;
+  border-radius: 2px;
+  cursor: help;
+}
+.wbt-load-pill {
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  font-size: 10.8px;
+  font-weight: 700;
+  color: #7c5422;
+  background: #f8f1e4;
+  border: 1px solid #dfd0b4;
+  padding: 2px 7px;
+  border-radius: 2px;
+  text-decoration: none;
+}
+.wbt-load-pill:hover {
+  background: #f0e4cd;
+}
+.wbt-sep {
+  width: 1px;
+  height: 16px;
+  background: #d0dae4;
+}
+.wbt-pmu-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+  padding: 2px 6px;
+  background: #f4f7fa;
+  border: 1px solid #c7d2dd;
+  border-radius: 2px;
+}
+.btn-wbt {
+  background: #f4f7fa;
+  border: 1px solid #becbd7;
+  color: #283645;
+  padding: 4px 10px;
+  border-radius: 2px;
+  font-size: 11.8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-wbt:hover {
+  background: #e6eef4;
+}
+.btn-wbt.queue {
+  color: #2f5568;
+  border-color: #aac0cf;
+  background: #edf4f8;
+}
+.compact-banner {
+  margin-top: 0 !important;
+  margin-bottom: 8px !important;
+  padding: 6px 12px !important;
+}
+
+/* 4 行逐核负载配置表 */
+.wb-core-sheet {
+  background: #fcfdfd;
+  border: 1px solid #c9d4df;
+  border-radius: 3px;
+  margin-bottom: 9px;
+  overflow: hidden;
+}
+.wb-sheet-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 11px;
+  background: #eef3f7;
+  border-bottom: 1px solid #cfd9e3;
+}
+.wsb-left,
+.wsb-presets,
+.wsb-tools {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.wsb-title {
+  font-size: 12.5px;
+  color: #1f2a36;
+  margin-right: 4px;
+}
+.wsb-lbl {
+  font-size: 11px;
+  color: #566473;
+  font-weight: 600;
+}
+.wsb-preset-pill {
+  background: #ffffff;
+  border: 1px solid #c3cfd9;
+  color: #2c3b4a;
+  padding: 2px 7px;
+  border-radius: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.wsb-preset-pill:hover {
+  background: #2f5568;
+  border-color: #2f5568;
+  color: #ffffff;
+}
+.btn-wsb-tool {
+  background: #ffffff;
+  border: 1px solid #bfcCD8;
+  color: #2e3d4c;
+  padding: 2px 8px;
+  border-radius: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-wsb-tool:hover {
+  background: #e5eef4;
+}
+.btn-wsb-tool.active {
+  background: #2f5568;
+  border-color: #2f5568;
+  color: #ffffff;
+}
+
+.wb-table-wrap {
+  overflow-x: auto;
+}
+.wb-core-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.wb-core-table th {
+  text-align: left;
+  padding: 5px 10px;
+  background: #f5f8fa;
+  border-bottom: 1px solid #d4dde6;
+  font-size: 11px;
+  font-weight: 700;
+  color: #4a5968;
+  white-space: nowrap;
+}
+.wb-core-table td {
+  padding: 5px 10px;
+  border-bottom: 1px solid #e4ebf1;
+  vertical-align: middle;
+}
+.wb-victim-tr {
+  background: #f6faf9;
+}
+.wb-idle-tr {
+  background: #f8fafb;
+  opacity: 0.72;
+}
+.row-focused {
+  background: #edf4f9 !important;
+}
+.wb-core-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.wb-core-badge {
+  display: inline-block;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 11.2px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 2px;
+  background: #2f5568;
+  color: #ffffff;
+  white-space: nowrap;
+}
+.wb-core-badge.victim {
+  background: #386b5e;
+  cursor: pointer;
+}
+.wb-core-badge.off {
+  background: #dce3ea;
+  color: #64748b;
+}
+.wb-prog-cell {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.wb-sel {
+  padding: 4px 7px;
+  border: 1px solid #c4d0dc;
+  border-radius: 2px;
+  font-size: 12px;
+  background: #ffffff;
+  color: #1f2a36;
+}
+.wb-sel.grow {
+  flex: 1;
+  min-width: 180px;
+}
+.wb-sel.full {
+  width: 100%;
+}
+.wb-sel.lib-mini {
+  width: 112px;
+  background: #f2f8f6;
+  border-color: #b5cec7;
+  color: #264f44;
+  font-weight: 600;
+  font-size: 11.2px;
+}
+.wb-sel:disabled {
+  background: #eff3f6;
+  color: #7c8b9a;
+}
+.wb-unit-inp {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #c4d0dc;
+  border-radius: 2px;
+  background: #ffffff;
+  overflow: hidden;
+  width: 100%;
+}
+.wb-unit-inp input {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  padding: 4px 6px;
+  font-family: 'Consolas', monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1f2a36;
+  outline: none;
+}
+.wb-unit-inp input:disabled {
+  background: #eff3f6;
+  color: #7c8b9a;
+}
+.wb-unit-inp span {
+  padding: 0 5px;
+  font-size: 10.5px;
+  color: #64748b;
+  background: #f3f6f9;
+  border-left: 1px solid #dde5ed;
+  line-height: 24px;
+}
+.wb-ro-txt {
+  font-size: 11.3px;
+  color: #566473;
+  font-weight: 600;
+}
+.wb-idle-dash {
+  font-size: 11.2px;
+  color: #8c9bab;
+}
+.wb-row-btns {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.btn-tbl-xs {
+  background: #f3f6f9;
+  border: 1px solid #c1ceda;
+  color: #2b3c4d;
+  padding: 2px 7px;
+  border-radius: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-tbl-xs:hover,
+.btn-tbl-xs.active {
+  background: #2f5568;
+  border-color: #2f5568;
+  color: #ffffff;
+}
+.wb-detail-tr > td {
+  background: #f6f9fb;
+  padding: 8px 12px;
+}
+.wb-quick-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: #4a5968;
+  margin-bottom: 6px;
+}
+.wb-chip-btn {
+  background: #ffffff;
+  border: 1px solid #c3cfd9;
+  color: #2f4050;
+  padding: 1px 7px;
+  border-radius: 2px;
+  font-size: 10.8px;
+  font-family: 'Consolas', monospace;
+  cursor: pointer;
+}
+.wb-chip-btn.active {
+  background: #2f5568;
+  border-color: #2f5568;
+  color: #ffffff;
+}
+.wqs-sep {
+  color: #b8c4d0;
+  margin: 0 3px;
+}
+.wb-shell-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.8px;
+}
+.wb-shell-row .shell-inp {
+  flex: 1;
+  padding: 4px 8px;
+  border: 1px solid #c3cfd9;
+  border-radius: 2px;
+  font-family: 'Consolas', monospace;
+}
+
+/* 单行共享通道压力底栏 */
+.wb-channel-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 11px;
+  background: #f3f6f9;
+  font-size: 11px;
+}
+.wcf-lbl {
+  color: #566473;
+  font-weight: 600;
+}
+.wcf-meters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+.wcf-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #ffffff;
+  border: 1px solid #cbd6e0;
+  padding: 1px 7px;
+  border-radius: 2px;
+  font-size: 10.8px;
+  color: #334155;
+  cursor: pointer;
+}
+.wcf-pill.mid strong {
+  color: #865f2d;
+}
+.wcf-pill.high {
+  border-color: #d9b6ad;
+  background: #fdf6f4;
+}
+.wcf-pill.high strong {
+  color: #9e4736;
+}
+.wcf-pill.low strong {
+  color: #386b5e;
+}
+.wcf-pill em {
+  font-style: normal;
+  font-size: 10px;
+  color: #9e4736;
+  font-weight: 700;
+}
+.wcf-toggle {
+  background: none;
+  border: none;
+  color: #2f5568;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* 按需展开的双栏存储拓扑抽屉 */
+.wb-topo-drawer {
+  display: grid;
+  grid-template-columns: 420px 1fr;
+  gap: 12px;
+  background: #fcfdfd;
+  border: 1px solid #c9d4df;
+  border-radius: 3px;
+  padding: 10px 12px;
+  margin-bottom: 9px;
+  align-items: start;
+}
+.wtd-hd {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+/* 同屏实测读数带与空态条 */
+.wb-empty-bench {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  background: #fcfdfd;
+  border: 1px dashed #c4d0dc;
+  border-radius: 3px;
+  padding: 10px 14px;
+  font-size: 12px;
+  color: #4a5968;
+}
+.wb-readout-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: #fcfdfd;
+  border: 1px solid #c9d4df;
+  border-left: 3px solid #2f5568;
+  border-radius: 3px;
+  padding: 6px 11px;
+  margin-bottom: 8px;
+}
+.wrs-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.wrs-origin {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+.wrs-origin.live {
+  background: #e7f3ef;
+  color: #29594d;
+}
+.wrs-origin.demo {
+  background: #eef2f6;
+  color: #4a5968;
+}
+.wrs-run-sel {
+  max-width: 220px;
+  padding: 3px 6px;
+  border: 1px solid #c2cfd9;
+  border-radius: 2px;
+  font-size: 11.8px;
+  font-weight: 600;
+  color: #1f2a36;
+}
+.wrs-run-title {
+  font-size: 12.2px;
+  color: #1f2a36;
+}
+.wrs-metrics {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+.wrs-cell {
+  display: flex;
+  flex-direction: column;
+  padding-left: 10px;
+  border-left: 1px solid #dfe6ed;
+}
+.wrs-k {
+  font-size: 10.5px;
+  color: #5a6978;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.wrs-v {
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 13px;
+  color: #1f2a36;
+  margin-top: 1px;
+}
+.wrs-v small {
+  font-size: 10.8px;
+  font-weight: 500;
+  color: #566473;
+  margin-left: 1px;
+}
+.wrs-v em {
+  font-style: normal;
+  font-size: 10.8px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: #edf2f7;
+  color: #2f5568;
+  margin-left: 3px;
+}
+.wrs-cell.warn .wrs-v {
+  color: #7d4e1d;
+}
+.wrs-cell.danger .wrs-v {
+  color: #963f2e;
+}
+.wrs-cell.danger .wrs-v em {
+  background: #f9ece8;
+  color: #963f2e;
+}
+.wrs-v em.met {
+  background: #e6f3ef;
+  color: #285d4f;
+}
+.wrs-v em.miss {
+  background: #f9ece8;
+  color: #963f2e;
+}
+.wrs-dl-sel {
+  border: 1px solid #c5d1dc;
+  border-radius: 2px;
+  font-size: 10px;
+  padding: 0 2px;
+  background: #ffffff;
+}
+.wrs-actions {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.wb-pmu-inline {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  background: #f3f6f9;
+  border: 1px solid #d1dce6;
+  border-radius: 2px;
+  font-size: 11.2px;
+  margin-bottom: 8px;
+}
+.wb-split-bench {
+  margin-bottom: 8px;
+}
+
+/* ==================== 全幅无框双栏实验台 (左控右显 · 0 悬浮卡片框) ==================== */
+.sl-studio-shell {
+  min-height: calc(100vh - 40px);
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+}
+
+.sl-topbar {
+  height: 44px;
+  padding: 0 18px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e3e9f0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.slt-left,
+.slt-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sl-run-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: #ffffff;
+  border: 1px solid #dbe3ec;
+  border-radius: 4px;
+  padding: 2px 3px 2px 8px;
+}
+
+.sl-sec-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: #eef2f7;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.sl-board-sel {
+  border: none;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 700;
+  color: #1e293b;
+  cursor: pointer;
+  padding: 4px 2px;
+  outline: none;
+}
+.sl-board-sel:hover {
+  color: #2f5568;
+}
+
+.sl-hw-meta {
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  font-size: 11.5px;
+  color: #64748b;
+  cursor: help;
+}
+
+.sl-load-link {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #9a6728;
+  text-decoration: none;
+}
+.sl-load-link:hover {
+  text-decoration: underline;
+}
+
+.sl-top-inp {
+  background: #edf2f6;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: #1e293b;
+  outline: none;
+}
+.sl-top-inp:focus {
+  background: #ffffff;
+  border-color: #9cb3c5;
+}
+.sl-top-inp.name {
+  width: 152px;
+}
+.sl-top-inp.num {
+  width: 44px;
+  font-family: 'Consolas', monospace;
+  font-weight: 700;
+  text-align: center;
+}
+
+.sl-top-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #475569;
+}
+.sl-top-inline.chk {
+  cursor: pointer;
+}
+
+.sl-vsep {
+  width: 1px;
+  height: 16px;
+  background: #dbe3ec;
+  margin: 0 2px;
+}
+
+.sl-ghost-btn {
+  background: transparent;
+  border: none;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.sl-ghost-btn:hover {
+  background: #eaeff5;
+  color: #1e293b;
+}
+
+.sl-primary-btn {
+  background: #2f5568;
+  border: none;
+  color: #ffffff;
+  font-size: 12.2px;
+  font-weight: 700;
+  padding: 6px 14px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.sl-primary-btn:hover:not(:disabled) {
+  background: #234150;
+}
+.sl-primary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.sl-notice {
+  padding: 7px 18px;
+  font-size: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid #e3e9f0;
+}
+.sl-notice.ok {
+  background: #eef6f4;
+  color: #26594c;
+}
+.sl-notice.err {
+  background: #fbf0ee;
+  color: #933c2c;
+}
+.sl-notice button {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* 主工作区：左 332px 紧凑网格部署栏 + 右 1fr 聚焦观测主舞台 */
+.sl-workbench {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 332px minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.sl-channel-pane {
+  background: #f9fbfd;
+  border-right: 1px solid #e3e9f0;
+  display: flex;
+  flex-direction: column;
+}
+
+.slc-head {
+  padding: 11px 16px 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.slc-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #64748b;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+.sl-ghost-sel {
+  border: none;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #2f5568;
+  cursor: pointer;
+  outline: none;
+  max-width: 108px;
+}
+.sl-ghost-sel.mini {
+  max-width: 78px;
+}
+
+.sl-core-strip {
+  padding: 9px 14px;
+  border-bottom: 1px solid #eaeff5;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.sl-core-strip.victim {
+  background: #f4f9f7;
+}
+.sl-core-strip.idle {
+  opacity: 0.65;
+}
+.sl-core-strip.focused {
+  background: #edf4f9;
+}
+
+.scs-row1 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.scs-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #386b5e;
+}
+.scs-chk {
+  cursor: pointer;
+}
+.scs-name {
+  font-family: 'Consolas', monospace;
+  font-size: 12.5px;
+  color: #1e293b;
+  cursor: pointer;
+}
+.scs-role {
+  font-size: 11px;
+  color: #64748b;
+}
+.scs-links {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sl-link-btn {
+  background: none;
+  border: none;
+  color: #2f5568;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+.sl-link-btn:hover {
+  text-decoration: underline;
+}
+.sl-link-btn.muted {
+  color: #64748b;
+  font-weight: 500;
+}
+.sl-link-btn.muted:hover {
+  color: #1e293b;
+}
+.sl-link-btn.fav-active {
+  color: #1e293b;
+  text-decoration: underline;
+}
+
+.cpu0-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 10.8px;
+  color: #5b6b7c;
+  line-height: 1.35;
+}
+.cml-param {
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  color: #2f5568;
+}
+.cml-edit-jump {
+  background: none;
+  border: none;
+  color: #2f5568;
+  font-size: 10.8px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 2px;
+  margin-left: auto;
+}
+.cml-edit-jump:hover {
+  text-decoration: underline;
+}
+.clp-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.clp-edit-btn {
+  background: none;
+  border: none;
+  color: #2f5568;
+  font-size: 10.8px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.clp-edit-btn:hover {
+  text-decoration: underline;
+}
+
+.cpu0-lib-picker {
+  background: #ffffff;
+  border-radius: 4px;
+  padding: 8px;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.clp-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.clp-search input {
+  width: 100%;
+  background: #edf2f7;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 4px 22px 4px 8px;
+  font-size: 11.5px;
+  color: #1e293b;
+  outline: none;
+}
+.clp-search input:focus {
+  background: #ffffff;
+  border-color: #2f5568;
+}
+.clp-clear {
+  position: absolute;
+  right: 5px;
+  background: none;
+  border: none;
+  color: #64748b;
+  cursor: pointer;
+  font-size: 11px;
+}
+.clp-quick-tags {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid #eef2f7;
+  padding-bottom: 4px;
+}
+.clp-quick-tags button {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 2px 1px;
+  font-size: 10.8px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+}
+.clp-quick-tags button.fav { color: #8c621f; }
+.clp-quick-tags button.active {
+  color: #1e293b;
+  border-bottom-color: #2f5568;
+}
+.clp-quick-tags button.fav.active {
+  color: #7a5212;
+  border-bottom-color: #b88028;
+}
+.clp-list {
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.clp-empty {
+  padding: 12px 4px;
+  text-align: center;
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+.clp-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 4px;
+  border-bottom: 1px solid #f1f5f9;
+  cursor: pointer;
+}
+.clp-item:last-child { border-bottom: none; }
+.clp-item:hover { background: #f8fafc; }
+.clp-item.active { background: #eef5f3; }
+.clp-star {
+  background: none;
+  border: none;
+  color: #c5d0dc;
+  font-size: 13.5px;
+  line-height: 1.1;
+  cursor: pointer;
+  padding: 1px 2px;
+}
+.clp-star.inline { padding: 0; font-size: 13px; }
+.clp-star:hover,
+.clp-star.active { color: #c48b2c; }
+.clp-body { flex: 1; min-width: 0; }
+.clp-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 11.8px;
+  color: #0f172a;
+}
+.clp-top span {
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  font-size: 10.5px;
+  color: #2f5568;
+  font-weight: 600;
+}
+.clp-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  font-size: 10.4px;
+  color: #64748b;
+  margin-top: 2px;
+}
+.clp-res {
+  font-style: normal;
+  padding: 0 5px;
+  border-radius: 2px;
+  font-size: 10px;
+  font-weight: 600;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.clp-res.llc { background: #eaf1f6; color: #2a4e61; }
+.clp-res.dram { background: #f8eee9; color: #8f4331; }
+.clp-res.tlb { background: #efeef7; color: #524775; }
+.clp-res.bw { background: #ebf4f1; color: #2a5c50; }
+.clp-res.bus { background: #f4f1e8; color: #6e572b; }
+
+.sl-soft-sel {
+  width: 100%;
+  background: #edf2f7;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-size: 12.2px;
+  color: #1e293b;
+  outline: none;
+  cursor: pointer;
+}
+.sl-core-strip.victim .sl-soft-sel {
+  background: #e6f0ed;
+}
+.sl-soft-sel:focus {
+  background: #ffffff;
+  border-color: #9cb3c5;
+}
+
+.scs-params {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.05fr) minmax(0, 1.12fr) minmax(0, 0.9fr);
+  gap: 5px;
+  align-items: center;
+}
+.scs-params label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #edf2f7;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 0 5px 0 2px;
+  height: 26px;
+  min-width: 0;
+}
+.sl-core-strip.victim .scs-params label {
+  background: #e6f0ed;
+}
+.scs-params label:focus-within {
+  background: #ffffff;
+  border-color: #9cb3c5;
+}
+.scs-params small {
+  font-family: 'Consolas', monospace;
+  font-size: 10px;
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.sl-soft-num {
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  padding: 2px 3px;
+  font-family: 'Consolas', monospace;
+  font-size: 11.8px;
+  font-weight: 600;
+  color: #1e293b;
+  outline: none;
+}
+.sl-core-strip.victim .sl-soft-num {
+  background: transparent;
+}
+.sl-soft-num.short,
+.sl-soft-num.tiny {
+  width: 100%;
+}
+
+.sl-soft-mode {
+  width: 100%;
+  height: 26px;
+  min-width: 0;
+  background: #edf2f7;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-family: 'Consolas', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: #334155;
+  outline: none;
+}
+.sl-core-strip.victim .sl-soft-mode {
+  background: #e6f0ed;
+}
+
+.scs-grid-btn {
+  width: 100%;
+  height: 26px;
+  border: 1px solid #cdd8e3;
+  background: #ffffff;
+  border-radius: 3px;
+  font-size: 10.8px;
+  font-weight: 600;
+  color: #2f5568;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.scs-grid-btn:hover {
+  background: #f1f5f9;
+}
+
+.sl-soft-txt {
+  width: 100%;
+  background: #e6f0ed;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-family: 'Consolas', monospace;
+  font-size: 11.5px;
+  outline: none;
+}
+
+.sl-custom-hint {
+  background: none;
+  border: none;
+  text-align: left;
+  font-size: 11px;
+  color: #2f5568;
+  cursor: pointer;
+  padding: 0;
+}
+
+.sl-meters-zone {
+  padding: 13px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.smz-hd {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+}
+.smz-item {
+  cursor: pointer;
+}
+.smz-lbl {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.2px;
+  color: #475569;
+  margin-bottom: 3px;
+}
+.smz-lbl em {
+  font-style: normal;
+  color: #b8624b;
+  font-size: 10px;
+  margin-left: 4px;
+}
+.smz-lbl strong {
+  font-family: 'Consolas', monospace;
+  font-size: 11px;
+}
+.smz-lbl strong.t1 { color: #64748b; }
+.smz-lbl strong.low,
+.smz-lbl strong.t2 { color: #476275; }
+.smz-lbl strong.t3 { color: #244354; }
+.smz-lbl strong.mid,
+.smz-lbl strong.t4 { color: #875d21; }
+.smz-lbl strong.high,
+.smz-lbl strong.t5 { color: #8c3727; }
+
+.smz-line {
+  height: 3.5px;
+  background: #e6ecf2;
+  border-radius: 2px;
+  overflow: hidden;
+}
+.smz-fill {
+  height: 100%;
+  transition: width 0.22s ease, background-color 0.22s ease;
+}
+.smz-fill.t1 { background: #94a3b8; }
+.smz-fill.low,
+.smz-fill.t2 { background: #6c8ca1; }
+.smz-fill.t3 { background: #2f5568; }
+.smz-fill.mid,
+.smz-fill.t4 { background: #b3823e; }
+.smz-fill.high,
+.smz-fill.t5 { background: #a84a38; }
+
+/* 右侧主观测舞台 */
+.sl-main-stage {
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sl-stage-tabs {
+  display: flex;
+  gap: 24px;
+  padding: 0 24px;
+  border-bottom: 1px solid #e5ebf1;
+}
+.sl-stage-tabs button {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 11px 2px 9px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+}
+.sl-stage-tabs button:hover {
+  color: #1e293b;
+}
+.sl-stage-tabs button.active {
+  color: #1e293b;
+  border-bottom-color: #2f5568;
+  font-weight: 700;
+}
+
+.sl-timing-stage {
+  display: flex;
+  flex-direction: column;
+}
+
+.sl-run-banner {
+  padding: 10px 24px;
+  background: #f3f7fa;
+  border-bottom: 1px solid #e3ebf2;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12.5px;
+}
+.sl-run-banner span {
+  margin-left: 8px;
+  color: #64748b;
+}
+.sl-run-banner .btn-stop {
+  margin-left: auto;
+}
+
+.sl-fail-banner {
+  padding: 12px 24px;
+  background: #fcf2f0;
+  border-bottom: 1px solid #edd3ce;
+  color: #8f3a2c;
+  font-size: 12px;
+}
+.sl-fail-banner pre {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  font-family: 'Consolas', monospace;
+}
+
+.sl-empty-stage {
+  padding: 48px 24px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #64748b;
+  font-size: 13px;
+}
+
+/* 1) 无框排版式核心指标读数带 */
+.sl-metrics-band {
+  padding: 14px 24px 14px;
+  border-bottom: 1px solid #edf2f7;
+}
+.smb-context {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.smbc-left,
+.smbc-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.smbc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #386b5e;
+}
+.smbc-dot.demo {
+  background: #94a3b8;
+}
+.smbc-tag {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #566473;
+}
+.sl-run-picker {
+  border: none;
+  background: transparent;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #1e293b;
+  cursor: pointer;
+  outline: none;
+}
+.smbc-name {
+  font-size: 13.5px;
+  color: #1e293b;
+}
+.smbc-echo {
+  font-size: 11.5px;
+  color: #7b8a9a;
+}
+.smbc-dl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: #64748b;
+}
+.smbc-dl select {
+  border: none;
+  background: #eff3f7;
+  border-radius: 3px;
+  padding: 2px 6px;
+  font-size: 11.2px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.smb-numbers {
+  margin-top: 12px;
+  display: flex;
+  align-items: flex-end;
+  gap: 20px;
+  flex-wrap: nowrap;
+}
+@media (max-width: 1260px) {
+  .smb-numbers {
+    flex-wrap: wrap;
+    row-gap: 12px;
+  }
+}
+.smbn-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.smbn-col.grow {
+  margin-left: auto;
+  flex-shrink: 1;
+}
+.smbn-lbl {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.smbn-val {
+  font-family: 'Consolas', monospace;
+  font-size: 19.5px;
+  font-weight: 700;
+  color: #1e293b;
+  line-height: 1.15;
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  white-space: nowrap;
+}
+.smbn-val small {
+  font-size: 12px;
+  font-weight: 500;
+  color: #64748b;
+}
+.smbn-val.warn { color: #865f2d; }
+.smbn-val.danger { color: #a34836; }
+.smbn-val.ok { color: #2d6658; }
+
+.smbn-sub {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 600;
+  color: #2f5568;
+  margin-left: 4px;
+}
+.smbn-sub.warn { color: #865f2d; }
+.smbn-sub.danger { color: #a34836; }
+.smbn-sub.ok { color: #2d6658; }
+
+.smbn-mech {
+  font-size: 13px;
+  color: #334155;
+  line-height: 1.35;
+}
+.smbn-mech span {
+  font-size: 12px;
+  color: #64748b;
+  margin-left: 4px;
+}
+
+/* 2) 无框纯白图表区 */
+.sl-plot-section {
+  padding: 12px 24px 10px;
+  border-bottom: 1px solid #edf2f7;
+}
+.sl-plot-section.is-fullscreen {
+  position: fixed;
+  inset: 16px;
+  z-index: 960;
+  background: #ffffff;
+  box-shadow: 0 12px 40px rgba(15, 23, 42, 0.25);
+  overflow: auto;
+}
+.sps-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.sps-modes,
+.sps-opts {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.sps-modes button {
+  background: none;
+  border: none;
+  padding: 3px 0;
+  font-size: 12.2px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+.sps-modes button.active {
+  color: #1e293b;
+  border-bottom-color: #2f5568;
+}
+.sps-opts button {
+  background: none;
+  border: none;
+  padding: 2px 4px;
+  font-size: 11.2px;
+  color: #7b8a9a;
+  cursor: pointer;
+}
+.sps-opts button.active {
+  color: #1e293b;
+  font-weight: 700;
+}
+.sps-dot {
+  color: #cbd5e1;
+}
+.sps-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.2px;
+  color: #475569;
+}
+.sps-readout {
+  font-family: 'Consolas', monospace;
+  font-size: 11px;
+  color: #475569;
+}
+.sl-clean-svg {
+  width: 100%;
+  max-height: 230px;
+  display: block;
+}
+
+.sl-decomp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 0 8px;
+}
+.sdl-row {
+  cursor: pointer;
+}
+.sdl-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #334155;
+  margin-bottom: 4px;
+}
+.sdl-meta code {
+  font-family: 'Consolas', monospace;
+  color: #64748b;
+}
+
+/* 3) 无框学术三线/横线表 */
+.sl-table-section {
+  padding: 10px 24px 24px;
+}
+.sts-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.sts-tabs {
+  display: flex;
+  gap: 18px;
+}
+.sts-tabs button {
+  background: none;
+  border: none;
+  padding: 4px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+.sts-tabs button.active {
+  color: #1e293b;
+  border-bottom-color: #2f5568;
+}
+.sts-actions {
+  display: flex;
+  gap: 12px;
+}
+
+.sl-clean-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.sl-clean-table th {
+  text-align: left;
+  padding: 7px 10px;
+  font-size: 11.2px;
+  font-weight: 600;
+  color: #64748b;
+  border-bottom: 1px solid #d8e1ea;
+}
+.sl-clean-table th.num,
+.sl-clean-table td.num {
+  text-align: right;
+  font-family: 'Consolas', monospace;
+}
+.sl-clean-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid #f0f4f8;
+  color: #1e293b;
+}
+.sl-clean-table tbody tr:hover {
+  background: #f8fafc;
+}
+.sl-clean-table tr.selected {
+  background: #f2f7fa;
+}
+.sl-clean-table tr.muted {
+  opacity: 0.65;
+}
+.sl-clean-table td.accent {
+  color: #a34836;
+}
+.ok-txt {
+  color: #2d6658;
+  font-weight: 600;
+}
+.err-txt {
+  color: #a34836;
+  font-weight: 600;
+}
+.muted-txt {
+  color: #94a3b8;
+}
+.sl-inline-mark {
+  font-size: 10.5px;
+  color: #64748b;
+  margin-left: 6px;
+  font-weight: 600;
+}
+.sl-inline-mark.warn {
+  color: #a34836;
+}
+
+/* 右侧其他舞台页 */
+.sl-padded-stage {
+  padding: 16px 24px 28px;
+}
+.sl-sub-tabs {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  border-bottom: 1px solid #edf2f7;
+}
+.sl-sub-tabs button {
+  background: none;
+  border: none;
+  padding: 6px 2px 8px;
+  font-size: 12.2px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+.sl-sub-tabs button.active {
+  color: #1e293b;
+  border-bottom-color: #2f5568;
+}
+.sl-stage-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+}
+.sl-topo-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 0 0 10px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #edf2f7;
+}
+.stt-left,
+.stt-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.stt-lbl {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #64748b;
+  margin-right: 2px;
+}
+.stt-pill {
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: #526071;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 2px 5px;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+.stt-pill:hover {
+  color: #1e293b;
+}
+.stt-pill.active {
+  color: #1e293b;
+  border-bottom-color: #2f5568;
+  font-weight: 700;
+}
+.stt-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 10.8px;
+  color: #526071;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.stt-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.stt-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+  display: inline-block;
+}
+.stt-src-switch {
+  display: inline-flex;
+  background: #edf2f7;
+  padding: 2px;
+  border-radius: 3px;
+  gap: 2px;
+}
+.stt-src-switch button {
+  border: none;
+  background: transparent;
+  color: #526071;
+  font-size: 10.8px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.stt-src-switch button.active {
+  background: #ffffff;
+  color: #1e293b;
+  font-weight: 700;
+}
+.sl-topo-container {
+  max-width: 1140px;
+  display: flex;
+  flex-direction: column;
+}
+.sl-topo-grid {
+  display: grid;
+  grid-template-columns: 452px minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
+}
+.sts-subhd {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  color: #1e293b;
+}
+.sl-topo-matrix {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.sl-topo-matrix th {
+  text-align: left;
+  padding: 7px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  background: #fafbfc;
+  border-top: 1px solid #dfe6ee;
+  border-bottom: 1px solid #dfe6ee;
+}
+.sl-topo-row {
+  border-bottom: 1px solid #eef2f7;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.sl-topo-row td {
+  padding: 11px 8px;
+  vertical-align: middle;
+}
+.sl-topo-row:hover,
+.sl-topo-row.active {
+  background: #f6f9fc;
+}
+.stm-title {
+  display: block;
+  font-size: 12.2px;
+  color: #1e293b;
+  white-space: nowrap;
+}
+.stm-sub {
+  display: block;
+  font-size: 10.4px;
+  color: #64748b;
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 210px;
+}
+.stm-meter-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.stm-bar {
+  flex: 1;
+  height: 5px;
+  min-width: 84px;
+}
+.stm-cores {
+  font-family: 'Consolas', monospace;
+  font-size: 11.2px;
+  color: #526071;
+  white-space: nowrap;
+}
+.stm-acts {
+  text-align: right;
+  white-space: nowrap;
+}
+.stm-acts .sct-dot {
+  margin: 0 4px;
+}
+.str-tier-badge {
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 11.2px;
+  font-weight: 700;
+  white-space: nowrap;
+  min-width: 64px;
+  text-align: right;
+}
+.str-tier-badge.t1 { color: #64748b; }
+.str-tier-badge.t2 { color: #476275; }
+.str-tier-badge.t3 { color: #244354; }
+.str-tier-badge.t4 { color: #875d21; }
+.str-tier-badge.t5 { color: #8c3727; }
+
+.sl-topo-bottom-dock {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid #e6ecf2;
+}
+.stbd-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.stbd-tabs {
+  display: inline-flex;
+  gap: 18px;
+}
+.stbd-tabs button {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 4px 2px 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+}
+.stbd-tabs button:hover {
+  color: #1e293b;
+}
+.stbd-tabs button.active {
+  color: #1e293b;
+  border-bottom-color: #2f5568;
+  font-weight: 700;
+}
+.stbd-meta {
+  font-size: 11.2px;
+  color: #64748b;
+}
+.stbd-meta code {
+  font-family: 'Consolas', monospace;
+  color: #8c3727;
+  font-weight: 700;
+}
+.pmu-summary-tbl .muted-cell {
+  color: #64748b;
+  font-size: 11.5px;
+}
+
+.sl-subpage-wrap {
+  flex: 1;
+  background: #ffffff;
+}
+.sl-core-strip.step-highlight {
+  box-shadow: inset 2px 0 0 #2f5568;
+}
+.slc-head-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.scs-role.victim-badge {
+  color: #386b5e;
+  font-weight: 700;
+  font-size: 10.5px;
+}
+.scs-promote-btn {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 2px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, color 0.14s ease;
+}
+.sl-core-strip:hover .scs-promote-btn {
+  opacity: 1;
+}
+.scs-promote-btn:hover {
+  color: #2f5568;
+  text-decoration: underline;
+}
+.scs-mode-toggle {
+  display: inline-flex;
+  background: #edf2f7;
+  padding: 1.5px;
+  border-radius: 3px;
+  gap: 1px;
+}
+.scs-mode-toggle button {
+  border: none;
+  background: transparent;
+  font-size: 10px;
+  font-weight: 600;
+  color: #64748b;
+  padding: 1px 5px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.scs-mode-toggle button.active {
+  background: #ffffff;
+  color: #1e293b;
+}
+.scs-real-tag {
+  font-size: 10.2px;
+  color: #386b5e;
+  font-weight: 600;
+}
+.scs-ch-traits {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding-top: 1px;
+  font-size: 10.2px;
+}
+.sct-lbl {
+  font-size: 10px;
+  color: #94a3b8;
+  cursor: help;
+}
+.sct-dot {
+  color: #cbd5e1;
+  font-size: 10px;
+}
+.sct-chip {
+  border: none;
+  background: transparent;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 600;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  padding: 0;
+  cursor: pointer;
+}
+.sct-chip.contended {
+  color: #2f5568;
+  font-weight: 700;
+}
+.sct-chip:hover {
+  color: #0f172a;
+  text-decoration: underline;
+}
+.clp-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.clp-compat-chip {
+  font-size: 9.5px;
+  padding: 0.5px 5px;
+  border-radius: 999px;
+  font-weight: 700;
+}
+.clp-compat-chip.verified {
+  background: #dff7ee;
+  color: #0f766e;
+}
+.clp-compat-chip.unverified {
+  background: #f1f5f9;
+  color: #64748b;
+}
+.clp-compat-chip.failed {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.clp-issue-chip {
+  font-size: 9.5px;
+  padding: 0.5px 4px;
+  border-radius: 3px;
+  font-weight: 600;
+}
+.clp-issue-chip.info {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.clp-issue-chip.caution {
+  background: #fffbeb;
+  color: #b45309;
+}
+.clp-issue-chip.blocker {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+@media (max-width: 1040px) {
+  .sl-workbench,
+  .sl-topo-grid,
+  .sbs-panes {
+    grid-template-columns: 1fr;
+  }
+  .sl-channel-pane {
+    border-right: none;
+    border-bottom: 1px solid #e3e9f0;
+  }
 }
 </style>

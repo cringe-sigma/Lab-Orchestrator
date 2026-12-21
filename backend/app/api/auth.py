@@ -1,8 +1,10 @@
 """用户认证 + 角色权限控制 + 审计日志查询"""
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+import time
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -289,14 +291,47 @@ async def register(data: UserCreate, db: AsyncSession = Depends(get_db)):
     )
 
 
+_LOGIN_FAIL_WINDOW_SEC = 300.0
+_LOGIN_MAX_FAILS = 6
+_LOGIN_LOCK_SEC = 60.0
+_login_failures: dict[str, list[float]] = defaultdict(list)
+_login_locked_until: dict[str, float] = {}
+
+
+def _extract_client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for", "").strip()
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 @router.post("/login", response_model=TokenResponse)
-async def login(data: UserLogin, db: AsyncSession = Depends(get_db)):
-    """用户登录"""
+async def login(data: UserLogin, request: Request, db: AsyncSession = Depends(get_db)):
+    """用户登录（含公网暴露防暴力破解限流保护）"""
+    client_ip = _extract_client_ip(request)
+    now_mono = time.monotonic()
+    unlock_at = _login_locked_until.get(client_ip, 0.0)
+    if now_mono < unlock_at:
+        wait_s = max(1, int(unlock_at - now_mono))
+        raise HTTPException(
+            status_code=429,
+            detail=f"密码连续错误次数过多，已触发安全保护，请 {wait_s} 秒后再试",
+        )
+
     result = await db.execute(select(User).where(User.username == data.username))
     user = result.scalar_one_or_none()
 
     if not user or not verify_password(data.password, user.hashed_password):
+        recent = [t for t in _login_failures[client_ip] if now_mono - t < _LOGIN_FAIL_WINDOW_SEC]
+        recent.append(now_mono)
+        _login_failures[client_ip] = recent
+        if len(recent) >= _LOGIN_MAX_FAILS:
+            _login_locked_until[client_ip] = now_mono + _LOGIN_LOCK_SEC
+            _login_failures[client_ip] = []
         raise HTTPException(status_code=401, detail="用户名或密码错误")
+
+    _login_failures.pop(client_ip, None)
+    _login_locked_until.pop(client_ip, None)
     if not user.is_active:
         raise HTTPException(status_code=403, detail="账号已被禁用，请联系管理员")
 

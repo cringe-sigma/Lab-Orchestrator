@@ -19,8 +19,14 @@ import { watch } from 'vue'
 
 <template>
   <div class="wizard-page">
-    <h2>🔌 板子接线教程</h2>
-    <p class="subtitle">交互式教程 — 三种接入方式，跟着步骤操作</p>
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px">
+      <h2 style="margin: 0">开发板接入向导</h2>
+      <div class="quick-links-bar" style="margin: 0">
+        <router-link to="/boards" class="quick-link">返回开发板管理</router-link>
+        <router-link to="/calendar" class="quick-link">预约日历</router-link>
+        <router-link to="/manual" class="quick-link">平台手册</router-link>
+      </div>
+    </div>
 
     <!-- 模式选择 -->
     <div class="mode-tabs">
@@ -30,12 +36,11 @@ import { watch } from 'vue'
         :class="{ active: mode === m }"
         @click="mode = m; resetSteps()"
       >
-        <span class="mode-icon">{{ { ssh:'🖥️', serial:'🔌', remote:'🌐' }[m] }}</span>
-        <span class="mode-label">{{ { ssh:'SSH 直连', serial:'串口直连', remote:'远程代理' }[m] }}</span>
+        <span class="mode-label">{{ { ssh:'SSH 局域网直连', serial:'USB 串口直连', remote:'远程 HTTP 代理' }[m] }}</span>
         <span class="mode-desc">{{ {
-          ssh:'Linux 板同局域网',
-          serial:'MCU 板 USB 连接',
-          remote:'任何网络任何板子'
+          ssh:'Linux 多核开发板推荐',
+          serial:'MCU / RTOS 裸机板卡',
+          remote:'跨网段无公网 IP 接入'
         }[m] }}</span>
       </button>
     </div>
@@ -414,12 +419,7 @@ sudo systemctl status lab-agent    # 确认运行中</pre>
       </div>
     </div>
 
-    <!-- 底部快速快捷方式 -->
-    <div class="quick-links-bar">
-      <router-link to="/boards" class="quick-link">📟 去板子管理</router-link>
-      <router-link to="/bookings" class="quick-link">📅 去预约</router-link>
-      <router-link to="/manual" class="quick-link">📖 完整手册</router-link>
-    </div>
+    <!-- 底部留白收口 -->
   </div>
 </template>
 
@@ -435,21 +435,20 @@ sudo systemctl status lab-agent    # 确认运行中</pre>
 }
 
 .mode-tabs button {
-  background: #fff;
-  border: 2px solid #e0e0e0;
-  border-radius: 12px;
-  padding: 20px 16px;
+  background: #fbfcfd;
+  border: 1px solid #c8d1dd;
+  border-radius: 3px;
+  padding: 12px 14px;
   cursor: pointer;
-  text-align: center;
-  transition: all 0.2s;
+  text-align: left;
+  transition: all 0.15s;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 6px;
+  gap: 3px;
 }
 
-.mode-tabs button:hover { border-color: #1a1a2e; }
-.mode-tabs button.active { border-color: #1a1a2e; background: #f8f9ff; box-shadow: 0 2px 12px rgba(26,26,46,0.1); }
+.mode-tabs button:hover { border-color: #2b4c7e; }
+.mode-tabs button.active { border-color: #2b4c7e; border-top: 2px solid #2b4c7e; background: #eef3f8; }
 
 .mode-icon { font-size: 32px; }
 .mode-label { font-size: 15px; font-weight: 600; color: #333; }
@@ -486,9 +485,9 @@ sudo systemctl status lab-agent    # 确认运行中</pre>
   transition: all 0.2s;
 }
 
-.step-dot.done .dot-num { background: #27ae60; color: #fff; }
-.step-dot.active .dot-num { background: #1a1a2e; color: #fff; }
-.step-dot.pending .dot-num { background: #e0e0e0; color: #999; }
+.step-dot.done .dot-num { background: #3d6b66; color: #fff; }
+.step-dot.active .dot-num { background: #2b4c7e; color: #fff; }
+.step-dot.pending .dot-num { background: #e2e8f0; color: #94a3b8; }
 
 .dot-label { font-size: 13px; white-space: nowrap; }
 .step-dot.pending .dot-label { color: #bbb; }
@@ -506,11 +505,11 @@ sudo systemctl status lab-agent    # 确认运行中</pre>
 .tutorial-content { margin-bottom: 24px; }
 
 .card {
-  background: #fff;
-  border-radius: 12px;
-  padding: 28px;
-  box-shadow: 0 1px 6px rgba(0,0,0,0.06);
-  margin-bottom: 16px;
+  background: #fbfcfd;
+  border: 1px solid #cfd6e0;
+  border-radius: 3px;
+  padding: 18px 20px;
+  margin-bottom: 14px;
 }
 
 .card h3 { margin-bottom: 16px; font-size: 18px; }

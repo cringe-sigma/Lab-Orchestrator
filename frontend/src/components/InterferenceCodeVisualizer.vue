@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { highlightCodeToHtml } from '../utils/codeHighlighter'
+import { getPrimitiveParamSpec } from '../utils/primitiveRanges'
+import { synthesizePrimitiveCCode } from '../utils/cCfgAnalyzer'
+import ProgramCfgVisualizer from './ProgramCfgVisualizer.vue'
 
 const codeViewMode = ref<'c' | 'asm' | 'both'>('c')
 
@@ -13,8 +16,11 @@ const props = withDefaults(
     strideBytes?: number
     accessMode?: string
     dutyPct?: number
+    iterations?: number
     customCCode?: string
     programTitle?: string
+    tagValues?: Record<string, number | string> | null
+    coRunnerPrimitive?: string
   }>(),
   {
     coreLabel: '干扰核',
@@ -23,9 +29,46 @@ const props = withDefaults(
     strideBytes: 64,
     accessMode: 'write',
     dutyPct: 100,
+    iterations: 4,
     customCCode: '',
     programTitle: '',
+    tagValues: null,
+    coRunnerPrimitive: 'row_buffer',
   },
+)
+
+const diagramTab = ref<'cfg' | 'hw'>(
+  props.primitive === 'victim_c' || props.primitive === 'custom_c' ? 'cfg' : 'hw',
+)
+
+watch(
+  () => props.primitive,
+  (p) => {
+    if (p === 'victim_c' || p === 'custom_c') diagramTab.value = 'cfg'
+  },
+)
+
+const effectiveCfgCCode = computed(() => {
+  if ((props.primitive === 'victim_c' || props.primitive === 'custom_c') && props.customCCode?.trim()) {
+    return props.customCCode
+  }
+  return synthesizePrimitiveCCode(props.primitive, {
+    workingSetKb: props.workingSetKb,
+    strideBytes: props.strideBytes,
+    accessMode: props.accessMode,
+    dutyPct: props.dutyPct,
+    iterations: props.iterations,
+  })
+})
+
+const paramRangeSpec = computed(() =>
+  getPrimitiveParamSpec(props.primitive, props.llcKb || 1024, {
+    workingSetKb: props.workingSetKb,
+    strideBytes: props.strideBytes,
+    accessMode: props.accessMode,
+    dutyPct: props.dutyPct,
+    iterations: props.iterations,
+  }),
 )
 
 const wsRatio = computed(() => {
@@ -124,6 +167,7 @@ const paramHighlightValues = computed(() => [
   Math.max(props.strideBytes || 64, 4096),
   props.dutyPct,
   100 - (props.dutyPct || 100),
+  ...Object.values(props.tagValues || {}),
 ])
 
 function renderHighlightedLine(text: string, lang: 'c' | 'asm'): string {
@@ -141,7 +185,7 @@ const meta = computed<VisualMeta>(() => {
       return {
         title: 'ARMv8-A 内联汇编微架构直驱 (dc civac / ldaxr+stlxr / stnp) 图',
         badge: `${ws} KiB · 步长 ${st}B · ${rw === 'read_write' ? 'LL/SC 独占锁' : rw === 'random' ? 'STNP+CIVAC' : rw === 'read' ? 'LDR+ISHLD' : 'STR+DC CIVAC'}`,
-        accent: '#be185d',
+        accent: '#475569',
         geometrySummary: `绕过 C 编译器优化层，直接发射 ARMv8-A 缓存维护与独占同步汇编指令，步长 +${st}B，占空比 ${duty}%`,
         targetSummary: 'PoC 全局一致性点 (dc civac) + LL/SC 独占监视器 (ldaxr/stlxr) + 内部共享域屏障 (dsb ish)',
         impactSummary:
@@ -176,7 +220,7 @@ const meta = computed<VisualMeta>(() => {
       return {
         title: '共享 LLC 缓存集驱逐与脏行回写机理图',
         badge: `${ws} KiB (${wsRatio.value}×LLC) · 步长 ${st}B`,
-        accent: '#dc2626',
+        accent: '#2b4c7e',
         geometrySummary: `按 +${st}B 步长循环扫掠 ${touchedLines.value} 条缓存行，覆盖工作集约 ${wsRatio.value}×C_LLC`,
         targetSummary: isWriteLike.value ? '共享末级缓存 (LLC 组相联路) + 脏行回写队列 (WBQ)' : '共享末级缓存 (LLC 组相联路容量替换)',
         impactSummary: isWriteLike.value
@@ -205,7 +249,7 @@ const meta = computed<VisualMeta>(() => {
       return {
         title: '超 LLC 主存连续带宽流与控制器队列阻塞图',
         badge: `${ws} KiB (${wsRatio.value}×LLC) · ${rw === 'read' ? '连续读流' : '连续写流'}`,
-        accent: '#2563eb',
+        accent: '#3b5f8f',
         geometrySummary: `顺序穿透 ${ws} KiB 大缓冲区（超出 LLC 容量），产生高密连续突发主存事务`,
         targetSummary: '主存控制器请求队列 (MC FIFO) + 片上总线 bus₂ + DRAM 数据通道',
         impactSummary:
@@ -234,7 +278,7 @@ const meta = computed<VisualMeta>(() => {
       return {
         title: '双数组同 Bank 跨行交替寻址与预充电冲突图',
         badge: `双半区 ${ws} KiB · 跨行步长 ${Math.max(st, 8192)}B`,
-        accent: '#d97706',
+        accent: '#5a6b82',
         geometrySummary: `将缓冲区拆为前后两半区 (buf[off] 与 buf[half+off])，以 ≥8KiB 行距乒乓交替读写`,
         targetSummary: 'DRAM 同 Bank 单行缓冲器 (Sense Amplifier Row Buffer) + 预充电状态机',
         impactSummary: '每次交替访问迫使 DRAM 关闭当前激活行 (PRECHARGE t_RP) 并重新开行 (ACTIVATE t_RCD)，延迟翻 ~4 倍',
@@ -259,7 +303,7 @@ const meta = computed<VisualMeta>(() => {
       return {
         title: '4KiB 跨物理页稀疏跳跃与 MMU 多级页表遍历图',
         badge: `跨越 ${touchedPages.value} 个 4KiB 页 (${ws} KiB)`,
-        accent: '#7c3aed',
+        accent: '#4c5d7a',
         geometrySummary: `固定以 +4096B (一页) 为步长跳跃访问，每页仅触碰首条缓存行，瞬时覆盖 ${touchedPages.value} 张页表项`,
         targetSummary: '共享 L2 dTLB 地址转换缓存 + 硬件页表遍历器 (MMU Page-Table Walker)',
         impactSummary: '击穿 dTLB 容量上限，每次地址缺失额外衍生 4 级页表访存 (PGD→PUD→PMD→PTE) 争抢缓存与总线',
@@ -282,7 +326,7 @@ const meta = computed<VisualMeta>(() => {
       return {
         title: '反硬件预取伪随机单环指针追踪 (MLP=1 依赖链) 图',
         badge: `${Math.max(16, Math.round((ws * 1024) / 64))} 节点洗牌闭环 · 规避预取器`,
-        accent: '#b45309',
+        accent: '#6b5b4b',
         geometrySummary: '初始化期用 Knuth 洗牌将 64B 槽位连成随机单环，运行期严格按 p = *(void **)p 解引用追踪',
         targetSummary: '硬件步长/流预取器 (HW Prefetcher) + 共享 LLC 缓存集与主存延迟路径',
         impactSummary: '打碎空间步长规律使硬件预取完全失效，并以串行数据依赖锁死访存级并行度，制造稳定长尾争用',
@@ -306,7 +350,7 @@ const meta = computed<VisualMeta>(() => {
       return {
         title: '跨核共享缓存行原子读改写与一致性窥探风暴图',
         badge: `64B 对齐共享环 · MOESI 窥探广播`,
-        accent: '#0284c7',
+        accent: '#3d6278',
         geometrySummary: '多核同时对全局共享 64B 对齐数组执行 ACQ_REL 原子加，叠加私有工作集扫掠',
         targetSummary: 'bus₁ 缓存一致性互连总线 + 窥探过滤器 (Snoop Filter / Directory)',
         impactSummary: '在各核私有 L1 与共享 LLC 间高频广播 RFO 独占请求与 Invalidate 作废消息，阻塞 Core 0 一致性仲裁',
@@ -329,7 +373,7 @@ const meta = computed<VisualMeta>(() => {
       return {
         title: `占空比步进 (${duty}%) 三通道时分耦合混合器图`,
         badge: `PWM 激活占空比 ${duty}% · 三通道时分交织`,
-        accent: '#0d9488',
+        accent: '#3d6b66',
         geometrySummary: `在每个微周期内前 ${duty}% 时间分片依次注入「缓存脏写 + 8KiB 跨行 + 4KiB 跨页」，后 ${100 - duty}% 静默休眠`,
         targetSummary: 'LLC + DRAM 行缓冲 + MMU 页表（复合共享通道，注入强度按占空比线性可控）',
         impactSummary: '避免 100% 满载直接将总线打入死区，精准探测多通道协同恶化拐点与未饱和诊断甜点区',
@@ -354,7 +398,7 @@ const meta = computed<VisualMeta>(() => {
           ? `代码访存几何与敏感通道图解：${props.programTitle}`
           : `自定义 C 代码访存几何自动解析图 (${parsedCustom.value.patternTitle})`,
         badge: `${ws} KiB (${wsRatio.value}×LLC) · ${parsedCustom.value.rwLabel}`,
-        accent: '#0f766e',
+        accent: '#3d6b66',
         geometrySummary: `识别模式：${parsedCustom.value.patternTitle}，步进特征：${parsedCustom.value.strideLabel}，覆盖约 ${touchedPages.value} 个 4KiB 页`,
         targetSummary: [
           parsedCustom.value.channels.tlb ? 'MMU/dTLB' : '',
@@ -389,10 +433,40 @@ const meta = computed<VisualMeta>(() => {
         <span class="icv-core-tag">{{ coreLabel }}</span>
         <strong>{{ meta.title }}</strong>
       </div>
-      <span class="icv-param-badge">{{ meta.badge }}</span>
+      <div class="icv-head-right">
+        <div class="icv-view-tabs">
+          <button
+            type="button"
+            :class="{ active: diagramTab === 'cfg' }"
+            @click="diagramTab = 'cfg'"
+          >
+            CFG 控制流与区域图 (Fig.1)
+          </button>
+          <button
+            type="button"
+            :class="{ active: diagramTab === 'hw' }"
+            @click="diagramTab = 'hw'"
+          >
+            微架构访存机理与汇编
+          </button>
+        </div>
+        <span class="icv-param-badge">{{ meta.badge }}</span>
+      </div>
     </div>
 
-    <div class="icv-grid">
+    <ProgramCfgVisualizer
+      v-if="diagramTab === 'cfg'"
+      :c-code="effectiveCfgCCode"
+      :program-title="programTitle || meta.title"
+      :tag-values="tagValues"
+      :working-set-kb="workingSetKb"
+      :iterations="iterations"
+      :llc-kb="llcKb"
+      :role="primitive === 'victim_c' ? 'victim' : 'interferer'"
+      :co-runner-primitive="coRunnerPrimitive"
+    />
+
+    <div v-else class="icv-grid">
       <!-- 左侧：针对当前干扰原语专属绘制的访存与硬件冲击直观 SVG 图示 -->
       <div class="icv-svg-box">
         <!-- 1. CACHE 缓存集驱逐与脏行回写 -->
@@ -408,39 +482,39 @@ const meta = computed<VisualMeta>(() => {
             <rect
               width="40"
               height="22"
-              rx="3"
-              :fill="isWriteLike ? '#fee2e2' : '#dbeafe'"
-              :stroke="isWriteLike ? '#dc2626' : '#2563eb'"
-              stroke-width="1.3"
+              rx="2"
+              :fill="isWriteLike ? '#eaeff6' : '#edf2f7'"
+              :stroke="isWriteLike ? '#2b4c7e' : '#4a6585'"
+              stroke-width="1.2"
             />
-            <text x="20" y="15" text-anchor="middle" font-size="9.5" font-weight="700" :fill="isWriteLike ? '#991b1b' : '#1e40af'">
+            <text x="20" y="15" text-anchor="middle" font-size="9.5" font-weight="700" :fill="isWriteLike ? '#2b4c7e' : '#374151'">
               {{ isWriteLike ? 'Dirty' : 'Read' }}
             </text>
           </g>
 
           <!-- 映射箭头 -->
-          <line x1="250" y1="62" x2="250" y2="82" stroke="#dc2626" stroke-width="2" />
-          <polygon points="245,80 255,80 250,87" fill="#dc2626" />
+          <line x1="250" y1="62" x2="250" y2="82" stroke="#2b4c7e" stroke-width="1.8" />
+          <polygon points="245,80 255,80 250,87" fill="#2b4c7e" />
 
           <!-- [2] 共享 LLC 组相联缓存集驱逐 -->
-          <rect x="16" y="88" width="468" height="62" rx="6" fill="#fff" stroke="#475569" stroke-width="1.4" />
-          <text x="26" y="105" font-size="11" font-weight="700" fill="#0f172a">
+          <rect x="16" y="88" width="468" height="62" rx="3" fill="#fbfcfd" stroke="#64748b" stroke-width="1.3" />
+          <text x="26" y="105" font-size="11" font-weight="700" fill="#1f2937">
             [②] 共享 LLC 组相联缓存路 (Shared LLC Set · 容量 {{ llcKb }} KiB)
           </text>
-          <!-- 干扰核挤入的红块 -->
+          <!-- 干扰核挤入的块 -->
           <g v-for="w in 5" :key="'in-' + w" :transform="`translate(${26 + (w - 1) * 60}, 113)`">
-            <rect width="54" height="28" rx="4" fill="#dc2626" />
-            <text x="27" y="18" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">
+            <rect width="54" height="28" rx="2" fill="#3b5b85" />
+            <text x="27" y="18" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">
               {{ coreLabel }} {{ isWriteLike ? '脏行' : '占用' }}
             </text>
           </g>
-          <!-- 被挤出的 Core 0 绿块 -->
-          <path d="M 332 127 L 366 127" stroke="#dc2626" stroke-width="2.2" />
-          <polygon points="364,122 373,127 364,132" fill="#dc2626" />
-          <text x="350" y="119" text-anchor="middle" font-size="9" font-weight="700" fill="#dc2626">挤出!</text>
-          <rect x="378" y="113" width="96" height="28" rx="4" fill="#dcfce7" stroke="#16a34a" stroke-dasharray="4 2" stroke-width="1.5" />
-          <text x="426" y="126" text-anchor="middle" font-size="9.5" font-weight="700" fill="#166534">Core 0 热数据</text>
-          <text x="426" y="137" text-anchor="middle" font-size="8.5" fill="#15803d">(被迫失效重取)</text>
+          <!-- 被挤出的 Core 0 块 -->
+          <path d="M 332 127 L 366 127" stroke="#7f3b36" stroke-width="2" />
+          <polygon points="364,122 373,127 364,132" fill="#7f3b36" />
+          <text x="350" y="119" text-anchor="middle" font-size="9" font-weight="700" fill="#7f3b36">驱逐</text>
+          <rect x="378" y="113" width="96" height="28" rx="2" fill="#edf3f2" stroke="#3d6b66" stroke-dasharray="4 2" stroke-width="1.4" />
+          <text x="426" y="126" text-anchor="middle" font-size="9.5" font-weight="700" fill="#2d5450">Core 0 热数据</text>
+          <text x="426" y="137" text-anchor="middle" font-size="8.5" fill="#3d6b66">(被迫失效重取)</text>
 
           <!-- [3] 底部回写队列 -->
           <rect
@@ -448,11 +522,11 @@ const meta = computed<VisualMeta>(() => {
             y="162"
             width="468"
             height="38"
-            rx="5"
-            :fill="isWriteLike ? '#fffbeb' : '#f1f5f9'"
-            :stroke="isWriteLike ? '#d97706' : '#94a3b8'"
+            rx="3"
+            :fill="isWriteLike ? '#f3efe6' : '#f1f5f9'"
+            :stroke="isWriteLike ? '#b8a27a' : '#94a3b8'"
           />
-          <text x="250" y="185" text-anchor="middle" font-size="10.5" font-weight="700" :fill="isWriteLike ? '#92400e' : '#475569'">
+          <text x="250" y="185" text-anchor="middle" font-size="10.5" font-weight="700" :fill="isWriteLike ? '#5c4b2e' : '#475569'">
             {{
               isWriteLike
                 ? '[③] 脏行驱逐触发 Write-Back 回写队列冲刷 → 额外消耗 bus₂ 与 DRAM 写带宽'
@@ -781,8 +855,8 @@ const meta = computed<VisualMeta>(() => {
           </text>
 
           <!-- 指令流水框 -->
-          <rect x="16" y="34" width="468" height="44" rx="3" fill="#0f172a" stroke="#be185d" stroke-width="1.6" />
-          <text x="28" y="53" font-size="10.5" font-family="Consolas, monospace" font-weight="700" fill="#f472b6">
+          <rect x="16" y="34" width="468" height="44" rx="2" fill="#252b34" stroke="#4b5563" stroke-width="1.4" />
+          <text x="28" y="53" font-size="10.5" font-family="Consolas, monospace" font-weight="700" fill="#cfb0a7">
             {{
               accessMode === 'read_write'
                 ? '1: ldaxr x7,[x8]  ->  add x7,x7,#1  ->  stlxr w9,x7,[x8]  ->  cbnz w9,1b'
@@ -793,38 +867,38 @@ const meta = computed<VisualMeta>(() => {
                     : 'str x6, [x8]        ->   dc civac, x8   ->   dsb ish'
             }}
           </text>
-          <text x="28" y="69" font-size="9" font-family="Consolas, monospace" fill="#fbbf24">
+          <text x="28" y="69" font-size="9" font-family="Consolas, monospace" fill="#d6be8d">
             [PARAM] x0=buf({{ workingSetKb }}KiB)  x4=#{{ strideBytes }}  duty={{ dutyPct }}%  // 绕过编译器寄存器合并优化
           </text>
 
           <!-- 双路微架构冲击 -->
-          <line x1="138" y1="78" x2="138" y2="100" stroke="#be185d" stroke-width="2" />
-          <line x1="362" y1="78" x2="362" y2="100" stroke="#0284c7" stroke-width="2" />
+          <line x1="138" y1="78" x2="138" y2="100" stroke="#4a6585" stroke-width="1.8" />
+          <line x1="362" y1="78" x2="362" y2="100" stroke="#3d6278" stroke-width="1.8" />
 
-          <rect x="16" y="100" width="224" height="58" rx="3" fill="#fdf2f8" stroke="#be185d" stroke-width="1.4" />
-          <text x="128" y="119" text-anchor="middle" font-size="10.5" font-weight="700" fill="#831843">
+          <rect x="16" y="100" width="224" height="58" rx="2" fill="#eaeff6" stroke="#4a6585" stroke-width="1.3" />
+          <text x="128" y="119" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f2937">
             [②] PoC 全局一致性点维护 (dc civac)
           </text>
-          <text x="128" y="135" text-anchor="middle" font-size="9.5" fill="#9d174d">
+          <text x="128" y="135" text-anchor="middle" font-size="9.5" fill="#475569">
             强制清理并作废 L1/L2 缓存行直达主存
           </text>
-          <text x="128" y="149" text-anchor="middle" font-size="9" font-weight="700" fill="#be185d">
+          <text x="128" y="149" text-anchor="middle" font-size="9" font-weight="700" fill="#2b4c7e">
             小工作集即可产生确定性 bus₂ 脏回写流
           </text>
 
-          <rect x="256" y="100" width="228" height="58" rx="3" fill="#eff6ff" stroke="#0284c7" stroke-width="1.4" />
-          <text x="370" y="119" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0c4a6e">
+          <rect x="256" y="100" width="228" height="58" rx="2" fill="#eef3f7" stroke="#3d6278" stroke-width="1.3" />
+          <text x="370" y="119" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f2937">
             [②] 独占监视器 &amp; 共享域屏障 (dsb ish)
           </text>
-          <text x="370" y="135" text-anchor="middle" font-size="9.5" fill="#0369a1">
+          <text x="370" y="135" text-anchor="middle" font-size="9.5" fill="#475569">
             LL/SC 独占锁 + 内部共享域事务同步等待
           </text>
-          <text x="370" y="149" text-anchor="middle" font-size="9" font-weight="700" fill="#0284c7">
+          <text x="370" y="149" text-anchor="middle" font-size="9" font-weight="700" fill="#3d6278">
             持续争抢 Core 0 的 bus₁ 一致性窥探通道
           </text>
 
-          <rect x="16" y="168" width="468" height="30" rx="3" fill="#fffbeb" stroke="#d97706" />
-          <text x="250" y="187" text-anchor="middle" font-size="9.5" font-weight="700" fill="#92400e">
+          <rect x="16" y="168" width="468" height="30" rx="2" fill="#f3f0e8" stroke="#c8bc9e" />
+          <text x="250" y="187" text-anchor="middle" font-size="9.5" font-weight="700" fill="#5c4b2e">
             [③] 支持 __aarch64__ 原生指令、__x86_64__ (lock xaddq + clflush + mfence) 与 C11 原子三级跨平台回退
           </text>
         </svg>
@@ -960,6 +1034,16 @@ const meta = computed<VisualMeta>(() => {
           </div>
         </div>
 
+      </div>
+    </div>
+
+    <!-- 点击展开：访存机理文字说明与完整 6 列参数有效范围表（默认收起保持图解清爽） -->
+    <details class="rvs-fold" style="margin-top: 10px">
+      <summary>
+        <span class="rvs-fold-title">查看访存机理说明与参数取值规格表</span>
+        <span class="rvs-fold-meta">{{ paramRangeSpec.recSummaryLine }}</span>
+      </summary>
+      <div class="rvs-fold-body" style="padding: 10px 12px; display: flex; flex-direction: column; gap: 10px">
         <div class="icv-facts">
           <div class="icv-fact">
             <span class="fk">① 访存几何</span>
@@ -974,19 +1058,51 @@ const meta = computed<VisualMeta>(() => {
             <span class="fv">{{ meta.impactSummary }}</span>
           </div>
         </div>
+
+        <div class="icv-range-table-wrap">
+          <table class="icv-range-table">
+            <thead>
+              <tr>
+                <th>可调参数项</th>
+                <th>绑定符号</th>
+                <th>当前设定</th>
+                <th>有效可调范围</th>
+                <th>★ 推荐取值</th>
+                <th>微架构对齐依据</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in paramRangeSpec.rows" :key="r.paramKey">
+                <td class="p-name">{{ r.paramLabel }}</td>
+                <td class="p-sym"><code>{{ r.cSymbol }}</code></td>
+                <td class="p-cur" :class="{ warn: !r.inBounds }">
+                  <strong>{{ r.currentText }}</strong>
+                </td>
+                <td class="p-mod">
+                  <span class="range-pill">{{ r.modifiableRange }}</span>
+                </td>
+                <td class="p-rec-val">
+                  <span class="rec-val-pill">★ {{ r.recommendedValue }}</span>
+                </td>
+                <td class="p-note">
+                  <span class="rec-sub-txt">{{ r.recommendedRange }}</span> · {{ r.constraintNote }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
-    </div>
+    </details>
   </div>
 </template>
 
 <style scoped>
 .icv-wrap {
-  margin-top: 9px;
-  background: #ffffff;
-  border: 1px solid #cfd7e3;
-  border-top: 2.5px solid var(--icv-accent, #1e3a5f);
-  border-radius: 3px;
-  padding: 10px 12px;
+  margin-top: 4px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 4px 0;
   box-shadow: none;
 }
 
@@ -994,35 +1110,62 @@ const meta = computed<VisualMeta>(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #e4eaf0;
 }
 .icv-title-row {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
+  gap: 8px;
+  font-size: 13px;
   color: #0f172a;
 }
 .icv-core-tag {
-  background: var(--icv-accent, #1e3a5f);
+  background: var(--icv-accent, #2f5568);
   color: #fff;
   font-size: 10px;
   font-weight: 700;
   padding: 2px 6px;
-  border-radius: 2px;
+  border-radius: 3px;
   font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
 }
 .icv-param-badge {
-  font-size: 10.5px;
-  font-family: 'Consolas', monospace;
-  font-weight: 700;
-  color: #334155;
-  background: #f1f5f9;
-  border: 1px solid #cbd5e1;
-  padding: 2px 7px;
-  border-radius: 2px;
+  font-size: 11px;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-weight: 600;
+  color: #64748b;
+  background: none;
+  border: none;
+  padding: 0;
+}
+.icv-head-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.icv-view-tabs {
+  display: inline-flex;
+  gap: 14px;
+  border: none;
+}
+.icv-view-tabs button {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 3px 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+}
+.icv-view-tabs button.active {
+  background: none;
+  color: #1e293b;
+  border-bottom-color: #2f5568;
 }
 
 .icv-grid {
@@ -1052,14 +1195,14 @@ const meta = computed<VisualMeta>(() => {
 }
 
 .icv-code-card {
-  background: #0d1520;
-  border: 1px solid #1e293b;
-  border-radius: 3px;
+  background: #232830;
+  border: 1px solid #38414f;
+  border-radius: 2px;
   overflow: hidden;
 }
 .icv-code-hd {
-  background: #131e2d;
-  border-bottom: 1px solid #1e293b;
+  background: #2b313b;
+  border-bottom: 1px solid #38414f;
   padding: 5px 8px;
   display: flex;
   justify-content: space-between;
@@ -1068,7 +1211,7 @@ const meta = computed<VisualMeta>(() => {
   gap: 6px;
   font-size: 10.5px;
   font-weight: 700;
-  color: #e2e8f0;
+  color: #d5dce4;
 }
 .icv-hd-left {
   display: flex;
@@ -1089,17 +1232,17 @@ const meta = computed<VisualMeta>(() => {
   border-radius: 2px;
 }
 .lg-kw {
-  color: #60a5fa;
-  background: rgba(96, 165, 250, 0.14);
+  color: #85a8d0;
+  background: rgba(133, 168, 208, 0.14);
 }
 .lg-param {
-  color: #fbbf24;
-  background: rgba(245, 158, 11, 0.18);
-  border-bottom: 1px solid #f59e0b;
+  color: #d6be8d;
+  background: rgba(214, 190, 141, 0.16);
+  border-bottom: 1px solid #b89860;
 }
 .lg-asm {
-  color: #f472b6;
-  background: rgba(244, 114, 182, 0.14);
+  color: #c29d93;
+  background: rgba(194, 157, 147, 0.14);
 }
 .icv-lang-switch {
   display: inline-flex;
@@ -1108,17 +1251,17 @@ const meta = computed<VisualMeta>(() => {
 .sw-btn {
   font-family: 'Consolas', 'Microsoft YaHei', monospace;
   font-size: 10px;
-  color: #94a3b8;
-  background: #0f172a;
-  border: 1px solid #334155;
+  color: #a3afbf;
+  background: #22272f;
+  border: 1px solid #454f5e;
   border-radius: 2px;
   padding: 1px 6px;
   cursor: pointer;
 }
 .sw-btn.active {
-  color: #0f172a;
-  background: #38bdf8;
-  border-color: #38bdf8;
+  color: #ffffff;
+  background: #4a6585;
+  border-color: #5c7a9e;
   font-weight: 700;
 }
 .icv-dual-code.is-split {
@@ -1126,17 +1269,17 @@ const meta = computed<VisualMeta>(() => {
   grid-template-columns: 1fr 1fr;
 }
 .icv-dual-code.is-split .asm-pane {
-  border-left: 1px solid #1e293b;
+  border-left: 1px solid #38414f;
 }
 .icv-sub-cap {
   font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.05em;
-  color: #60a5fa;
+  color: #85a8d0;
   margin-bottom: 3px;
 }
 .icv-sub-cap.asm-cap {
-  color: #f472b6;
+  color: #c29d93;
 }
 .icv-code-lines {
   padding: 7px 9px;
@@ -1152,18 +1295,18 @@ const meta = computed<VisualMeta>(() => {
   white-space: pre;
 }
 .icv-cl code {
-  color: #e2e8f0;
+  color: #d5dce4;
 }
 .icv-tag {
   flex-shrink: 0;
   font-size: 10px;
   font-weight: 800;
-  color: #fbbf24;
+  color: #d6be8d;
   width: 15px;
   text-align: center;
 }
 .icv-tag.empty {
-  color: #475569;
+  color: #526071;
 }
 
 .icv-facts {
@@ -1188,6 +1331,134 @@ const meta = computed<VisualMeta>(() => {
 }
 .fv {
   color: #475569;
+}
+
+.icv-range-box {
+  margin-top: 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  background: #f8fafc;
+  overflow: hidden;
+}
+.icv-range-hd {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 10px;
+  background: #eef2f6;
+  border-bottom: 1px solid #cbd5e1;
+}
+.icv-range-tag {
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #0f172a;
+  letter-spacing: 0.03em;
+}
+.icv-range-sub {
+  font-size: 10.5px;
+  color: #475569;
+}
+.icv-range-sub code {
+  font-family: 'Consolas', monospace;
+  font-weight: 700;
+  color: #0f172a;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  padding: 0 4px;
+  border-radius: 2px;
+}
+.icv-range-table-wrap {
+  overflow-x: auto;
+}
+.icv-range-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  background: #ffffff;
+}
+.icv-range-table th,
+.icv-range-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid #e2e8f0;
+  border-right: 1px solid #edf2f7;
+  text-align: left;
+  vertical-align: middle;
+}
+.icv-range-table th {
+  background: #f8fafc;
+  color: #334155;
+  font-weight: 700;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.icv-range-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.p-name {
+  font-weight: 700;
+  color: #0f172a;
+  white-space: nowrap;
+}
+.p-sym code {
+  font-family: 'Consolas', monospace;
+  font-size: 10.5px;
+  color: #5c4b2e;
+  background: #f3efe4;
+  border: 1px solid #d5c9b0;
+  padding: 1px 5px;
+  border-radius: 2px;
+}
+.p-cur {
+  font-family: 'Consolas', monospace;
+  color: #2d5450;
+  white-space: nowrap;
+}
+.p-cur.warn {
+  color: #7f2d2a;
+}
+.p-mod {
+  white-space: nowrap;
+}
+.range-pill {
+  display: inline-block;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #374151;
+  background: #edf1f6;
+  border: 1px solid #cbd5e1;
+  padding: 1px 6px;
+  border-radius: 2px;
+}
+.p-rec {
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  color: #1e293b;
+  font-weight: 600;
+}
+.p-rec-val {
+  white-space: nowrap;
+}
+.rec-val-pill {
+  display: inline-block;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #2b4c7e;
+  background: #eaeff6;
+  border: 1px solid #b9c8dc;
+  padding: 1px 6px;
+  border-radius: 2px;
+}
+.rec-sub-txt {
+  color: #3d6b66;
+  font-weight: 600;
+}
+.p-note {
+  color: #64748b;
+  font-size: 10.5px;
 }
 
 @media (max-width: 1150px) {

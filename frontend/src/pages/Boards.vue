@@ -415,9 +415,9 @@ function getStatusClass(status: string) {
 }
 
 function sourceBadgeText(src: string): string {
-  if (src === 'ssh_config') return '⚙️ ~/.ssh/config 自动纳管'
-  if (src === 'lan_scan') return '📡 直连网段发现'
-  return '✍️ 手动录入'
+  if (src === 'ssh_config') return 'SSH Config'
+  if (src === 'lan_scan') return '网段发现'
+  return '手动录入'
 }
 
 function tempStatusClass(temp?: number): string {
@@ -443,12 +443,15 @@ function formatHeartbeatAgo(isoStr: string | null): string {
     <!-- 顶部自动维护控制台 -->
     <div class="top-hero card">
       <div class="hero-main">
-        <div>
-          <h2>受测硬件节点与 SSH 遥测控制台</h2>
-          <p class="hero-sub">
-            <span class="pulse-dot" :class="{ paused: !liveRefresh }"></span>
-            服务端每 20s 同步本机 <code>~/.ssh/config</code> 并采集板端架构/温度/定频遥测；节点独占测量期自动静默防干扰
-          </p>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+          <h2 style="margin: 0">开发板管理</h2>
+          <span class="pulse-dot" :class="{ paused: !liveRefresh }"></span>
+          <span
+            class="rvs-info-dot"
+            data-hover-tip="服务端每 20 秒同步本机 ~/.ssh/config 并采集板端架构、温度与定频遥测；节点独占测量期自动静默轮询以防计时抖动；连接异常单次报错并自动熔断重试。"
+          >
+            自动巡检说明
+          </span>
         </div>
         <div class="header-buttons">
           <label class="auto-refresh-toggle" title="每 10 秒自动同步最新遥测快照">
@@ -456,33 +459,33 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             实时刷新
           </label>
           <button class="btn-sync" :disabled="syncingSsh" @click="handleSyncSsh">
-            {{ syncingSsh ? '正在同步探测...' : '同步 ~/.ssh/config' }}
+            {{ syncingSsh ? '同步中...' : '同步 SSH Config' }}
           </button>
-          <button class="btn-scan" @click="openLanScanner">网段扫描 (TCP/22)</button>
+          <button class="btn-scan" @click="openLanScanner">网段扫描</button>
           <button class="btn-outline" @click="showAddForm = !showAddForm">
             {{ showAddForm ? '收起表单' : '+ 手动接入' }}
           </button>
-          <router-link to="/board-setup" class="btn-outline link-btn">接线配置说明</router-link>
+          <router-link to="/board-setup" class="btn-outline link-btn">接线说明</router-link>
         </div>
       </div>
 
       <!-- 集群态势概览栏 -->
       <div class="cluster-metrics">
-        <div class="cm-item">
+        <div class="cm-item" :data-hover-tip="`其中 ${stats.sshAuto} 台由 ~/.ssh/config 自动纳管`">
           <span class="cm-val">{{ stats.total }}</span>
-          <span class="cm-lbl">纳管硬件节点 ({{ stats.sshAuto }} 台自 SSH Config)</span>
+          <span class="cm-lbl">纳管节点</span>
         </div>
-        <div class="cm-item ok">
+        <div class="cm-item ok" data-hover-tip="SSH 握手与遥测正常的在线节点数">
           <span class="cm-val">{{ stats.online }}</span>
-          <span class="cm-lbl">ONLINE · SSH 在线连通</span>
+          <span class="cm-lbl">在线连通</span>
         </div>
-        <div class="cm-item perf">
+        <div class="cm-item perf" data-hover-tip="CPUFreq 已锁定 performance 定频模式的节点数">
           <span class="cm-val">{{ stats.perfReady }}</span>
-          <span class="cm-lbl">FREQ-LOCKED · performance 定频就绪</span>
+          <span class="cm-lbl">定频就绪</span>
         </div>
-        <div class="cm-item busy">
+        <div class="cm-item busy" data-hover-tip="当前处于排他实验锁定（后台巡检自动静默）的节点数">
           <span class="cm-val">{{ stats.locked }}</span>
-          <span class="cm-lbl">LOCKED · 独占实验中 (遥测已静默)</span>
+          <span class="cm-lbl">独占锁定</span>
         </div>
       </div>
 
@@ -598,8 +601,8 @@ function formatHeartbeatAgo(isoStr: string | null): string {
     <div v-else-if="boards.length === 0" class="empty card">
       <p>当前暂未发现已纳管的开发板</p>
       <div class="empty-actions">
-        <button class="btn-sync" @click="handleSyncSsh">🔄 立即同步 ~/.ssh/config</button>
-        <button class="btn-scan" @click="openLanScanner">📡 扫描直连网段 22 端口</button>
+        <button class="btn-sync" @click="handleSyncSsh">同步 ~/.ssh/config</button>
+        <button class="btn-scan" @click="openLanScanner">扫描直连网段 22 端口</button>
       </div>
     </div>
 
@@ -659,28 +662,21 @@ function formatHeartbeatAgo(isoStr: string | null): string {
           </template>
         </div>
 
-        <!-- 自动采集的静态硬件画像标签 -->
-        <div v-if="board.conn_type === 'ssh'" class="hw-specs-box">
-          <div class="hw-model">
-            {{ board.hw_info?.model || board.description || '等待首次连通自动识别硬件型号...' }}
-          </div>
-          <div class="hw-chips" v-if="board.hw_info && Object.keys(board.hw_info).length > 0">
-            <span v-if="board.hw_info.cpu_cores || board.hw_info.arch" class="chip">
-              {{ board.hw_info.cpu_cores ? board.hw_info.cpu_cores + ' 核' : '' }}
-              {{ board.hw_info.cpu_name || board.hw_info.arch || '' }}
-            </span>
-            <span v-if="board.hw_info.freq_mhz" class="chip">
-              {{ board.hw_info.freq_mhz }} MHz
-            </span>
-            <span v-if="board.hw_info.llc_kb" class="chip chip-llc">
-              LLC {{ board.hw_info.llc_kb }} KiB
-            </span>
-            <span v-if="board.hw_info.is_rt_kernel" class="chip chip-rt" :title="board.hw_info.kernel">
-              PREEMPT_RT
-            </span>
-            <span v-else-if="board.hw_info.kernel" class="chip">
-              Linux {{ board.hw_info.kernel }}
-            </span>
+        <!-- 精简硬件摘要 + 鼠标悬停弹出完整硬件与巡检状态卡片 -->
+        <div v-if="board.conn_type === 'ssh'" class="hw-specs-compact rvs-tip-host">
+          <span class="hwc-summary">
+            {{ board.hw_info?.cpu_cores ? board.hw_info.cpu_cores + '核 ' : '' }}{{ board.hw_info?.cpu_name || board.hw_info?.arch || board.hw_info?.model || '待探测架构' }}
+            <template v-if="board.hw_info?.llc_kb"> · LLC {{ board.hw_info.llc_kb }} KiB</template>
+          </span>
+          <span class="rvs-info-dot">硬件与巡检详情</span>
+          <div class="rvs-tip-pop align-right">
+            <strong>{{ board.name }} (#{{ board.id }}) 硬件与巡检画像</strong>
+            <div class="rvs-tip-row"><span>板卡型号</span><span>{{ board.hw_info?.model || board.description || '—' }}</span></div>
+            <div class="rvs-tip-row"><span>CPU 主频</span><span>{{ board.hw_info?.freq_mhz ? `${board.hw_info.freq_mhz} MHz` : '—' }}</span></div>
+            <div class="rvs-tip-row"><span>末级缓存 C_LLC</span><span>{{ board.hw_info?.llc_kb ? `${board.hw_info.llc_kb} KiB` : '—' }}</span></div>
+            <div class="rvs-tip-row"><span>内核版本</span><span>{{ board.hw_info?.kernel || '—' }}</span></div>
+            <div class="rvs-tip-row"><span>系统负载 LoadAvg</span><span>{{ board.hw_info?.load_avg || '—' }}</span></div>
+            <div class="rvs-tip-row"><span>最近心跳</span><span>{{ formatHeartbeatAgo(board.last_heartbeat) }}</span></div>
           </div>
         </div>
         <p v-else-if="board.description" class="board-desc">{{ board.description }}</p>
@@ -688,7 +684,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
         <!-- 多核争用实验核心三项实时遥测仪表 -->
         <div v-if="board.conn_type === 'ssh'" class="telemetry-grid">
           <div class="tele-cell" :class="tempStatusClass(board.hw_info?.temp_c)">
-            <span class="tele-label">SoC 温度 (&lt;65°C)</span>
+            <span class="tele-label">温度</span>
             <span class="tele-val">
               {{ board.hw_info?.temp_c !== undefined ? `${board.hw_info.temp_c} °C` : '—' }}
             </span>
@@ -703,13 +699,13 @@ function formatHeartbeatAgo(isoStr: string | null): string {
                   : ''
             "
           >
-            <span class="tele-label">CPUFreq Governor</span>
+            <span class="tele-label">调频模式</span>
             <span class="tele-val">
               {{ board.hw_info?.governor || '—' }}
             </span>
           </div>
           <div class="tele-cell">
-            <span class="tele-label">/dev/shm · 可用内存</span>
+            <span class="tele-label">/dev/shm · 内存</span>
             <span class="tele-val">
               <template v-if="board.hw_info?.shm_avail_mb !== undefined">
                 {{ board.hw_info.shm_avail_mb }}M / {{ board.hw_info.mem_avail_mb ?? '?' }}M
@@ -719,42 +715,29 @@ function formatHeartbeatAgo(isoStr: string | null): string {
           </div>
         </div>
 
-        <!-- 连接失败具体根因横幅（失败一次直接展示并熔断，不后台循环重试） -->
+        <!-- 连接失败具体根因横幅（仅异常时显示） -->
         <div
           v-if="board.hw_info?.last_error && (board.status === 'offline' || board.status === 'error')"
           class="conn-error-box"
+          data-hover-tip="已自动熔断后台重复重试，确认网络/路由后点击下方「探测」执行单次重测"
         >
-          <div class="ce-main">[CONN-FAIL] 连接失败原因：{{ board.hw_info.last_error }}</div>
-          <div class="ce-sub">
-            [CIRCUIT-BREAK] 已停止后台重复重试 · 确认硬件/路由/代理规则后点击下方「探测」执行单次重测
-          </div>
+          <div class="ce-main">连接失败：{{ board.hw_info.last_error }}</div>
         </div>
 
-        <!-- 独占保护与后台自动巡检状态横幅 -->
+        <!-- 简洁单行占用与预约状态条 -->
         <div class="guard-strip" :class="{ locked: !!board.locked_by, halted: !!board.hw_info?.retry_halted }">
           <div class="guard-left">
-            <span v-if="isLockedByMe(board)" class="lock-text me">
-              [LOCKED] 当前用户独占锁定 · 后台 SSH 巡检已静默（防计时抖动）
-            </span>
-            <span v-else-if="isLockedByOther(board)" class="lock-text other">
-              [LOCKED] {{ board.locked_by_name || '成员' }} 正在独占实验 · 后台遥测已静默保护
-            </span>
-            <span v-else-if="board.hw_info?.retry_halted" class="lock-text halted">
-              [HALTED] 连接失败已熔断 · 后台暂停自动重试（点击「探测」手动恢复）
-            </span>
-            <span v-else-if="!board.auto_maintain" class="lock-text paused">
-              [PAUSED] 已暂停后台自动巡检
-            </span>
-            <span v-else class="lock-text free">
-              [READY] 空闲就绪 · 后台 20s 周期巡检中
-              <template v-if="board.hw_info?.load_avg"> | LoadAvg: {{ board.hw_info.load_avg }}</template>
-            </span>
+            <span v-if="isLockedByMe(board)" class="lock-text me">当前用户独占锁定 · 后台巡检已静默</span>
+            <span v-else-if="isLockedByOther(board)" class="lock-text other">{{ board.locked_by_name || '成员' }} 独占实验中</span>
+            <span v-else-if="board.hw_info?.retry_halted" class="lock-text halted">连接失败已熔断</span>
+            <span v-else-if="!board.auto_maintain" class="lock-text paused">已暂停自动巡检</span>
+            <span v-else class="lock-text free">空闲就绪 · 20s 周期巡检</span>
           </div>
           <span
             v-if="userStore.isAdmin || activeBookings.has(board.id)"
             class="booking-pill ok"
           >
-            {{ userStore.isAdmin && !activeBookings.has(board.id) ? 'ADMIN 直连' : '预约生效中' }}
+            {{ userStore.isAdmin && !activeBookings.has(board.id) ? '管理员直连' : '预约生效' }}
           </span>
           <router-link v-else to="/calendar" class="booking-pill warn">预约时段 →</router-link>
         </div>
@@ -877,11 +860,11 @@ function formatHeartbeatAgo(isoStr: string | null): string {
       <div class="scan-modal">
         <div class="scan-head">
           <div>
-            <h3>📡 直连网段 SSH 开发板扫描</h3>
-            <p>自动扫描服务器各网卡 ARP 邻居表中开放 TCP 22 端口的设备（按 MAC OUI 自动识别树莓派/Jetson）</p>
+            <h3>直连网段 SSH 开发板扫描</h3>
+            <p>自动扫描服务器各网卡 ARP 邻居表中开放 TCP 22 端口的设备</p>
           </div>
           <button class="btn-sm" :disabled="scanningLan" @click="openLanScanner">
-            {{ scanningLan ? '扫描中...' : '🔄 重新扫描' }}
+            {{ scanningLan ? '扫描中...' : '重新扫描' }}
           </button>
         </div>
 
@@ -899,12 +882,12 @@ function formatHeartbeatAgo(isoStr: string | null): string {
                 </span>
                 <span class="iface-tag">网卡: {{ dev.interface }}</span>
                 <span class="mac-tag">MAC: {{ dev.mac }}</span>
-                <span v-if="dev.has_local_key" class="key-tag">🔑 本机已配密钥</span>
+                <span v-if="dev.has_local_key" class="key-tag">本机已配密钥</span>
               </div>
               <div class="scan-banner">{{ dev.ssh_banner }}</div>
             </div>
 
-            <div v-if="dev.already_managed" class="scan-managed">✅ 已在自动维护池中</div>
+            <div v-if="dev.already_managed" class="scan-managed">已在维护池中</div>
             <div v-else class="scan-adopt-form">
               <input v-model="adoptNameMap[dev.ip]" placeholder="板卡名称" class="inp-sm" />
               <input v-model="adoptUserMap[dev.ip]" placeholder="SSH用户" class="inp-xs" />
@@ -919,7 +902,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
                 :disabled="adoptingIp === dev.ip"
                 @click="handleAdoptDevice(dev)"
               >
-                {{ adoptingIp === dev.ip ? '接入中...' : '⚡ 一键纳管' }}
+                {{ adoptingIp === dev.ip ? '接入中...' : '一键纳管' }}
               </button>
             </div>
           </div>
@@ -1033,7 +1016,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
         <div class="delete-buttons">
           <button class="btn-cancel" @click="editTarget = null">取消</button>
           <button class="btn-primary" :disabled="editSaving" @click="submitEditBoard">
-            {{ editSaving ? '正在保存并探测...' : '💾 保存并重新探测' }}
+            {{ editSaving ? '正在保存并探测...' : '保存并重新探测' }}
           </button>
         </div>
       </div>
@@ -1042,7 +1025,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
     <!-- ===== 删除确认弹窗 ===== -->
     <div v-if="deleteTarget" class="modal-overlay" @click.self="deleteTarget = null">
       <div class="delete-modal">
-        <h3>⚠️ 确认移除板卡</h3>
+        <h3>确认移除板卡</h3>
         <p>即将从维护池移除: <strong>{{ deleteTarget.name }}</strong> ({{ deleteTarget.host }})</p>
         <p class="hint">请输入当前管理员账号密码确认:</p>
         <input
@@ -1151,13 +1134,23 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 .alias-tag { font-size: 11px; background: #f3e5f5; color: #6a1b9a; padding: 2px 7px; border-radius: 4px; font-family: 'Consolas', monospace; }
 .jump-badge { font-size: 11px; background: #ede7f6; color: #5e35b1; padding: 2px 7px; border-radius: 4px; }
 
-/* 硬件画像 */
-.hw-specs-box { background: #f8fafd; border: 1px solid #edf1f7; border-radius: 8px; padding: 9px 12px; }
-.hw-model { font-size: 13px; font-weight: 600; color: #2c3e50; margin-bottom: 6px; }
-.hw-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip { font-size: 11px; background: #fff; border: 1px solid #dce2ec; color: #4a5568; padding: 2px 8px; border-radius: 4px; }
-.chip-llc { background: #eef6ff; border-color: #90caf9; color: #0d47a1; font-weight: 600; }
-.chip-rt { background: #e6fffa; border-color: #81e6d9; color: #234e52; font-weight: 600; }
+/* 精简硬件画像摘要行 */
+.hw-specs-compact {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  background: #f4f7fa;
+  border: 1px solid #d8e0ea;
+  border-radius: 3px;
+  padding: 6px 10px;
+}
+.hwc-summary {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1f2937;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
 
 /* 三格实时遥测仪表 */
 .telemetry-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }

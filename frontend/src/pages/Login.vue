@@ -34,8 +34,8 @@ async function handleSubmit() {
 <template>
   <div class="login-page">
     <div class="login-card">
-      <h2>🔬 Lab Orchestrator</h2>
-      <p class="subtitle">远程嵌入式实验管理平台</p>
+      <h2>Lab-Orchestrator</h2>
+      <p class="subtitle">嵌入式实时系统时间可预测性与多核计算机体系结构实验平台</p>
 
       <form @submit.prevent="handleSubmit" class="login-form">
         <div class="form-group">
@@ -69,7 +69,7 @@ async function handleSubmit() {
 
       <div class="pitch-entry">
         <router-link to="/manual" class="pitch-link">
-          📖 首次了解本平台？查看核心特性、多核争用演示与使用手册 →
+          了解平台多核微架构共享存储争用测量、实时任务 WCET 时限分析与使用手册 →
         </router-link>
       </div>
     </div>

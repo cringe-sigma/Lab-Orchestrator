@@ -246,54 +246,58 @@ onMounted(() => {
 
 <template>
   <div class="lcli-root">
-    <!-- 顶部：与当前 GUI 逐核配置 1:1 联动的 Linux 等价命令生成栏 -->
-    <div class="lcli-equiv-box">
-      <div class="lcli-equiv-hd">
-        <div class="lcli-equiv-title">
-          <span class="lcli-tag">POSIX CLI // EQUIVALENT COMMAND</span>
-          <strong>当前逐核参数配置等价 Linux 命令生成栏</strong>
-          <span class="lcli-path-hint">独立脚本路径: <code>cli/lab-ctl</code> (<code>python3 cli/lab_cli.py</code>)</span>
+    <!-- 顶部：与当前 GUI 逐核配置联动的 Linux 等价命令生成栏（默认折叠减负，按需点开） -->
+    <details class="rvs-fold">
+      <summary>
+        <span class="rvs-fold-title">查看当前逐核配置的等价 Linux / ARM64 汇编 / REST 命令</span>
+        <span class="rvs-fold-meta">脚本路径: cli/lab-ctl</span>
+      </summary>
+      <div class="lcli-equiv-box" style="border: none; border-top: 1px solid #38414f">
+        <div class="lcli-equiv-hd">
+          <div class="lcli-equiv-title">
+            <strong>选择等价命令格式：</strong>
+          </div>
+          <div class="lcli-mode-tabs">
+            <button
+              type="button"
+              class="m-tab"
+              :class="{ active: cmdMode === 'lab_ctl' }"
+              @click="cmdMode = 'lab_ctl'"
+            >
+              lab-ctl CLI
+            </button>
+            <button
+              type="button"
+              class="m-tab"
+              :class="{ active: cmdMode === 'linux_native' }"
+              @click="cmdMode = 'linux_native'"
+            >
+              板端 gcc + taskset + perf
+            </button>
+            <button
+              type="button"
+              class="m-tab"
+              :class="{ active: cmdMode === 'arm64_asm' }"
+              @click="cmdMode = 'arm64_asm'"
+            >
+              ARM64 gcc -O2 -S 汇编
+            </button>
+            <button
+              type="button"
+              class="m-tab"
+              :class="{ active: cmdMode === 'curl_api' }"
+              @click="cmdMode = 'curl_api'"
+            >
+              REST curl
+            </button>
+            <button type="button" class="copy-btn" @click="copyEquivalentCmd">
+              {{ copyFeedback || '复制命令' }}
+            </button>
+          </div>
         </div>
-        <div class="lcli-mode-tabs">
-          <button
-            type="button"
-            class="m-tab"
-            :class="{ active: cmdMode === 'lab_ctl' }"
-            @click="cmdMode = 'lab_ctl'"
-          >
-            [1] lab-ctl CLI
-          </button>
-          <button
-            type="button"
-            class="m-tab"
-            :class="{ active: cmdMode === 'linux_native' }"
-            @click="cmdMode = 'linux_native'"
-          >
-            [2] 板端 gcc + taskset + perf
-          </button>
-          <button
-            type="button"
-            class="m-tab"
-            :class="{ active: cmdMode === 'arm64_asm' }"
-            @click="cmdMode = 'arm64_asm'"
-          >
-            [3] ARM64 gcc -O2 -S 汇编
-          </button>
-          <button
-            type="button"
-            class="m-tab"
-            :class="{ active: cmdMode === 'curl_api' }"
-            @click="cmdMode = 'curl_api'"
-          >
-            [4] REST curl
-          </button>
-          <button type="button" class="copy-btn" @click="copyEquivalentCmd">
-            {{ copyFeedback || '复制命令' }}
-          </button>
-        </div>
+        <pre class="lcli-equiv-pre hl-code-surface" v-html="highlightedEquivalentCmd"></pre>
       </div>
-      <pre class="lcli-equiv-pre hl-code-surface" v-html="highlightedEquivalentCmd"></pre>
-    </div>
+    </details>
 
     <!-- 下部：交互式 Web Linux CLI 命令行终端 -->
     <div class="lcli-term-panel">
@@ -405,8 +409,8 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 8px;
   padding: 6px 10px;
-  background: #131e2d;
-  border-bottom: 1px solid #1e293b;
+  background: #2b313b;
+  border-bottom: 1px solid #38414f;
 }
 
 .lcli-equiv-title {
@@ -415,27 +419,27 @@ onMounted(() => {
   gap: 8px;
   flex-wrap: wrap;
   font-size: 11.5px;
-  color: #e2e8f0;
+  color: #d5dce4;
 }
 
 .lcli-tag {
   font-size: 9.5px;
   font-weight: 800;
   letter-spacing: 0.05em;
-  color: #38bdf8;
-  background: rgba(56, 189, 248, 0.12);
-  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #b8cce4;
+  background: rgba(142, 174, 212, 0.14);
+  border: 1px solid rgba(142, 174, 212, 0.35);
   padding: 1px 5px;
   border-radius: 2px;
 }
 
 .lcli-path-hint {
   font-size: 10.5px;
-  color: #94a3b8;
+  color: #9aa5b4;
 }
 
 .lcli-path-hint code {
-  color: #fbbf24;
+  color: #d6be8d;
 }
 
 .lcli-mode-tabs {
@@ -448,18 +452,18 @@ onMounted(() => {
 .m-tab {
   font-family: inherit;
   font-size: 10.5px;
-  color: #94a3b8;
-  background: #0f172a;
-  border: 1px solid #334155;
+  color: #a3afbf;
+  background: #232830;
+  border: 1px solid #454f5e;
   border-radius: 2px;
   padding: 2px 7px;
   cursor: pointer;
 }
 
 .m-tab.active {
-  color: #0f172a;
-  background: #38bdf8;
-  border-color: #38bdf8;
+  color: #ffffff;
+  background: #4a6585;
+  border-color: #5c7a9e;
   font-weight: 700;
 }
 
@@ -467,9 +471,9 @@ onMounted(() => {
   font-family: inherit;
   font-size: 10.5px;
   font-weight: 700;
-  color: #fbbf24;
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.5);
+  color: #d6be8d;
+  background: rgba(214, 190, 141, 0.14);
+  border: 1px solid rgba(214, 190, 141, 0.42);
   border-radius: 2px;
   padding: 2px 8px;
   cursor: pointer;
@@ -480,16 +484,17 @@ onMounted(() => {
   padding: 8px 12px;
   font-size: 11.5px;
   line-height: 1.55;
-  color: #e2e8f0;
+  color: #d5dce4;
+  background: #232830;
   white-space: pre-wrap;
   word-break: break-all;
 }
 
 /* 交互终端 */
 .lcli-term-panel {
-  border: 1px solid #1e293b;
+  border: 1px solid #38414f;
   border-radius: 2px;
-  background: #090e16;
+  background: #20252d;
   overflow: hidden;
 }
 
@@ -500,8 +505,8 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 6px;
   padding: 6px 10px;
-  background: #121b26;
-  border-bottom: 1px solid #1e293b;
+  background: #2b313b;
+  border-bottom: 1px solid #38414f;
 }
 
 .lcli-term-left {
@@ -509,20 +514,20 @@ onMounted(() => {
   align-items: center;
   gap: 7px;
   font-size: 11px;
-  color: #e2e8f0;
+  color: #d5dce4;
 }
 
 .term-led {
   width: 7px;
   height: 7px;
-  background: #10b981;
+  background: #6ea38b;
   display: inline-block;
   border-radius: 1px;
 }
 
 .term-sub {
   font-size: 10.5px;
-  color: #64748b;
+  color: #8b97a8;
 }
 
 .lcli-quick-btns {
@@ -536,26 +541,26 @@ onMounted(() => {
   font-family: inherit;
   font-size: 10px;
   color: #cbd5e1;
-  background: #1a2636;
-  border: 1px solid #334155;
+  background: #252b34;
+  border: 1px solid #454f5e;
   border-radius: 2px;
   padding: 2px 6px;
   cursor: pointer;
 }
 
 .q-btn:hover {
-  border-color: #38bdf8;
+  border-color: #7c97b8;
   color: #ffffff;
 }
 
 .q-btn.asm-q {
-  color: #f9a8d4;
-  border-color: rgba(244, 114, 182, 0.45);
-  background: rgba(244, 114, 182, 0.1);
+  color: #cfb0a7;
+  border-color: rgba(194, 157, 147, 0.42);
+  background: rgba(194, 157, 147, 0.12);
 }
 
 .q-btn.clear-q {
-  color: #94a3b8;
+  color: #9aa5b4;
 }
 
 .lcli-term-body {
@@ -565,22 +570,22 @@ onMounted(() => {
   padding: 10px 12px;
   font-size: 11.5px;
   line-height: 1.5;
-  color: #dbeafe;
+  color: #d5dce4;
 }
 
 .lcli-empty {
-  color: #64748b;
+  color: #7d8999;
   font-size: 11px;
 }
 
 .lcli-empty code {
-  color: #fbbf24;
+  color: #d6be8d;
 }
 
 .lcli-entry {
   margin-bottom: 10px;
   padding-bottom: 8px;
-  border-bottom: 1px dashed #1e293b;
+  border-bottom: 1px dashed #343c48;
 }
 
 .lcli-entry:last-child {
@@ -597,17 +602,17 @@ onMounted(() => {
 }
 
 .prompt-host {
-  color: #34d399;
+  color: #8fb3a5;
   font-weight: 700;
 }
 
 .prompt-path {
-  color: #60a5fa;
+  color: #85a8d0;
   font-weight: 700;
 }
 
 .cmd-echo {
-  color: #f8fafc;
+  color: #eef2f6;
   font-weight: 700;
   margin-left: 4px;
 }
@@ -621,9 +626,9 @@ onMounted(() => {
 
 .meta-chip {
   font-size: 9.5px;
-  color: #f9a8d4;
-  background: rgba(244, 114, 182, 0.12);
-  border: 1px solid rgba(244, 114, 182, 0.35);
+  color: #cfb0a7;
+  background: rgba(194, 157, 147, 0.12);
+  border: 1px solid rgba(194, 157, 147, 0.35);
   padding: 0 5px;
   border-radius: 2px;
 }
@@ -636,40 +641,40 @@ onMounted(() => {
 }
 
 .exit-chip.ok {
-  color: #34d399;
-  background: rgba(16, 185, 129, 0.14);
-  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #9ec4b2;
+  background: rgba(110, 163, 139, 0.16);
+  border: 1px solid rgba(110, 163, 139, 0.38);
 }
 
 .exit-chip.err {
-  color: #fca5a5;
-  background: rgba(239, 68, 68, 0.18);
-  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #e0b4b1;
+  background: rgba(168, 85, 80, 0.2);
+  border: 1px solid rgba(168, 85, 80, 0.42);
 }
 
 .ts-chip {
   font-size: 9.5px;
-  color: #64748b;
+  color: #7d8999;
 }
 
 .lcli-out-pre {
   margin: 0;
   padding: 6px 8px;
-  background: #0d1520;
-  border-left: 2px solid #334155;
-  color: #cbd5e1;
+  background: #232830;
+  border-left: 2px solid #495362;
+  color: #d0d7e0;
   white-space: pre;
   overflow-x: auto;
   max-height: 240px;
 }
 
 .lcli-out-pre.is-code-dump {
-  border-left-color: #f472b6;
+  border-left-color: #c29d93;
 }
 
 .lcli-out-pre.is-err {
-  border-left-color: #ef4444;
-  color: #fecaca;
+  border-left-color: #a85550;
+  color: #e2bab8;
 }
 
 .lcli-input-bar {
@@ -677,41 +682,41 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   padding: 7px 10px;
-  background: #111924;
-  border-top: 1px solid #1e293b;
+  background: #272d36;
+  border-top: 1px solid #38414f;
 }
 
 .prompt-label {
   font-size: 11px;
   font-weight: 700;
-  color: #34d399;
+  color: #8fb3a5;
   white-space: nowrap;
 }
 
 .lcli-input {
   flex: 1;
   min-width: 0;
-  background: #090e16;
-  border: 1px solid #334155;
+  background: #1e232a;
+  border: 1px solid #454f5e;
   border-radius: 2px;
   padding: 5px 8px;
-  color: #f8fafc;
+  color: #eef2f6;
   font-family: inherit;
   font-size: 11.5px;
   outline: none;
 }
 
 .lcli-input:focus {
-  border-color: #38bdf8;
+  border-color: #6d8ab0;
 }
 
 .exec-btn {
   font-family: inherit;
   font-size: 11px;
   font-weight: 700;
-  color: #0f172a;
-  background: #38bdf8;
-  border: 1px solid #38bdf8;
+  color: #ffffff;
+  background: #4a6585;
+  border: 1px solid #5c7a9e;
   border-radius: 2px;
   padding: 5px 12px;
   cursor: pointer;

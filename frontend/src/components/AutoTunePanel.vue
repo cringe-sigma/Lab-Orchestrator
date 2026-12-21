@@ -2,8 +2,29 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import InterferenceCodeVisualizer from './InterferenceCodeVisualizer.vue'
 import HighlightedCodePane from './HighlightedCodePane.vue'
+import CodeParamTagsBar from './CodeParamTagsBar.vue'
+import GccOptInspector from './GccOptInspector.vue'
+import BoardCompatGuideBar from './BoardCompatGuideBar.vue'
+import { getPrimitiveParamSpec } from '../utils/primitiveRanges'
+import {
+  applyTagValuesToCCode,
+  buildDefaultTagValues,
+  parseCodeParamTags,
+} from '../utils/codeParamTags'
+import {
+  SHARED_RESOURCE_OPTIONS,
+  PROG_TYPE_PRESETS,
+  filterAndSortPrograms,
+  formatCompatHoverTip,
+  resolveProgramMeta,
+  scanLiveCodeAdaptationIssues,
+  sharedResourceTone,
+  type CompatFilterPreset,
+} from '../utils/programLibraryFilter'
 import {
   contentionApi,
+  type BoardCompatEnvSummary,
+  type BoardCompatSummary,
   type CProgramLibraryItem,
   type AutoTuneJobData,
   type CoreInterfererSpec,
@@ -15,6 +36,8 @@ const props = defineProps<{
   llcKb: number
   totalCores: number
   initialMode?: string
+  initialEditProgKey?: string
+  returnTabLabel?: string
 }>()
 
 const emit = defineEmits<{
@@ -26,21 +49,92 @@ const emit = defineEmits<{
       jobName: string
     },
   ): void
+  (
+    e: 'save-suite-scheme',
+    payload: {
+      suite: Array<{ label: string; interferers: CoreInterfererSpec[] }>
+      jobName: string
+    },
+  ): void
+  (
+    e: 'apply-victim-program',
+    payload: {
+      key?: string
+      name: string
+      cCode: string
+      workingSetKb: number
+      iterations: number
+      compileFlags?: string
+      tagParams: Record<string, number | string>
+    },
+  ): void
+  (e: 'clear-edit-prog'): void
+  (e: 'return-from-edit', savedProgram?: CProgramLibraryItem): void
 }>()
 
 // C 程序基准库
 const library = ref<CProgramLibraryItem[]>([])
+const boardEnv = ref<BoardCompatEnvSummary | null>(null)
+const compatSummary = ref<BoardCompatSummary | null>(null)
+const compatPreset = ref<CompatFilterPreset>('')
+const preflighting = ref(false)
+const preflightingSingleKey = ref<string>('')
+const preflightToast = ref('')
 const selectedKeys = ref<string[]>([])
 const activeCategory = ref<string>('全部')
 const libLoading = ref(false)
 const inspectedLibProgKey = ref<string>('')
+const programTagOverrides = ref<Record<string, Record<string, number | string>>>({})
+const modalTagPreviewValues = ref<Record<string, number | string>>({})
 const showModalCodeDiagram = ref(true)
+const modalVisTab = ref<'gcc_opt' | 'cfg'>('gcc_opt')
 const expandedSuiteSig = ref<string>('')
 const expandedSuiteCoreId = ref<number>(1)
+const benchPickerCollapsed = ref(false)
 
 const inspectedLibProg = computed(
   () => library.value.find((p) => p.key === inspectedLibProgKey.value) || null,
 )
+
+function getProgTags(p: CProgramLibraryItem) {
+  return parseCodeParamTags(p.c_code || '')
+}
+
+function getProgTagValues(p: CProgramLibraryItem): Record<string, number | string> {
+  const tags = getProgTags(p)
+  return buildDefaultTagValues(tags, programTagOverrides.value[p.key])
+}
+
+function setProgTagValues(p: CProgramLibraryItem, vals: Record<string, number | string>) {
+  programTagOverrides.value = {
+    ...programTagOverrides.value,
+    [p.key]: vals,
+  }
+}
+
+function sendLibProgToCpu0(p: CProgramLibraryItem) {
+  emit('apply-victim-program', {
+    key: p.key,
+    name: p.name,
+    cCode: p.c_code || '',
+    workingSetKb: p.working_set_kb || 1024,
+    iterations: p.default_iters || 4,
+    compileFlags: p.compile_flags || '-O2',
+    tagParams: getProgTagValues(p),
+  })
+}
+
+function cloneProgWithCurrentTags(p: CProgramLibraryItem) {
+  openEditProgModal(p)
+  const curVals = getProgTagValues(p)
+  newProg.value.c_code = applyTagValuesToCCode(p.c_code || '', curVals)
+  modalTagPreviewValues.value = { ...curVals }
+}
+
+function insertTagSnippetToModal(tagLine: string) {
+  const cur = newProg.value.c_code || ''
+  newProg.value.c_code = cur.trim() ? `${tagLine}\n${cur}` : tagLine
+}
 
 function toggleInspectLibProg(key: string) {
   inspectedLibProgKey.value = inspectedLibProgKey.value === key ? '' : key
@@ -64,6 +158,8 @@ const refBaselineTitle = ref('原始基准代码')
 const refTemplateSelect = ref('')
 const newProg = ref({
   name: '',
+  author: '',
+  prog_type: '自定义 C 核心片段',
   category: '自定义基准',
   source_type: 'c_snippet',
   board_path: '',
@@ -71,6 +167,8 @@ const newProg = ref({
   run_args: '',
   working_set_kb: 1024,
   default_iters: 4,
+  shared_resources: ['Shared LLC'] as string[],
+  extra_tags_text: '',
   sensitivity_tags: '自定义访存程序',
   description: '',
   c_code: `/* vbuf: 缓冲区指针, vlen: 字节大小, checksum: 防死代码消除 */
@@ -80,6 +178,101 @@ for (size_t i = 0; i + 64 < vlen; i += 64) {
 }`,
 })
 const addErr = ref('')
+
+// 多维标签检索与收藏过滤状态
+const searchQuery = ref('')
+const onlyFavorites = ref(false)
+const filterSharedRes = ref('')
+const filterProgType = ref('')
+const filterAuthor = ref('')
+const filterParamBucket = ref('')
+
+const favoriteCount = computed(() => library.value.filter((p) => p.is_favorite).length)
+const uniqueAuthors = computed(() => {
+  const s = new Set<string>()
+  library.value.forEach((p) => s.add(resolveProgramMeta(p).author))
+  return Array.from(s)
+})
+const uniqueProgTypes = computed(() => {
+  const s = new Set<string>()
+  library.value.forEach((p) => s.add(resolveProgramMeta(p).progType))
+  return Array.from(s)
+})
+const hasActiveFilters = computed(
+  () =>
+    Boolean(searchQuery.value.trim()) ||
+    onlyFavorites.value ||
+    activeCategory.value !== '全部' ||
+    Boolean(compatPreset.value) ||
+    Boolean(filterSharedRes.value) ||
+    Boolean(filterProgType.value) ||
+    Boolean(filterAuthor.value) ||
+    Boolean(filterParamBucket.value),
+)
+const modalLiveParamCount = computed(() => parseCodeParamTags(newProg.value.c_code || '').length)
+const modalLiveCompatIssues = computed(() =>
+  newProg.value.source_type === 'c_snippet'
+    ? scanLiveCodeAdaptationIssues(
+        newProg.value.c_code || '',
+        newProg.value.working_set_kb || 1024,
+        props.llcKb || 1024,
+        boardEnv.value?.arch || 'aarch64',
+        boardEnv.value?.page_size_b || 4096,
+      )
+    : [],
+)
+
+function resetAllFilters() {
+  searchQuery.value = ''
+  onlyFavorites.value = false
+  activeCategory.value = '全部'
+  compatPreset.value = ''
+  filterSharedRes.value = ''
+  filterProgType.value = ''
+  filterAuthor.value = ''
+  filterParamBucket.value = ''
+}
+
+function toggleModalSharedResource(resName: string) {
+  const list = newProg.value.shared_resources
+  if (list.includes(resName)) {
+    if (list.length > 1) {
+      newProg.value.shared_resources = list.filter((x) => x !== resName)
+    }
+  } else {
+    newProg.value.shared_resources = [...list, resName]
+  }
+}
+
+async function toggleProgramFavorite(p: CProgramLibraryItem) {
+  const prev = Boolean(p.is_favorite)
+  const next = !prev
+  p.is_favorite = next
+  try {
+    const res = await contentionApi.toggleCProgramFavorite(p.key, next)
+    const favSet = new Set(res.data.favorite_keys || [])
+    library.value.forEach((item) => {
+      item.is_favorite = favSet.has(item.key)
+    })
+  } catch (err: any) {
+    p.is_favorite = prev
+    bannerError.value = `更新收藏状态失败：${err.response?.data?.detail || err.message}`
+  }
+}
+
+function selectFavoritePrograms() {
+  const favs = library.value.filter((p) => p.is_favorite).map((p) => p.key)
+  if (favs.length > 0) {
+    selectedKeys.value = favs
+  }
+}
+
+function toggleTagFilter(kind: 'res' | 'type' | 'author' | 'param', val: string) {
+  if (kind === 'res') filterSharedRes.value = filterSharedRes.value === val ? '' : val
+  else if (kind === 'type') filterProgType.value = filterProgType.value === val ? '' : val
+  else if (kind === 'author') filterAuthor.value = filterAuthor.value === val ? '' : val
+  else if (kind === 'param') filterParamBucket.value = filterParamBucket.value === val ? '' : val
+}
 
 // 板端目录自动扫描弹窗
 const showScanModal = ref(false)
@@ -118,23 +311,34 @@ const categories = computed(() => {
 })
 
 const filteredPrograms = computed(() =>
-  activeCategory.value === '全部'
-    ? library.value
-    : library.value.filter((p) => p.category === activeCategory.value),
+  filterAndSortPrograms(library.value, {
+    query: searchQuery.value,
+    onlyFavorites: onlyFavorites.value,
+    category: activeCategory.value,
+    sharedResource: filterSharedRes.value,
+    progType: filterProgType.value,
+    author: filterAuthor.value,
+    paramBucket: filterParamBucket.value,
+    compatPreset: compatPreset.value,
+    favoritesFirst: true,
+  }),
 )
 
 const primDotColor: Record<string, string> = {
-  cache: '#ef4444',
-  memory: '#3b82f6',
-  row_buffer: '#f59e0b',
-  tlb: '#a855f7',
-  ss_ptr_chase: '#d97706',
-  bus_coherency: '#0284c7',
-  tim_duty_mixer: '#0d9488',
-  hetero: '#10b981',
+  cache: '#2f5568',
+  memory: '#4b768c',
+  row_buffer: '#b8624b',
+  tlb: '#675c87',
+  ss_ptr_chase: '#87653e',
+  bus_coherency: '#3d6d78',
+  tim_duty_mixer: '#386b5e',
+  hetero: '#386b5e',
 }
 
-// 调参收敛曲线 SVG 计算
+const convHoverStep = ref<number | null>(null)
+const convHoverSvgY = ref<number | null>(null)
+
+// 调参收敛曲线 SVG 计算 (含二维十字准星 X=评估序号, Y=减速比)
 const convergenceSvg = computed(() => {
   const hist = activeJob.value?.result?.history || []
   if (hist.length === 0) return null
@@ -170,6 +374,7 @@ const convergenceSvg = computed(() => {
     ...pt,
     cx: xOf(pt.eval_index),
     cy: yOf(pt.geo_slowdown),
+    cyBest: yOf(pt.best_so_far),
     color: primDotColor[pt.dominant_primitive] || '#64748b',
   }))
 
@@ -178,37 +383,173 @@ const convergenceSvg = computed(() => {
     label: (minY + r * (maxY - minY)).toFixed(2) + '×',
   }))
 
-  return { W, H, padL, padR, padT, padB, bestPath, splitX, dots, yTicks, totalB }
+  let crosshair: null | {
+    cx: number
+    cy: number
+    color: string
+    xHeader: string
+    boxX: number
+    boxY: number
+    boxW: number
+    boxH: number
+    points: Array<{ id: string; label: string; yFmt: string; cy: number; color: string; isPrimary: boolean }>
+  } = null
+
+  if (convHoverStep.value !== null && dots.length > 0) {
+    const idx = Math.min(dots.length - 1, Math.max(0, convHoverStep.value))
+    const d = dots[idx]
+    const rawPts = [
+      { id: 'best', label: '最优包络', yFmt: `${d.best_so_far.toFixed(2)}×`, cy: d.cyBest, color: '#0f172a' },
+      { id: 'cur', label: `候选(${d.dominant_primitive})`, yFmt: `${d.geo_slowdown.toFixed(2)}×`, cy: d.cy, color: d.color },
+    ]
+    const vy = convHoverSvgY.value ?? d.cy
+    const best = Math.abs(rawPts[1].cy - vy) < Math.abs(rawPts[0].cy - vy) ? rawPts[1] : rawPts[0]
+    const points = rawPts.map((p) => ({ ...p, isPrimary: p.id === best.id }))
+    const boxW = 168
+    const boxH = 50
+    const boxX = d.cx + 10 + boxW > W - padR ? Math.max(padL + 4, d.cx - boxW - 10) : d.cx + 10
+    const boxY = Math.min(padT + innerH - boxH - 3, Math.max(padT + 3, best.cy - boxH / 2))
+    crosshair = {
+      cx: d.cx,
+      cy: best.cy,
+      color: best.color,
+      xHeader: `评估步次 X = #${d.eval_index}`,
+      boxX,
+      boxY,
+      boxW,
+      boxH,
+      points,
+    }
+  }
+
+  return { W, H, padL, padR, padT, padB, innerW, innerH, bestPath, splitX, dots, yTicks, totalB, crosshair }
 })
 
+function onConvMove(ev: MouseEvent) {
+  if (!convergenceSvg.value) return
+  const svg = ev.currentTarget as SVGSVGElement
+  const rect = svg.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  const vx = ((ev.clientX - rect.left) / rect.width) * convergenceSvg.value.W
+  const vy = ((ev.clientY - rect.top) / rect.height) * convergenceSvg.value.H
+  if (vx < convergenceSvg.value.padL || vx > convergenceSvg.value.W - convergenceSvg.value.padR) {
+    convHoverStep.value = null
+    convHoverSvgY.value = null
+    return
+  }
+  let bestIdx = 0
+  let bestDist = Infinity
+  convergenceSvg.value.dots.forEach((d, idx) => {
+    const dist = Math.abs(d.cx - vx)
+    if (dist < bestDist) {
+      bestDist = dist
+      bestIdx = idx
+    }
+  })
+  convHoverStep.value = bestIdx
+  convHoverSvgY.value = vy
+}
+
+function onConvLeave() {
+  convHoverStep.value = null
+  convHoverSvgY.value = null
+}
+
 function heatCellStyle(slowdown: number): Record<string, string> {
-  // 1.0x -> 浅绿灰, 1.3x -> 琥珀黄, >=1.8x -> 深红高争用
+  // 学术雾青灰顺序热力色阶（对齐论文图表低饱和对比度）
   const clamped = Math.max(0, Math.min(1, (slowdown - 1.0) / 0.95))
   if (clamped < 0.12) {
-    return { background: '#f1f5f9', color: '#475569' }
+    return { background: '#f5f7f9', color: '#566473' }
   }
   if (clamped < 0.45) {
-    return { background: '#fef3c7', color: '#92400e', fontWeight: '700' }
+    return { background: '#e8f0f4', color: '#2f5568', fontWeight: '700' }
   }
   if (clamped < 0.75) {
-    return { background: '#fed7aa', color: '#9a3412', fontWeight: '700' }
+    return { background: '#d4e4ec', color: '#234252', fontWeight: '700' }
   }
-  return { background: '#fecaca', color: '#991b1b', fontWeight: '800' }
+  return { background: '#f4dfd8', color: '#8f3f2b', fontWeight: '800' }
 }
+
+const jumpedFromOtherTab = ref(false)
+
+function tryOpenRequestedEditProg() {
+  const reqKey = (props.initialEditProgKey || '').trim()
+  if (!reqKey || library.value.length === 0) return
+  benchPickerCollapsed.value = false
+  if (reqKey === '__new__') {
+    jumpedFromOtherTab.value = Boolean(props.returnTabLabel)
+    openCreateProgModal()
+    emit('clear-edit-prog')
+    return
+  }
+  const found = library.value.find((p) => p.key === reqKey)
+  if (found) {
+    jumpedFromOtherTab.value = Boolean(props.returnTabLabel)
+    openEditProgModal(found)
+    emit('clear-edit-prog')
+  }
+}
+
+watch(
+  () => props.initialEditProgKey,
+  (val) => {
+    if (val) tryOpenRequestedEditProg()
+  },
+)
 
 async function loadLibrary() {
   libLoading.value = true
   try {
-    const res = await contentionApi.listCLibrary()
+    const res = await contentionApi.listCLibrary(props.boardId || undefined)
     library.value = res.data.programs
+    boardEnv.value = res.data.board_env || null
+    compatSummary.value = res.data.compat_summary || null
     if (selectedKeys.value.length === 0) {
       selectRecommendedSet()
     }
+    tryOpenRequestedEditProg()
   } catch (err: any) {
     bannerError.value = `加载 C 程序库失败：${err.response?.data?.detail || err.message}`
   } finally {
     libLoading.value = false
   }
+}
+
+async function handleRunPreflight(targetKeys?: string[]) {
+  if (!props.boardId) {
+    bannerError.value = '请先在顶部选定在线开发板再执行适配预检'
+    return
+  }
+  bannerError.value = ''
+  if (targetKeys && targetKeys.length === 1) {
+    preflightingSingleKey.value = targetKeys[0]
+  } else {
+    preflighting.value = true
+  }
+  try {
+    const res = await contentionApi.preflightBoardPrograms(props.boardId, targetKeys)
+    library.value = res.data.programs
+    boardEnv.value = res.data.board_env
+    compatSummary.value = res.data.compat_summary
+    const pf = res.data.preflight
+    preflightToast.value = `✓ ${pf.board_name} 实板预检完成：通过 ${pf.verified_count}/${pf.probed_count} 款${pf.failed_count > 0 ? `，异常 ${pf.failed_count} 款` : ''}`
+    setTimeout(() => {
+      preflightToast.value = ''
+    }, 5000)
+  } catch (err: any) {
+    bannerError.value = `实板适配预检失败：${err.response?.data?.detail || err.message}`
+  } finally {
+    preflighting.value = false
+    preflightingSingleKey.value = ''
+  }
+}
+
+function applyGuidedSelection(keys: string[], label: string) {
+  selectedKeys.value = [...keys]
+  preflightToast.value = `✓ 已按「${label}」为您选定 ${keys.length} 款最适配受测程序`
+  setTimeout(() => {
+    preflightToast.value = ''
+  }, 4000)
 }
 
 async function loadJobs() {
@@ -270,6 +611,7 @@ function ensurePolling() {
 watch(
   () => props.boardId,
   () => {
+    loadLibrary()
     if (props.boardId) loadJobs()
   },
 )
@@ -311,8 +653,15 @@ for (size_t i = 0; i + 64 < vlen; i += 64) {
   refBaselineCode.value = initRef
   refBaselineTitle.value = firstBuiltin ? `参考模板：${firstBuiltin.name}` : '标准访存循环模板'
   refTemplateSelect.value = firstBuiltin?.key || ''
+  let currentUserLabel = ''
+  try {
+    const uObj = JSON.parse(localStorage.getItem('user') || '{}')
+    currentUserLabel = uObj.display_name || uObj.username || ''
+  } catch {}
   newProg.value = {
     name: '',
+    author: currentUserLabel,
+    prog_type: '自定义 C 核心片段',
     category: '自定义基准',
     source_type: 'c_snippet',
     board_path: '',
@@ -320,6 +669,8 @@ for (size_t i = 0; i + 64 < vlen; i += 64) {
     run_args: '',
     working_set_kb: firstBuiltin?.working_set_kb || 1024,
     default_iters: firstBuiltin?.default_iters || 4,
+    shared_resources: ['Shared LLC'],
+    extra_tags_text: '',
     sensitivity_tags: '自定义访存程序',
     description: '',
     c_code: initRef,
@@ -333,11 +684,19 @@ function openEditProgModal(p: CProgramLibraryItem) {
   const validTypes = ['c_snippet', 'full_c_file', 'board_binary']
   const normSourceType = validTypes.includes(p.source_type) ? p.source_type : 'c_snippet'
   const origCode = p.c_code || ''
+  const meta = resolveProgramMeta(p)
+  let currentUserLabel = ''
+  try {
+    const uObj = JSON.parse(localStorage.getItem('user') || '{}')
+    currentUserLabel = uObj.display_name || uObj.username || ''
+  } catch {}
   refBaselineCode.value = origCode
   refBaselineTitle.value = p.is_builtin ? `内置原版：${p.name}` : `修改前原稿：${p.name}`
   refTemplateSelect.value = p.key
   newProg.value = {
     name: p.is_builtin ? `${p.name.split(' ')[0]}_custom` : p.name,
+    author: p.is_builtin ? currentUserLabel || meta.author : meta.author,
+    prog_type: meta.progType,
     category: p.category || '自定义基准',
     source_type: normSourceType,
     board_path: p.board_path || '',
@@ -345,6 +704,8 @@ function openEditProgModal(p: CProgramLibraryItem) {
     run_args: p.run_args || '',
     working_set_kb: p.working_set_kb || 1024,
     default_iters: p.default_iters || 4,
+    shared_resources: [...meta.sharedResources],
+    extra_tags_text: meta.extraTags.join(', '),
     sensitivity_tags: p.sensitivity_tags || '定制访存基准',
     description: p.description || '',
     c_code: origCode,
@@ -383,18 +744,33 @@ const sideBySideDiff = computed(() => {
   }
 })
 
-async function handleSaveCustomProg() {
+async function handleSaveCustomProg(returnAfterSave = false) {
   addErr.value = ''
+  clampModalProgParams()
+  const payload = {
+    ...newProg.value,
+    shared_resources: newProg.value.shared_resources,
+    extra_tags: newProg.value.extra_tags_text,
+    sensitivity_tags:
+      newProg.value.shared_resources.length > 0
+        ? newProg.value.shared_resources.join(' · ')
+        : newProg.value.sensitivity_tags,
+  }
   try {
     const res = editingProgId.value
-      ? await contentionApi.updateCProgram(editingProgId.value, newProg.value)
-      : await contentionApi.addCProgram(newProg.value)
+      ? await contentionApi.updateCProgram(editingProgId.value, payload)
+      : await contentionApi.addCProgram(payload)
     library.value = res.data.programs
     if (!selectedKeys.value.includes(res.data.key)) {
       selectedKeys.value.push(res.data.key)
     }
+    const savedItem = library.value.find((p) => p.key === res.data.key)
     showAddModal.value = false
     editingProgId.value = null
+    if (returnAfterSave) {
+      jumpedFromOtherTab.value = false
+      emit('return-from-edit', savedItem)
+    }
   } catch (err: any) {
     addErr.value = err.response?.data?.detail || '保存程序失败'
   }
@@ -450,6 +826,41 @@ async function adoptScannedFile(f: { name: string; path: string; source_type: st
   }
 }
 
+function clampTuneParams() {
+  const b = Number(budget.value)
+  budget.value = Number.isFinite(b) ? Math.min(80, Math.max(6, Math.round(b))) : 12
+  const k = Number(suiteSizeK.value)
+  suiteSizeK.value = Number.isFinite(k)
+    ? Math.min(20, budget.value, Math.max(2, Math.round(k)))
+    : Math.min(6, budget.value)
+  const r = Number(roundsPerEval.value)
+  roundsPerEval.value = Number.isFinite(r) ? Math.min(6, Math.max(1, Math.round(r))) : 2
+}
+
+function clampModalProgParams() {
+  const ws = Number(newProg.value.working_set_kb)
+  newProg.value.working_set_kb = Number.isFinite(ws)
+    ? Math.min(65536, Math.max(32, Math.round(ws)))
+    : 1024
+  const it = Number(newProg.value.default_iters)
+  newProg.value.default_iters = Number.isFinite(it)
+    ? Math.min(500, Math.max(1, Math.round(it)))
+    : 4
+}
+
+const searchablePrimSpecs = computed(() =>
+  [
+    'cache',
+    'memory',
+    'row_buffer',
+    'tlb',
+    'ss_ptr_chase',
+    'bus_coherency',
+    'tim_duty_mixer',
+    'asm_micro',
+  ].map((k) => getPrimitiveParamSpec(k, props.llcKb)),
+)
+
 async function handleStartAutoTune() {
   if (!props.boardId) {
     bannerError.value = '请先选择目标开发板'
@@ -459,6 +870,7 @@ async function handleStartAutoTune() {
     bannerError.value = '请至少勾选 1 款 C 程序基准作为调参目标'
     return
   }
+  clampTuneParams()
   bannerError.value = ''
   starting.value = true
   try {
@@ -470,6 +882,7 @@ async function handleStartAutoTune() {
       budget: budget.value,
       suite_size_k: Math.min(suiteSizeK.value, budget.value),
       rounds_per_eval: roundsPerEval.value,
+      program_tag_overrides: programTagOverrides.value,
     })
     jobs.value.unshift(res.data)
     activeJob.value = res.data
@@ -631,6 +1044,7 @@ function loadAutoTuneShowcaseDemo() {
   }
 
   ;(window as any).__setDemoBatchStep = applyStep
+  benchPickerCollapsed.value = true
   applyStep(0)
   setTimeout(() => { if (activeJob.value?.is_demo && activeJob.value.result.evaluated === 0) applyStep(4) }, 420)
   setTimeout(() => { if (activeJob.value?.is_demo && activeJob.value.result.evaluated === 4) applyStep(8) }, 880)
@@ -659,192 +1073,373 @@ function exportSuiteJson() {
 
 <template>
   <div class="autotune-wrap">
-    <!-- 1. C 程序基准库多选卡片区 -->
-    <div class="lib-card card">
-      <div class="lib-head">
-        <div>
-          <h3>STEP 01 // C 基准程序库筛选与定制（已勾选 {{ selectedKeys.length }} 款受测程序）</h3>
-          <p>可选单款程序执行目标专属极限减速搜索，或联合多款跨领域基准合成可复用异构争用测试套件</p>
-        </div>
-        <div class="lib-btns">
-          <button class="btn-pill star" @click="selectRecommendedSet">
-            勾选跨领域代表集 (4款)
-          </button>
-          <button class="btn-pill" @click="selectAllVisible">全选当前分类</button>
-          <button class="btn-pill" @click="selectedKeys = []">清空</button>
-          <button class="btn-pill blue" @click="showScanModal = true; scanErr = ''">
-            扫描板端目录导入
-          </button>
-          <button class="btn-pill dark" @click="openCreateProgModal">
-            + 新增自定义 C 基准
-          </button>
-        </div>
+    <!-- 顶部单行自动调参策略与执行工具栏（合并原底部独立调参大框） -->
+    <div class="at-top-bar card">
+      <div class="atb-left">
+        <label class="atb-field">
+          <span>策略</span>
+          <select v-model="tuneMode" class="atb-mode-sel">
+            <option value="mucotest_suite">分组并行演化 + 未饱和对比 + 贪心优选 (高覆盖异构套件)</option>
+            <option value="tim_channel_mixer">单通道隔离表征 + 多通道耦合矩阵扫描</option>
+            <option value="polyrhythm_ga">同构遗传算法峰值寻优 (GA 同构压测)</option>
+            <option value="slow_steady_sa">反预取指针追踪 + 模拟退火分位数寻优</option>
+            <option value="peak_slowdown">跨核自由异构极限减速搜索</option>
+          </select>
+        </label>
+        <label class="atb-field" title="评估候选总预算 B (6~80 次)">
+          <span>预算 B</span>
+          <input v-model.number="budget" type="number" min="6" max="80" step="1" class="atb-num" @blur="clampTuneParams" />
+        </label>
+        <label class="atb-field" title="输出优选套件规模 K (2~20 组)">
+          <span>套件 K</span>
+          <input v-model.number="suiteSizeK" type="number" min="2" :max="Math.min(20, budget)" step="1" class="atb-num" @blur="clampTuneParams" />
+        </label>
+        <label class="atb-field" title="每候选配置配对采样轮数 (1~6 轮)">
+          <span>轮次</span>
+          <input v-model.number="roundsPerEval" type="number" min="1" max="6" step="1" class="atb-num" @blur="clampTuneParams" />
+        </label>
       </div>
-
-      <!-- 分类过滤标签 -->
-      <div class="cat-tabs">
+      <div class="atb-right">
+        <button class="btn-pill" @click="loadAutoTuneShowcaseDemo">调参样本</button>
         <button
-          v-for="cat in categories"
-          :key="cat"
-          :class="{ active: activeCategory === cat }"
-          @click="activeCategory = cat"
+          class="btn-start"
+          :disabled="starting || !boardId || selectedKeys.length === 0"
+          @click="handleStartAutoTune"
         >
-          {{ cat }}
+          {{ starting ? '编译调参中...' : `▶ 启动自动调参 (${selectedKeys.length}款)` }}
         </button>
       </div>
+    </div>
 
-      <div v-if="libLoading" class="loading-sm">正在加载 C 基准程序库...</div>
-      <div v-else class="prog-grid">
-        <div
-          v-for="p in filteredPrograms"
-          :key="p.key"
-          class="prog-item"
-          :class="{ checked: selectedKeys.includes(p.key) }"
-          @click="toggleProgram(p.key)"
-        >
-          <div class="pi-top">
-            <input
-              type="checkbox"
-              :checked="selectedKeys.includes(p.key)"
-              @click.stop="toggleProgram(p.key)"
-            />
-            <strong class="pi-name">{{ p.name }}</strong>
+    <div v-if="bannerError" class="err-strip" style="margin: 0 0 8px 0">
+      <span>[ERR] {{ bannerError }}</span>
+      <button @click="bannerError = ''">✕</button>
+    </div>
+
+    <!-- 紧凑对齐的 C 基准程序库列表表（替代零散多排方框卡片） -->
+    <div class="lib-card card">
+      <div class="lib-head">
+        <div class="lh-left">
+          <strong>受测 C 基准程序库（已选 {{ selectedKeys.length }} / {{ library.length }} 款）</strong>
+          <div v-if="!benchPickerCollapsed" class="cat-tabs inline-cats">
             <button
-              class="btn-edit-prog vis"
-              :class="{ active: inspectedLibProgKey === p.key }"
-              title="展开该 C 基准程序的访存几何与硬件通道直观图解"
-              @click.stop="toggleInspectLibProg(p.key)"
+              type="button"
+              :class="{ active: !onlyFavorites && activeCategory === '全部' }"
+              @click="onlyFavorites = false; activeCategory = '全部'"
             >
-              {{ inspectedLibProgKey === p.key ? '收起图解' : '访存图解' }}
+              全部 ({{ library.length }})
             </button>
             <button
-              class="btn-edit-prog"
-              :title="p.is_builtin ? '基于此内置基准左右对照定制并另存' : '左右对照编辑该自定义 C 基准'"
-              @click.stop="openEditProgModal(p)"
+              type="button"
+              class="fav-tab"
+              :class="{ active: onlyFavorites }"
+              @click="onlyFavorites = !onlyFavorites"
             >
-              {{ p.is_builtin ? '对照定制' : '编辑' }}
+              ★ 已收藏 ({{ favoriteCount }})
             </button>
             <button
-              v-if="!p.is_builtin"
-              class="btn-rm"
-              title="从基准库移除"
-              @click.stop="handleRemoveCustomProg(p)"
+              v-for="cat in categories.filter((c) => c !== '全部')"
+              :key="cat"
+              type="button"
+              :class="{ active: !onlyFavorites && activeCategory === cat }"
+              @click="onlyFavorites = false; activeCategory = cat"
             >
-              ✕
+              {{ cat }}
             </button>
           </div>
-          <div class="pi-meta">
-            <span class="cat-chip">{{ p.category }}</span>
-            <span class="ws-chip">{{ p.working_set_kb }} KiB</span>
-            <span class="sens-chip">{{ p.sensitivity_tags }}</span>
-          </div>
-          <p class="pi-desc">{{ p.description }}</p>
+        </div>
+        <div class="lib-btns">
+          <button v-if="activeJob" type="button" class="btn-pill" @click="benchPickerCollapsed = !benchPickerCollapsed">
+            {{ benchPickerCollapsed ? '▸ 展开程序表' : '▾ 收起程序表' }}
+          </button>
+          <button
+            v-if="favoriteCount > 0"
+            type="button"
+            class="btn-pill fav-act"
+            title="一键勾选全部已收藏的常用程序"
+            @click="benchPickerCollapsed = false; selectFavoritePrograms()"
+          >
+            ★ 选收藏({{ favoriteCount }})
+          </button>
+          <button class="btn-pill star" @click="benchPickerCollapsed = false; selectRecommendedSet()">代表集(4)</button>
+          <button class="btn-pill" @click="benchPickerCollapsed = false; selectAllVisible()">全选当前</button>
+          <button class="btn-pill" @click="selectedKeys = []">清空</button>
+          <button class="btn-pill blue" @click="showScanModal = true; scanErr = ''">板端扫描</button>
+          <button class="btn-pill dark" @click="openCreateProgModal">+ 新增基准</button>
         </div>
       </div>
 
-      <!-- 展开的所选 C 程序库代码访存与敏感通道直观图示抽屉 -->
-      <div v-if="inspectedLibProg" class="lib-diagram-drawer">
-        <div class="ldd-bar">
-          <span>[BENCHMARK SCHEMATIC] 基准程序访存机理检视：<strong>{{ inspectedLibProg.name }}</strong></span>
-          <div class="ldd-actions">
-            <button type="button" class="btn-xs" @click="openEditProgModal(inspectedLibProg)">
-              左右对照定制该程序代码
-            </button>
-            <button type="button" class="btn-xs" @click="inspectedLibProgKey = ''">
-              ▾ 收起图解
+      <template v-if="!benchPickerCollapsed">
+        <!-- 目标板卡/OS 实测留痕、适配预检与智能引导选型助手（避免无差别罗列程序） -->
+        <BoardCompatGuideBar
+          v-model:active-preset="compatPreset"
+          :programs="library"
+          :board-id="boardId"
+          :board-name="boardName"
+          :llc-kb="llcKb"
+          :board-env="boardEnv"
+          :compat-summary="compatSummary"
+          :preflighting="preflighting"
+          @run-preflight="handleRunPreflight()"
+          @select-matching="applyGuidedSelection"
+        />
+
+        <div v-if="preflightToast" class="compat-toast-line">
+          <span>{{ preflightToast }}</span>
+        </div>
+
+        <!-- 无框多维检索与标签筛选栏（支持按名称、作者、程序类型、参数个数、共享资源联合检索） -->
+        <div class="prog-filter-bar">
+          <div class="pfb-search">
+            <input
+              v-model="searchQuery"
+              type="text"
+              placeholder="搜索程序名称、作者、程序类型、参数个数(如 @3参)、影响共享资源(LLC / TLB / DRAM)..."
+            />
+            <button v-if="searchQuery" type="button" class="pfb-clear-x" title="清空关键词" @click="searchQuery = ''">✕</button>
+          </div>
+
+          <div class="pfb-selects">
+            <select v-model="filterSharedRes" title="按影响共享硬件资源过滤">
+              <option value="">共享资源: 全部</option>
+              <option v-for="sr in SHARED_RESOURCE_OPTIONS" :key="sr" :value="sr">{{ sr }}</option>
+            </select>
+
+            <select v-model="filterProgType" title="按程序类型过滤">
+              <option value="">程序类型: 全部</option>
+              <option v-for="pt in uniqueProgTypes" :key="pt" :value="pt">{{ pt }}</option>
+            </select>
+
+            <select v-model="filterParamBucket" title="按 @param 参数个数过滤">
+              <option value="">参数个数: 全部</option>
+              <option value="3_plus">≥3 个参数</option>
+              <option value="1_2">1~2 个参数</option>
+              <option value="0">0 个参数 (固定)</option>
+            </select>
+
+            <select v-model="filterAuthor" title="按作者/来源基准组过滤">
+              <option value="">作者: 全部</option>
+              <option v-for="au in uniqueAuthors" :key="au" :value="au">{{ au }}</option>
+            </select>
+
+            <span v-if="hasActiveFilters" class="pfb-count">
+              匹配 {{ filteredPrograms.length }}/{{ library.length }}
+            </span>
+            <button v-if="hasActiveFilters" type="button" class="pfb-reset" @click="resetAllFilters">
+              重置筛选
             </button>
           </div>
         </div>
+
+        <div v-if="libLoading" class="loading-sm">正在加载 C 基准程序库...</div>
+        <div v-else-if="filteredPrograms.length === 0" class="empty-filter-state">
+          <span>未找到符合当前检索或标签条件的受测程序</span>
+          <button type="button" class="pfb-reset" @click="resetAllFilters">清除筛选条件</button>
+        </div>
+        <div v-else class="at-table-wrap">
+          <table class="at-lib-table">
+            <thead>
+              <tr>
+                <th style="width: 32px">选</th>
+                <th style="width: 32px" title="收藏常用受测程序（自动置顶并持久化至数据库）">★</th>
+                <th>受测程序名称</th>
+                <th style="width: 128px">作者</th>
+                <th style="width: 132px">程序类型</th>
+                <th style="width: 74px">参数个数</th>
+                <th>影响共享资源</th>
+                <th style="width: 198px">本板实测 &amp; OS适配</th>
+                <th style="width: 82px">工作集</th>
+                <th style="width: 134px">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="p in filteredPrograms"
+                :key="p.key"
+                :class="{ checked: selectedKeys.includes(p.key), favorited: p.is_favorite }"
+                :title="p.description"
+                @click="toggleProgram(p.key)"
+              >
+                <td @click.stop>
+                  <input type="checkbox" :checked="selectedKeys.includes(p.key)" @change="toggleProgram(p.key)" />
+                </td>
+                <td @click.stop>
+                  <button
+                    type="button"
+                    class="btn-fav-star"
+                    :class="{ active: p.is_favorite }"
+                    :title="p.is_favorite ? '取消收藏' : '收藏为常用受测程序'"
+                    @click="toggleProgramFavorite(p)"
+                  >
+                    {{ p.is_favorite ? '★' : '☆' }}
+                  </button>
+                </td>
+                <td>
+                  <div class="prog-name-cell">
+                    <strong>{{ p.name }}</strong>
+                    <code
+                      v-if="p.compile_flags && p.compile_flags !== '-O2'"
+                      class="opt-flag-chip"
+                      :title="`自定义 GCC 编译优化等级: ${p.compile_flags}`"
+                    >
+                      {{ p.compile_flags }}
+                    </code>
+                    <span
+                      v-for="et in resolveProgramMeta(p).extraTags"
+                      :key="et"
+                      class="extra-micro-tag"
+                      @click.stop="searchQuery = searchQuery === et ? '' : et"
+                    >
+                      {{ et }}
+                    </span>
+                  </div>
+                </td>
+                <td @click.stop>
+                  <button
+                    type="button"
+                    class="tag-link author"
+                    :class="{ active: filterAuthor === resolveProgramMeta(p).author }"
+                    title="点击按该作者筛选"
+                    @click="toggleTagFilter('author', resolveProgramMeta(p).author)"
+                  >
+                    {{ resolveProgramMeta(p).author }}
+                  </button>
+                </td>
+                <td @click.stop>
+                  <button
+                    type="button"
+                    class="tag-link ptype"
+                    :class="{ active: filterProgType === resolveProgramMeta(p).progType }"
+                    :title="`领域: ${p.category} · 点击按该程序类型筛选`"
+                    @click="toggleTagFilter('type', resolveProgramMeta(p).progType)"
+                  >
+                    {{ resolveProgramMeta(p).progType }}
+                  </button>
+                </td>
+                <td @click.stop>
+                  <button
+                    type="button"
+                    class="tag-link param"
+                    :class="{ active: filterParamBucket === `exact:${resolveProgramMeta(p).paramCount}` }"
+                    title="点击按相同参数个数筛选"
+                    @click="toggleTagFilter('param', `exact:${resolveProgramMeta(p).paramCount}`)"
+                  >
+                    {{ resolveProgramMeta(p).paramLabel }}
+                  </button>
+                </td>
+                <td @click.stop>
+                  <div class="res-tag-group">
+                    <button
+                      v-for="sr in resolveProgramMeta(p).sharedResources"
+                      :key="sr"
+                      type="button"
+                      class="res-soft-tag"
+                      :class="[sharedResourceTone(sr), { active: filterSharedRes === sr }]"
+                      :title="`点击筛选影响「${sr}」的受测程序`"
+                      @click="toggleTagFilter('res', sr)"
+                    >
+                      {{ sr }}
+                    </button>
+                  </div>
+                </td>
+                <td :title="formatCompatHoverTip(p)" @click.stop>
+                  <div class="compat-cell">
+                    <div class="cc-top">
+                      <span
+                        class="run-status-pill"
+                        :class="p.compat?.run_status || 'unverified'"
+                      >
+                        {{ p.compat?.run_badge || '○ 本板未跑过' }}
+                      </span>
+                      <button
+                        v-if="boardId && p.compat?.run_status !== 'verified'"
+                        type="button"
+                        class="btn-mini-pf"
+                        :disabled="preflightingSingleKey === p.key || preflighting"
+                        title="在当前开发板上快速编译试跑该程序"
+                        @click="handleRunPreflight([p.key])"
+                      >
+                        {{ preflightingSingleKey === p.key ? '...' : '⚡预检' }}
+                      </button>
+                    </div>
+                    <div class="cc-sub">
+                      <span class="llc-fit-chip">{{ p.compat?.llc_fit_tag || `${p.working_set_kb}K` }}</span>
+                      <template v-if="p.compat && p.compat.issues.length > 0">
+                        <span
+                          v-for="iss in p.compat.issues.slice(0, 2)"
+                          :key="iss.code"
+                          class="issue-micro-pill"
+                          :class="iss.severity"
+                          :title="`[${iss.category}] ${iss.why}\n建议: ${iss.fix}`"
+                        >
+                          {{ iss.severity === 'info' ? '' : '⚠ ' }}{{ iss.short_tag }}
+                        </span>
+                      </template>
+                      <span v-else class="issue-micro-pill clean">✓ 零适配隐患</span>
+                    </div>
+                  </div>
+                </td>
+                <td class="mono-td">{{ p.working_set_kb }} KiB</td>
+                <td @click.stop>
+                  <div class="at-row-acts">
+                    <button
+                      class="btn-edit-prog vis"
+                      :class="{ active: inspectedLibProgKey === p.key }"
+                      @click="toggleInspectLibProg(p.key)"
+                    >
+                      {{ inspectedLibProgKey === p.key ? '收起' : '结构/调参' }}
+                    </button>
+                    <button
+                      class="btn-edit-prog"
+                      :title="p.is_builtin ? '基于该内置基准编辑源码与标签并另存' : '编辑该受测程序源码与标签'"
+                      @click="jumpedFromOtherTab = false; openEditProgModal(p)"
+                    >
+                      编辑
+                    </button>
+                    <button v-if="!p.is_builtin" class="btn-rm" title="移除" @click="handleRemoveCustomProg(p)">✕</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+
+      <div v-if="inspectedLibProg" class="lib-diagram-drawer">
+        <div class="ldd-bar">
+          <span>程序结构与参数化复用检视：<strong>{{ inspectedLibProg.name }}</strong></span>
+          <div class="ldd-actions">
+            <button v-if="inspectedLibProg.c_code" type="button" class="btn-xs primary-act" @click="sendLibProgToCpu0(inspectedLibProg)">
+              带当前 @param 参数载入 CPU 0 单测 →
+            </button>
+            <button v-if="getProgTags(inspectedLibProg).length > 0" type="button" class="btn-xs" @click="cloneProgWithCurrentTags(inspectedLibProg)">
+              另存为参数化变体
+            </button>
+            <button type="button" class="btn-xs" @click="openEditProgModal(inspectedLibProg)">
+              左右对照编辑代码/打标签
+            </button>
+            <button type="button" class="btn-xs" @click="inspectedLibProgKey = ''">▾ 收起</button>
+          </div>
+        </div>
+
+        <CodeParamTagsBar
+          v-if="inspectedLibProg.c_code"
+          :c-code="inspectedLibProg.c_code"
+          :model-value="getProgTagValues(inspectedLibProg)"
+          :title="`${inspectedLibProg.name.split(' ')[0]} · @param 代码标签参数`"
+          @update:model-value="(vals) => setProgTagValues(inspectedLibProg!, vals)"
+        />
+
         <InterferenceCodeVisualizer
           primitive="victim_c"
           :core-label="inspectedLibProg.category"
           :program-title="inspectedLibProg.name"
           :working-set-kb="inspectedLibProg.working_set_kb"
+          :iterations="inspectedLibProg.default_iters"
           :llc-kb="llcKb"
           :custom-c-code="inspectedLibProg.c_code || ''"
+          :tag-values="getProgTagValues(inspectedLibProg)"
         />
-      </div>
-    </div>
-
-    <!-- 2. 自动调参策略与搜索预算控制台 -->
-    <div class="tune-ctrl card">
-      <div class="tc-head">
-        <div>
-          <h3>STEP 02 // 多核干扰自动调参策略与评估预算</h3>
-          <p>
-            目标节点：<strong>{{ boardName || '未选择' }}</strong>
-            （搜索空间按 <code>C_LLC = {{ llcKb }} KiB</code> 与 <code>{{ Math.max(1, totalCores - 1) }} 个后台干扰核</code> 归一化）
-          </p>
-        </div>
-        <div class="tc-actions">
-          <button class="btn-demo" @click="loadAutoTuneShowcaseDemo">
-            加载 Pi4 调参实测样本
-          </button>
-          <button
-            class="btn-start"
-            :disabled="starting || !boardId || selectedKeys.length === 0"
-            @click="handleStartAutoTune"
-          >
-            {{ starting ? '正在编译调参引擎...' : '启动实板自动调参' }}
-          </button>
-        </div>
-      </div>
-
-      <div class="tc-form">
-        <div class="tf-item wide">
-          <label>调参搜索策略</label>
-          <select v-model="tuneMode">
-            <option value="mucotest_suite">
-              原语分组并行演化 + 未饱和工作点对比补全 + 配额贪心优选 (高覆盖异构套件)
-            </option>
-            <option value="tim_channel_mixer">
-              单通道隔离表征 + 多通道混合耦合协同矩阵扫描 (通道解耦评估)
-            </option>
-            <option value="polyrhythm_ga">
-              多通道原语同构遗传算法峰值寻优 (GA 同构压测)
-            </option>
-            <option value="slow_steady_sa">
-              反预取随机指针追踪 + 模拟退火分位数寻优 (SA 稳态寻优)
-            </option>
-            <option value="peak_slowdown">
-              跨核自由异构极限减速搜索 (观测减速上界探索)
-            </option>
-          </select>
-        </div>
-
-        <div class="tf-item">
-          <label>评估预算 B</label>
-          <select v-model.number="budget">
-            <option :value="12">B = 12 次 (快速调参 ~10s)</option>
-            <option :value="20">B = 20 次 (均衡推荐)</option>
-            <option :value="36">B = 36 次 (深度演化)</option>
-            <option :value="60">B = 60 次 (论文级完整预算)</option>
-          </select>
-        </div>
-
-        <div class="tf-item">
-          <label>输出优选规模 K</label>
-          <select v-model.number="suiteSizeK">
-            <option :value="4">Top-4 配置</option>
-            <option :value="6">Top-6 配置</option>
-            <option :value="10">Top-10 配置</option>
-            <option :value="20">Top-20 完整套件</option>
-          </select>
-        </div>
-
-        <div class="tf-item">
-          <label>每候选配对轮数</label>
-          <select v-model.number="roundsPerEval">
-            <option :value="2">2 轮 (极速探索)</option>
-            <option :value="3">3 轮 (稳健均值)</option>
-            <option :value="5">5 轮 (高精度)</option>
-          </select>
-        </div>
-      </div>
-
-      <div v-if="bannerError" class="err-strip">
-        <span>[ERR] {{ bannerError }}</span>
-        <button @click="bannerError = ''">✕</button>
       </div>
     </div>
 
@@ -880,29 +1475,26 @@ function exportSuiteJson() {
         <pre>{{ activeJob.error_reason || activeJob.log }}</pre>
       </div>
 
-      <!-- 四项充分性与减速核心指标 -->
+      <!-- 四项微架构通道覆盖与最坏实时减速包络指标（悬停查看子项明细） -->
       <div v-if="activeJob.result?.coverage?.peak_geo_slowdown" class="kpi-row">
-        <div class="k-card peak">
-          <span class="kl">PEAK GEO SLOWDOWN // 峰值几何减速</span>
+        <div class="k-card peak" :data-hover-tip="`已完成 ${activeJob.result.evaluated} / ${activeJob.budget} 组多核存储配置实板评估`">
+          <span class="kl">跨任务峰值几何减速比</span>
           <span class="kv">{{ activeJob.result.coverage.peak_geo_slowdown }}×</span>
-          <span class="ks">已评估 {{ activeJob.result.evaluated }}/{{ activeJob.budget }} 组候选配置</span>
         </div>
-        <div class="k-card cov">
-          <span class="kl">OBSERVABLE COVERAGE // 可观测覆盖率</span>
+        <div
+          class="k-card cov"
+          :data-hover-tip="`微架构存储状态覆盖: ${activeJob.result.coverage.basic_eq_covered}/12\n可分辨单参数架构响应对: ${activeJob.result.coverage.observable_pairs}/${activeJob.result.coverage.syntactic_pairs}`"
+        >
+          <span class="kl">微架构存储通道覆盖率</span>
           <span class="kv">{{ activeJob.result.coverage.observable_total_pct }}%</span>
-          <span class="ks">
-            基础状态 {{ activeJob.result.coverage.basic_eq_covered }}/12 · 可观测对比对 {{ activeJob.result.coverage.observable_pairs }}/{{ activeJob.result.coverage.syntactic_pairs }}
-          </span>
         </div>
-        <div class="k-card mask">
-          <span class="kl">MASKING RATE // 饱和参数掩蔽率</span>
+        <div class="k-card mask" data-hover-tip="因内存控制器带宽队列打满导致单参数变化失去延迟区分度的比例，越低越好">
+          <span class="kl">内存控制器饱和掩蔽率</span>
           <span class="kv">{{ activeJob.result.coverage.masking_rate_pct }}%</span>
-          <span class="ks">依托未饱和基准点抑制无效饱和对比</span>
         </div>
-        <div class="k-card ent">
-          <span class="kl">CHANNEL ENTROPY // 原语分布熵</span>
+        <div class="k-card ent" data-hover-tip="衡量 Shared LLC、主存带宽流、DRAM 行缓冲与 dTLB 页表四类体系结构通道的均衡度（信息熵，满分 2.00）">
+          <span class="kl">四类存储通道均衡熵</span>
           <span class="kv">{{ activeJob.result.coverage.primitive_entropy }} <small>/ 2.00</small></span>
-          <span class="ks">Cache · Memory · RowBuffer · TLB 均衡度</span>
         </div>
       </div>
 
@@ -911,18 +1503,24 @@ function exportSuiteJson() {
         <!-- 左图：调参演化收敛曲线 -->
         <div class="card">
           <div class="v-head">
-            <h4>调参逐次评估与最优包络收敛轨迹（几何平均 IF）</h4>
+            <h4>自动调参收敛曲线（跨程序几何平均减速比）</h4>
           </div>
           <div class="dot-legend">
-            <span><i style="background:#0f766e"></i>跨核异构</span>
-            <span><i style="background:#b91c1c"></i>Cache</span>
-            <span><i style="background:#1d4ed8"></i>Memory</span>
-            <span><i style="background:#b45309"></i>Row-Buffer</span>
-            <span><i style="background:#6d28d9"></i>TLB</span>
+            <span><i style="background:#386b5e"></i>跨核异构</span>
+            <span><i style="background:#2f5568"></i>Cache</span>
+            <span><i style="background:#4b768c"></i>Memory</span>
+            <span><i style="background:#b8624b"></i>Row-Buffer</span>
+            <span><i style="background:#675c87"></i>TLB</span>
             <span><b class="env-line"></b>最优包络线</span>
           </div>
 
-          <svg :viewBox="`0 0 ${convergenceSvg.W} ${convergenceSvg.H}`" class="conv-svg">
+          <svg
+            :viewBox="`0 0 ${convergenceSvg.W} ${convergenceSvg.H}`"
+            class="conv-svg"
+            style="cursor: crosshair"
+            @mousemove="onConvMove"
+            @mouseleave="onConvLeave"
+          >
             <g v-for="(tk, i) in convergenceSvg.yTicks" :key="i">
               <line
                 :x1="convergenceSvg.padL"
@@ -946,7 +1544,7 @@ function exportSuiteJson() {
                 stroke-dasharray="4 3"
               />
               <text :x="convergenceSvg.splitX + 5" :y="convergenceSvg.padT + 11" fill="#64748b" font-size="9.5">
-                Stage 2: 未饱和对比补全 →
+                第二阶段: 单参数敏感度采样 →
               </text>
             </g>
 
@@ -956,6 +1554,20 @@ function exportSuiteJson() {
               <circle :cx="d.cx" :cy="d.cy" r="4.2" :fill="d.color" stroke="#fff" stroke-width="1.1">
                 <title>#{{ d.eval_index }} ({{ d.stage }}): {{ d.geo_slowdown }}× | {{ d.label }}</title>
               </circle>
+            </g>
+
+            <g v-if="convergenceSvg.crosshair" style="pointer-events: none">
+              <line :x1="convergenceSvg.crosshair.cx" :y1="convergenceSvg.padT" :x2="convergenceSvg.crosshair.cx" :y2="convergenceSvg.H - convergenceSvg.padB" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
+              <line :x1="convergenceSvg.padL" :y1="convergenceSvg.crosshair.cy" :x2="convergenceSvg.W - convergenceSvg.padR" :y2="convergenceSvg.crosshair.cy" :stroke="convergenceSvg.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
+              <g v-for="pt in convergenceSvg.crosshair.points" :key="'cv-pt-' + pt.id">
+                <circle :cx="convergenceSvg.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 4.2 : 3" :fill="pt.color" stroke="#ffffff" stroke-width="1" />
+              </g>
+              <rect :x="convergenceSvg.crosshair.boxX" :y="convergenceSvg.crosshair.boxY" :width="convergenceSvg.crosshair.boxW" :height="convergenceSvg.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
+              <text :x="convergenceSvg.crosshair.boxX + 6" :y="convergenceSvg.crosshair.boxY + 13" font-size="8.9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ convergenceSvg.crosshair.xHeader }}</text>
+              <g v-for="(pt, pi) in convergenceSvg.crosshair.points" :key="'cv-r-' + pt.id">
+                <rect :x="convergenceSvg.crosshair.boxX + 6" :y="convergenceSvg.crosshair.boxY + 18.5 + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
+                <text :x="convergenceSvg.crosshair.boxX + 15" :y="convergenceSvg.crosshair.boxY + 24.5 + pi * 13.5" font-size="8.7" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
+              </g>
             </g>
 
             <text
@@ -974,7 +1586,7 @@ function exportSuiteJson() {
         <!-- 右图：所选 C 程序库 × Top-K 优选配置减速热力矩阵 -->
         <div class="card" v-if="activeJob.result?.top_suite?.length">
           <div class="v-head">
-            <h4>受测 C 基准集 × Top-{{ activeJob.result.top_suite.length }} 配置减速因子矩阵</h4>
+            <h4>被测 C 程序 × Top-{{ activeJob.result.top_suite.length }} 配置减速比矩阵</h4>
             <button class="btn-xs" @click="exportSuiteJson">导出套件 JSON</button>
           </div>
           <div class="heatmap-scroll">
@@ -1014,31 +1626,46 @@ function exportSuiteJson() {
       <div class="card" v-if="activeJob.result?.top_suite?.length">
         <div class="v-head">
           <h4>自动调参优选 Top-{{ activeJob.result.top_suite.length }} 多核干扰配置集</h4>
-          <button
-            type="button"
-            class="btn-apply"
-            @click="
-              emit('send-suite-to-batch', {
-                suite: activeJob.result.top_suite.map((c: any) => ({
-                  label: c.label,
-                  interferers: c.interferers,
-                })),
-                jobName: activeJob.name,
-              })
-            "
-          >
-            将 Top-{{ activeJob.result.top_suite.length }} 套件送入批量台全库批跑 →
-          </button>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap">
+            <button
+              type="button"
+              class="btn-apply"
+              @click="
+                emit('save-suite-scheme', {
+                  suite: activeJob.result.top_suite.map((c: any) => ({
+                    label: c.label,
+                    interferers: c.interferers,
+                  })),
+                  jobName: activeJob.name,
+                })
+              "
+            >
+              保存并分享至平台
+            </button>
+            <button
+              type="button"
+              class="btn-apply"
+              @click="
+                emit('send-suite-to-batch', {
+                  suite: activeJob.result.top_suite.map((c: any) => ({
+                    label: c.label,
+                    interferers: c.interferers,
+                  })),
+                  jobName: activeJob.name,
+                })
+              "
+            >
+              将 Top-{{ activeJob.result.top_suite.length }} 套件送入批量台全库批跑 →
+            </button>
+          </div>
         </div>
         <div class="suite-list">
           <div v-for="(cfg, idx) in activeJob.result.top_suite" :key="cfg.sig" class="suite-item-block">
-            <div class="suite-item">
+            <div class="suite-item" :data-hover-tip="`完整参数: ${cfg.label}\n合成阶段: ${cfg.stage}`">
               <div class="si-rank">#{{ idx + 1 }}</div>
               <div class="si-main">
-                <div class="si-label">{{ cfg.label }}</div>
-                <div class="si-sub">
-                  几何平均 IF <strong>{{ cfg.geo_slowdown }}×</strong> · 平均净争用增幅 <strong>+{{ cfg.mean_net_pct }}%</strong> · 阶段：{{ cfg.stage }}
-                </div>
+                <div class="si-label">{{ cfg.active_cores }}核干扰 · 几何减速 <strong>{{ cfg.geo_slowdown }}×</strong> (+{{ cfg.mean_net_pct }}%)</div>
+                <div class="si-sub">{{ cfg.label }}</div>
               </div>
               <button
                 type="button"
@@ -1046,13 +1673,13 @@ function exportSuiteJson() {
                 :class="{ open: expandedSuiteSig === cfg.sig }"
                 @click="toggleSuiteDiagram(cfg.sig, cfg.interferers)"
               >
-                {{ expandedSuiteSig === cfg.sig ? '▾ 收起各核图解' : '▸ 展开各核干扰图解' }}
+                {{ expandedSuiteSig === cfg.sig ? '▾ 收起图解' : '▸ 各核图解' }}
               </button>
               <button
                 class="btn-apply"
                 @click="emit('apply-config', { interferers: cfg.interferers, label: `${activeJob.name} · 优选#${idx + 1}` })"
               >
-                载入逐核编排台精测 →
+                单测 →
               </button>
             </div>
 
@@ -1128,34 +1755,127 @@ function exportSuiteJson() {
         <div class="mb-head">
           <div>
             <h3>{{ editingProgId ? '左右对照编辑 C 基准程序条目' : '左右对照定制 / 新增 C 基准程序条目' }}</h3>
-            <small class="mb-sub">左栏保留原版/参考模板只读对照并标示差异行，右栏直接编辑定制访存代码</small>
+            <small class="mb-sub">内置原版提炼自 SD-VBS / PolyBench / MiBench / GAPBS / LMDB 核心访存循环；下方内置 GCC 多优化等级目标码反汇编与争用行为对比</small>
           </div>
           <button @click="showAddModal = false">✕</button>
         </div>
-        <div class="add-grid four-cols">
+        <div class="add-grid five-cols">
           <div class="tf-item">
             <label>程序名称 *</label>
             <input v-model="newProg.name" placeholder="如: my_kalman_filter" />
           </div>
           <div class="tf-item">
-            <label>所属分类</label>
+            <label>作者 / 来源</label>
+            <input v-model="newProg.author" placeholder="如: 实验室成员 / SD-VBS" />
+          </div>
+          <div class="tf-item">
+            <label>程序类型</label>
+            <input v-model="newProg.prog_type" list="prog-type-presets" placeholder="如: 2D 滑窗计算型" />
+            <datalist id="prog-type-presets">
+              <option v-for="pt in PROG_TYPE_PRESETS" :key="pt" :value="pt" />
+            </datalist>
+          </div>
+          <div class="tf-item">
+            <label>所属领域分类</label>
             <input v-model="newProg.category" placeholder="如: 控制与信号处理" />
           </div>
           <div class="tf-item">
-            <label>程序来源类型</label>
+            <label>程序来源方式</label>
             <select v-model="newProg.source_type">
               <option value="c_snippet">内嵌 C 核心循环片段 (左右对照编辑)</option>
               <option value="full_c_file">开发板上的完整 .c 源文件 (自动 gcc 编译)</option>
               <option value="board_binary">开发板上已编译好的可执行程序路径</option>
             </select>
           </div>
-          <div class="tf-item">
-            <label>工作集大小 (KiB)</label>
-            <input v-model.number="newProg.working_set_kb" type="number" />
+        </div>
+
+        <div class="modal-tags-editor">
+          <div class="mte-res">
+            <span class="mte-lbl">影响共享资源 (多选)：</span>
+            <button
+              v-for="sr in SHARED_RESOURCE_OPTIONS"
+              :key="sr"
+              type="button"
+              class="res-soft-tag selectable"
+              :class="[sharedResourceTone(sr), { active: newProg.shared_resources.includes(sr) }]"
+              @click="toggleModalSharedResource(sr)"
+            >
+              {{ newProg.shared_resources.includes(sr) ? '✓ ' : '' }}{{ sr }}
+            </button>
+          </div>
+          <div class="mte-right">
+            <label class="mte-inline">
+              <span>工作集</span>
+              <input
+                v-model.number="newProg.working_set_kb"
+                type="number"
+                min="32"
+                max="65536"
+                step="32"
+                class="mte-num"
+                @blur="clampModalProgParams"
+              />
+              <small>KiB</small>
+            </label>
+            <label class="mte-inline">
+              <span>迭代</span>
+              <input
+                v-model.number="newProg.default_iters"
+                type="number"
+                min="1"
+                max="500"
+                step="1"
+                class="mte-num short"
+                @blur="clampModalProgParams"
+              />
+              <small>次</small>
+            </label>
+            <label class="mte-inline">
+              <span>GCC 优化</span>
+              <select v-model="newProg.compile_flags" class="mte-opt-sel">
+                <option value="-O0">-O0 (无优化)</option>
+                <option value="-O1">-O1 (基础优化)</option>
+                <option value="-O2">-O2 (标准优化)</option>
+                <option value="-O3">-O3 (向量化+展开)</option>
+                <option value="-Os">-Os (紧凑体积)</option>
+                <option value="-Ofast">-Ofast (激进吞吐)</option>
+                <option value="-O3 -fno-tree-vectorize">-O3 禁向量化</option>
+                <option value="-O2 -funroll-loops">-O2 +循环展开</option>
+              </select>
+            </label>
+            <label class="mte-inline">
+              <span>附加标签</span>
+              <input v-model="newProg.extra_tags_text" class="mte-extra" placeholder="逗号分隔, 如: 机器视觉, 脏写" />
+            </label>
+            <span class="mte-param-count" title="由右侧源码中 // @param 注释自动统计">
+              参数个数: <strong>@{{ modalLiveParamCount }}参</strong>
+            </span>
           </div>
         </div>
 
         <div v-if="newProg.source_type === 'c_snippet'" class="sbs-editor-wrap">
+          <!-- 编辑器顶部实时板卡/OS 适配风险巡检条 (实时识别裸 malloc、地址映射 VA≠PA、物理地址硬编码、栈溢出与 ISA 冲突) -->
+          <div class="live-compat-guard" style="grid-column: 1 / -1">
+            <span class="lcg-head">
+              目标板适配自检 ({{ boardEnv?.board_name || boardName || 'ARM64 Linux' }} · {{ Math.round((boardEnv?.page_size_b || 4096) / 1024) }}KB页)：
+            </span>
+            <template v-if="modalLiveCompatIssues.length === 0">
+              <span class="lcg-pill clean">✓ 零裸 malloc 缺页隐患</span>
+              <span class="lcg-pill clean">✓ 虚实地址映射安全 (vbuf 64B对齐预触页)</span>
+              <span class="lcg-pill clean">✓ {{ boardEnv?.arch || 'aarch64' }} 指令兼容</span>
+            </template>
+            <template v-else>
+              <span
+                v-for="iss in modalLiveCompatIssues"
+                :key="iss.code"
+                class="lcg-pill"
+                :class="iss.severity"
+                :title="`${iss.why}\n建议: ${iss.fix}`"
+              >
+                <strong>{{ iss.short_tag }}：</strong>{{ iss.fix }}
+              </span>
+            </template>
+          </div>
           <!-- 左栏：只读原版 / 参考模板代码（含 C 关键词与参数位高亮） -->
           <div class="sbs-pane left">
             <div class="sbs-bar">
@@ -1205,23 +1925,66 @@ function exportSuiteJson() {
           </div>
         </div>
 
-        <!-- 弹窗内实时解析当前修改稿的访存与硬件交互图示 -->
+        <!-- 弹窗内实时解析 @param 标签动态控件 + 当前修改稿的 CFG 控制流与硬件交互图示 -->
         <div v-if="newProg.source_type === 'c_snippet'" class="modal-vis-block">
-          <div class="mvb-bar">
-            <span>右侧修改稿实时访存几何与敏感硬件通道解析图解</span>
+          <CodeParamTagsBar
+            v-model="modalTagPreviewValues"
+            :c-code="newProg.c_code"
+            allow-insert-snippets
+            title="源码 @param 参数标签实时解析与一键打标签"
+            @insert-tag-line="insertTagSnippetToModal"
+          />
+
+          <div class="mvb-bar mvb-tabs-bar" style="margin-top: 10px">
+            <div class="mvb-underline-tabs">
+              <button
+                type="button"
+                class="mvb-utab"
+                :class="{ active: modalVisTab === 'gcc_opt' }"
+                @click="modalVisTab = 'gcc_opt'; showModalCodeDiagram = true"
+              >
+                GCC 优化等级与目标码行为对比 ({{ newProg.compile_flags || '-O2' }})
+              </button>
+              <button
+                type="button"
+                class="mvb-utab"
+                :class="{ active: modalVisTab === 'cfg' }"
+                @click="modalVisTab = 'cfg'; showModalCodeDiagram = true"
+              >
+                CFG 控制流 (UR/CR) 与访存机理图解
+              </button>
+            </div>
             <button type="button" class="btn-xs" @click="showModalCodeDiagram = !showModalCodeDiagram">
-              {{ showModalCodeDiagram ? '▾ 收起图解' : '▸ 展开实时代码图解' }}
+              {{ showModalCodeDiagram ? '▾ 收起分析区' : '▸ 展开分析区' }}
             </button>
           </div>
-          <InterferenceCodeVisualizer
-            v-if="showModalCodeDiagram"
-            primitive="victim_c"
-            core-label="MODIFIED"
-            :program-title="newProg.name || '自定义 C 基准'"
-            :working-set-kb="newProg.working_set_kb"
-            :llc-kb="llcKb"
-            :custom-c-code="newProg.c_code"
-          />
+          <template v-if="showModalCodeDiagram">
+            <GccOptInspector
+              v-if="modalVisTab === 'gcc_opt'"
+              v-model:active-flags="newProg.compile_flags"
+              :board-id="boardId"
+              :board-name="boardName"
+              :program-name="newProg.name || 'custom_kernel'"
+              :c-code="newProg.c_code"
+              :ref-code="refBaselineCode"
+              :ref-title="refBaselineTitle"
+              :library-programs="library"
+              :tag-params="modalTagPreviewValues"
+              :working-set-kb="newProg.working_set_kb"
+              :iterations="newProg.default_iters"
+            />
+            <InterferenceCodeVisualizer
+              v-else
+              primitive="victim_c"
+              core-label="MODIFIED"
+              :program-title="newProg.name || '自定义 C 基准'"
+              :working-set-kb="newProg.working_set_kb"
+              :iterations="newProg.default_iters"
+              :llc-kb="llcKb"
+              :custom-c-code="newProg.c_code"
+              :tag-values="modalTagPreviewValues"
+            />
+          </template>
         </div>
         <div v-else class="add-grid" style="margin-top: 10px">
           <div class="tf-item">
@@ -1236,8 +1999,29 @@ function exportSuiteJson() {
 
         <p v-if="addErr" class="err-txt">[ERR] {{ addErr }}</p>
         <div class="mb-foot">
-          <button class="btn-pill" @click="showAddModal = false">取消</button>
-          <button class="btn-start" @click="handleSaveCustomProg">保存至 C 程序库</button>
+          <button
+            v-if="jumpedFromOtherTab && returnTabLabel"
+            type="button"
+            class="btn-pill"
+            @click="showAddModal = false; jumpedFromOtherTab = false; emit('return-from-edit')"
+          >
+            ← 返回{{ returnTabLabel }}
+          </button>
+          <button type="button" class="btn-pill" @click="showAddModal = false; jumpedFromOtherTab = false">取消</button>
+          <button type="button" class="btn-pill blue" v-if="jumpedFromOtherTab && returnTabLabel" @click="handleSaveCustomProg(false)">
+            仅保存至程序库
+          </button>
+          <button
+            v-if="jumpedFromOtherTab && returnTabLabel"
+            type="button"
+            class="btn-start"
+            @click="handleSaveCustomProg(true)"
+          >
+            保存并返回{{ returnTabLabel }}
+          </button>
+          <button v-else type="button" class="btn-start" @click="handleSaveCustomProg(false)">
+            保存至 C 程序库
+          </button>
         </div>
       </div>
     </div>
@@ -1245,159 +2029,707 @@ function exportSuiteJson() {
 </template>
 
 <style scoped>
-.card { background: #fff; border-radius: 4px; padding: 14px 16px; border: 1px solid #cfd7e3; box-shadow: none; margin-bottom: 14px; }
-.lib-head, .tc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; }
-.lib-head h3, .tc-head h3 { font-size: 14.5px; color: #0f172a; margin-bottom: 3px; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.lib-head p, .tc-head p { font-size: 12px; color: #475569; }
-.tc-head code { background: #f1f5f9; border: 1px solid #cbd5e1; color: #0f172a; padding: 1px 5px; border-radius: 2px; font-family: 'Consolas', monospace; }
+.autotune-wrap { display: flex; flex-direction: column; gap: 0; background: #ffffff; }
+.card {
+  background: #ffffff;
+  border: none;
+  border-bottom: 1px solid #e4eaf0;
+  border-radius: 0;
+  padding: 16px 22px 20px;
+  box-shadow: none;
+  margin-bottom: 0;
+}
+.at-top-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: #f9fbfd;
+  border: none;
+  border-bottom: 1px solid #e4eaf0;
+  padding: 10px 22px;
+}
+.atb-left, .atb-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.atb-field { display: inline-flex; align-items: center; gap: 6px; font-size: 11.8px; font-weight: 600; color: #475569; }
+.atb-field select, .atb-field input {
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font-size: 12px;
+  background: #edf2f7;
+  color: #1e293b;
+  transition: background 0.12s, border-color 0.12s;
+}
+.atb-field select:focus, .atb-field input:focus {
+  background: #ffffff;
+  border-color: #2f5568;
+  outline: none;
+}
+.atb-mode-sel { max-width: 340px; }
+.atb-num { width: 56px; font-family: 'Consolas', monospace; font-weight: 700; }
+.lh-left { display: flex; align-items: baseline; gap: 20px; flex-wrap: wrap; font-size: 13.5px; color: #0f172a; }
+.inline-cats { margin-bottom: 0 !important; }
+.inline-cats button { padding: 4px 0 !important; font-size: 12px !important; }
+.at-table-wrap {
+  overflow-x: auto;
+  border: none;
+  border-top: 1.5px solid #334155;
+  border-bottom: 1.5px solid #334155;
+  border-radius: 0;
+}
+.at-lib-table { width: 100%; border-collapse: collapse; font-size: 12.2px; }
+.at-lib-table th {
+  text-align: left;
+  padding: 8px 10px;
+  background: #ffffff;
+  border-bottom: 1px solid #cbd5e1;
+  font-size: 11.2px;
+  color: #475569;
+  font-weight: 700;
+}
+.at-lib-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.at-lib-table tbody tr:last-child td { border-bottom: none; }
+.at-lib-table tr.checked { background: #f4f8fb; }
+.at-lib-table tr:hover { background: #f8fafc; }
+.mono-td { font-family: 'Consolas', monospace; font-size: 11.8px; color: #334155; }
+.compat-toast-line {
+  margin: 0 0 8px 0;
+  padding: 5px 10px;
+  border-radius: 4px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.compat-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.cc-top,
+.cc-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.run-status-pill {
+  display: inline-block;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10.8px;
+  font-weight: 700;
+}
+.run-status-pill.verified {
+  background: #dff7ee;
+  color: #0f766e;
+}
+.run-status-pill.unverified {
+  background: #f1f5f9;
+  color: #64748b;
+  font-weight: 500;
+}
+.run-status-pill.failed {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.btn-mini-pf {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f766e;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.btn-mini-pf:hover:not(:disabled) {
+  background: #ecfdf5;
+  border-color: #0d9488;
+}
+.llc-fit-chip {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #f1f5f9;
+  color: #334155;
+  font-family: 'Consolas', monospace;
+}
+.issue-micro-pill {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-weight: 600;
+}
+.issue-micro-pill.clean {
+  background: #f0fdf4;
+  color: #15803d;
+}
+.issue-micro-pill.info {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.issue-micro-pill.caution {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
+}
+.issue-micro-pill.blocker {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+.live-compat-guard {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border-radius: 5px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 11px;
+}
+.lcg-head {
+  font-weight: 700;
+  color: #334155;
+}
+.lcg-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+.lcg-pill.clean {
+  background: #ecfdf5;
+  color: #0f766e;
+  font-weight: 600;
+}
+.lcg-pill.info {
+  background: #eff6ff;
+  color: #1e40af;
+}
+.lcg-pill.caution {
+  background: #fffbeb;
+  color: #92400e;
+  border: 1px solid #fde68a;
+}
+.lcg-pill.blocker {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+}
+.sens-td { font-size: 11.4px; color: #566473; }
+.muted-dash { color: #cbd5e1; }
+.at-row-acts { display: flex; gap: 6px; align-items: center; }
+.at-row-acts .btn-edit-prog.vis { margin-left: 0; }
+.lib-head, .tc-head { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; }
+.lib-head h3, .tc-head h3 { font-size: 14px; color: #0f172a; margin-bottom: 0; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+.lib-head p, .tc-head p { font-size: 12px; color: #566473; }
+.tc-head code { background: #edf2f7; color: #1f2a36; padding: 1px 5px; border-radius: 3px; font-family: 'Consolas', monospace; }
 
-.lib-btns, .tc-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.btn-pill { background: #f8fafc; border: 1px solid #cbd5e1; padding: 5px 10px; border-radius: 3px; font-size: 11.5px; font-weight: 600; cursor: pointer; color: #334155; }
-.btn-pill.star { background: #f1f5f9; border-color: #94a3b8; color: #0f172a; }
-.btn-pill.blue { background: #eff6ff; border-color: #93c5fd; color: #1e3a8a; }
-.btn-pill.dark { background: #1e3a5f; border-color: #1e3a5f; color: #fff; }
+.lib-btns, .tc-actions { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.btn-pill {
+  background: transparent;
+  border: none;
+  padding: 5px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  color: #475569;
+  transition: background 0.12s, color 0.12s;
+}
+.btn-pill:hover { background: #edf2f7; color: #0f172a; }
+.btn-pill.star { color: #2f5568; font-weight: 700; }
+.btn-pill.blue { color: #2f5568; }
+.btn-pill.dark { background: #eaf1f6; color: #2f5568; font-weight: 700; }
+.btn-pill.dark:hover { background: #dce8f0; }
 
-.cat-tabs { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 10px; }
-.cat-tabs button { padding: 3px 10px; border-radius: 2px; border: 1px solid #cbd5e1; background: #f8fafc; font-size: 11.5px; cursor: pointer; color: #475569; }
-.cat-tabs button.active { background: #1e3a5f; color: #fff; border-color: #1e3a5f; font-weight: 600; }
+.cat-tabs { display: inline-flex; gap: 16px; flex-wrap: wrap; margin-bottom: 10px; }
+.cat-tabs button {
+  padding: 4px 0;
+  border-radius: 0;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  color: #64748b;
+}
+.cat-tabs button:hover { color: #1e293b; }
+.cat-tabs button.active { background: none; color: #1e293b; border-bottom-color: #2f5568; font-weight: 700; }
+.cat-tabs button.fav-tab { color: #8c621f; }
+.cat-tabs button.fav-tab.active { color: #7a5212; border-bottom-color: #b88028; }
+.btn-pill.fav-act { color: #8c621f; font-weight: 700; }
+.btn-pill.fav-act:hover { background: #fbf4e6; color: #6e480d; }
 
-.prog-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; max-height: 320px; overflow-y: auto; padding-right: 4px; }
-.btn-edit-prog { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 2px; cursor: pointer; white-space: nowrap; }
-.btn-edit-prog:hover { background: #dbeafe; }
-.btn-edit-prog.vis { margin-left: auto; background: #f8fafc; border-color: #cbd5e1; color: #334155; }
-.btn-edit-prog.vis.active { background: #1e3a5f; border-color: #1e3a5f; color: #fff; }
-.lib-diagram-drawer { margin-top: 10px; padding-top: 10px; border-top: 1px solid #e2e8f0; }
-.ldd-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: #0f172a; }
-.ldd-actions { display: flex; gap: 6px; }
-.prog-item { border: 1px solid #d5dbe3; border-radius: 3px; padding: 8px 11px; cursor: pointer; background: #ffffff; transition: border-color 0.12s; }
-.prog-item:hover { border-color: #64748b; }
-.prog-item.checked { border-color: #1e3a5f; border-left: 3px solid #1e3a5f; background: #f8fafc; }
-.pi-top { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
-.pi-name { font-size: 12.5px; color: #0f172a; flex: 1; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
+/* 无框多维标签搜索与过滤条 */
+.prog-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.pfb-search {
+  position: relative;
+  flex: 1;
+  min-width: 280px;
+  display: flex;
+  align-items: center;
+}
+.pfb-search input {
+  width: 100%;
+  background: #edf2f7;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 5px 26px 5px 10px;
+  font-size: 12px;
+  color: #1e293b;
+  transition: background 0.12s, border-color 0.12s;
+}
+.pfb-search input:focus {
+  background: #ffffff;
+  border-color: #2f5568;
+  outline: none;
+}
+.pfb-clear-x {
+  position: absolute;
+  right: 6px;
+  background: none;
+  border: none;
+  color: #64748b;
+  cursor: pointer;
+  font-size: 11px;
+  padding: 2px 4px;
+}
+.pfb-selects {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pfb-selects select {
+  background: #edf2f7;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-size: 11.8px;
+  color: #334155;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pfb-selects select:focus {
+  background: #ffffff;
+  border-color: #2f5568;
+  outline: none;
+}
+.pfb-count {
+  font-size: 11.5px;
+  color: #64748b;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.pfb-reset {
+  background: none;
+  border: none;
+  color: #2f5568;
+  font-size: 11.8px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.pfb-reset:hover { text-decoration: underline; }
+
+.empty-filter-state {
+  padding: 22px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: #64748b;
+  border-top: 1px solid #e4eaf0;
+  border-bottom: 1px solid #e4eaf0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+}
+
+.btn-fav-star {
+  background: none;
+  border: none;
+  font-size: 15px;
+  line-height: 1;
+  color: #c5d0dc;
+  cursor: pointer;
+  padding: 2px 4px;
+  transition: color 0.12s, transform 0.12s;
+}
+.btn-fav-star:hover { color: #c48b2c; transform: scale(1.1); }
+.btn-fav-star.active { color: #c48b2c; }
+.at-lib-table tr.favorited td:first-child { box-shadow: inset 2.5px 0 0 #d6a146; }
+
+.prog-name-cell {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.extra-micro-tag {
+  font-size: 10.5px;
+  color: #64748b;
+  background: #f1f5f9;
+  padding: 1px 5px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.extra-micro-tag:hover { background: #e2e8f0; color: #1e293b; }
+
+.tag-link {
+  background: none;
+  border: none;
+  padding: 2px 5px;
+  border-radius: 3px;
+  font-size: 11.6px;
+  color: #475569;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+}
+.tag-link:hover { background: #edf2f7; color: #0f172a; }
+.tag-link.author { color: #526273; }
+.tag-link.ptype { color: #334155; font-weight: 500; }
+.tag-link.param {
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  color: #2f5568;
+  font-weight: 700;
+}
+.tag-link.active {
+  background: #2f5568;
+  color: #ffffff !important;
+  font-weight: 700;
+}
+
+.res-tag-group {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.res-soft-tag {
+  border: none;
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  transition: opacity 0.12s, box-shadow 0.12s;
+}
+.res-soft-tag.llc { background: #eaf1f6; color: #2a4e61; }
+.res-soft-tag.dram { background: #f8eee9; color: #8f4331; }
+.res-soft-tag.tlb { background: #efeef7; color: #524775; }
+.res-soft-tag.bw { background: #ebf4f1; color: #2a5c50; }
+.res-soft-tag.bus { background: #f4f1e8; color: #6e572b; }
+.res-soft-tag:hover { opacity: 0.86; }
+.res-soft-tag.active {
+  box-shadow: inset 0 0 0 1.5px currentColor;
+  font-weight: 700;
+}
+
+.modal-tags-editor {
+  margin-top: 10px;
+  padding: 9px 12px;
+  background: #f8fafc;
+  border-radius: 4px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.mte-res, .mte-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mte-lbl { font-size: 11.5px; font-weight: 700; color: #475569; }
+.res-soft-tag.selectable { opacity: 0.55; }
+.res-soft-tag.selectable.active { opacity: 1; }
+.mte-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: #475569;
+  font-weight: 600;
+}
+.mte-num {
+  width: 66px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: #edf2f7;
+  font-family: 'Consolas', monospace;
+  font-weight: 700;
+  font-size: 12px;
+}
+.mte-num.short { width: 52px; }
+.mte-extra {
+  width: 148px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: #edf2f7;
+  font-size: 11.8px;
+}
+.mte-param-count {
+  font-size: 11.5px;
+  color: #475569;
+  margin-left: 4px;
+}
+.mte-param-count strong {
+  color: #2f5568;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+
+.btn-edit-prog {
+  background: transparent;
+  border: none;
+  color: #2f5568;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-edit-prog:hover { background: #edf2f7; color: #0f172a; }
+.btn-edit-prog.vis { margin-left: auto; color: #526273; }
+.btn-edit-prog.vis.active { background: #eaf1f6; color: #2f5568; font-weight: 700; }
+.lib-diagram-drawer { margin-top: 14px; padding-top: 12px; border-top: 1px solid #e4eaf0; }
+.ldd-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.2px; color: #1f2a36; margin-bottom: 8px; }
+.ldd-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+
 .btn-rm { background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 13px; }
 .btn-rm:hover { color: #991b1b; }
-.pi-meta { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 4px; }
-.cat-chip { font-size: 10px; background: #f1f5f9; border: 1px solid #cbd5e1; color: #334155; padding: 1px 5px; border-radius: 2px; font-weight: 600; }
-.ws-chip { font-size: 10px; background: #f8fafc; border: 1px solid #cbd5e1; color: #1e293b; padding: 1px 5px; border-radius: 2px; font-family: 'Consolas', monospace; }
-.sens-chip { font-size: 10px; background: #f0fdfa; border: 1px solid #99f6e4; color: #0f766e; padding: 1px 5px; border-radius: 2px; }
-.pi-desc { font-size: 11px; color: #64748b; line-height: 1.45; }
+.cat-chip { font-size: 11.5px; background: none; border: none; color: #526273; padding: 0; font-weight: 500; }
+.ws-chip { font-size: 11px; background: none; border: none; color: #334155; padding: 0; font-family: 'Consolas', monospace; }
+.tag-count-chip { font-size: 11.5px; background: none; border: none; color: #2f5568; padding: 0; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-weight: 700; white-space: nowrap; }
+.btn-xs.primary-act { background: #eaf1f6; color: #2f5568; font-weight: 700; }
+.btn-xs.primary-act:hover { background: #dce8f0; }
 
-.btn-demo { background: #f8fafc; color: #1e3a5f; border: 1px solid #94a3b8; padding: 6px 12px; border-radius: 3px; font-size: 12px; font-weight: 600; cursor: pointer; }
-.btn-start { background: #1e3a5f; color: #fff; border: 1px solid #1e3a5f; padding: 6px 14px; border-radius: 3px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
-.btn-start:disabled { background: #94a3b8; border-color: #94a3b8; cursor: not-allowed; }
+.btn-demo { background: transparent; color: #475569; border: none; padding: 6px 10px; border-radius: 4px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.btn-start { background: #2f5568; color: #fff; border: none; padding: 6px 14px; border-radius: 4px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+.btn-start:hover:not(:disabled) { background: #234150; }
+.btn-start:disabled { background: #9aa7b5; cursor: not-allowed; }
 
-.tc-form { display: grid; grid-template-columns: 2.2fr 1fr 0.9fr 0.9fr; gap: 10px; }
-.tf-item { display: flex; flex-direction: column; gap: 4px; }
+.tc-form { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 10px; align-items: start; }
+.tf-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .tf-item label { font-size: 11.5px; color: #475569; font-weight: 600; }
-.tf-item select, .tf-item input { padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12.5px; background: #fff; }
+.tf-lbl-row { display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: wrap; }
+.range-tag { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 10.5px; font-weight: 600; color: #64748b; font-variant-numeric: tabular-nums; }
+.tf-item select, .tf-item input { padding: 6px 10px; border: 1px solid transparent; border-radius: 4px; font-size: 12.5px; background: #edf2f7; font-variant-numeric: tabular-nums; }
+.tf-item select:focus, .tf-item input:focus { background: #ffffff; border-color: #2f5568; outline: none; }
 
-.err-strip { margin-top: 12px; background: #fdecea; color: #b71c1c; border: 1px solid #f5c6cb; padding: 8px 12px; border-radius: 6px; font-size: 12.5px; display: flex; justify-content: space-between; }
-.err-strip button { background: none; border: none; color: #b71c1c; cursor: pointer; }
+.err-strip { background: #fdf3f1; color: #8f3d2b; border-bottom: 1px solid #eccbc3; padding: 8px 22px; font-size: 12.5px; display: flex; justify-content: space-between; }
+.err-strip button { background: none; border: none; color: #8f3d2b; cursor: pointer; }
 
-.progress-card { background: #eff6ff; border-color: #93c5fd; }
-.pc-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.tune-results { display: flex; flex-direction: column; gap: 0; background: #ffffff; }
+.progress-card { background: #f8fbfe; border-bottom: 1px solid #e4eaf0; padding: 12px 22px; }
+.pc-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .pc-left { display: flex; align-items: center; gap: 10px; }
-.pc-left p { font-size: 12px; color: #1e40af; }
-.spin { width: 18px; height: 18px; border: 3px solid #93c5fd; border-top-color: #1d4ed8; border-radius: 50%; animation: sp 0.8s linear infinite; }
+.pc-left p { font-size: 12px; color: #2f5568; }
+.spin { width: 16px; height: 16px; border: 2.5px solid #c5d6e2; border-top-color: #2f5568; border-radius: 50%; animation: sp 0.8s linear infinite; }
 @keyframes sp { to { transform: rotate(360deg); } }
-.pbar-track { height: 8px; background: #dbeafe; border-radius: 4px; overflow: hidden; }
-.pbar-fill { height: 100%; background: #2563eb; transition: width 0.3s; }
-.btn-stop { background: #dc2626; color: #fff; border: none; padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.pbar-track { height: 5px; background: #e2e8f0; border-radius: 2px; overflow: hidden; }
+.pbar-fill { height: 100%; background: #2f5568; transition: width 0.3s; }
+.btn-stop { background: #a8513c; color: #fff; border: none; padding: 5px 12px; border-radius: 4px; font-size: 12px; font-weight: 600; cursor: pointer; }
 
-.fail-box { background: #fff5f5; border-color: #feb2b2; color: #991b1b; }
-.fail-box pre { margin-top: 6px; background: #0f172a; color: #fca5a5; padding: 10px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; }
+.fail-box { background: #fdf3f1; border-bottom: 1px solid #eccbc3; color: #991b1b; }
+.fail-box pre { margin-top: 6px; background: #0f172a; color: #fca5a5; padding: 10px; border-radius: 4px; font-size: 12px; white-space: pre-wrap; }
 
-.kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
-.k-card { background: #fff; border: 1px solid #cfd7e3; border-top: 3px solid #64748b; border-radius: 3px; padding: 11px 14px; display: flex; flex-direction: column; gap: 3px; }
-.k-card.peak { border-top-color: #b91c1c; }
-.k-card.cov { border-top-color: #0f766e; }
-.k-card.mask { border-top-color: #1e3a5f; }
-.k-card.ent { border-top-color: #b45309; }
-.kl { font-size: 10.5px; color: #64748b; font-weight: 700; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.kv { font-size: 21px; font-weight: 700; color: #0f172a; font-family: 'Consolas', monospace; }
-.kv small { font-size: 13px; color: #64748b; }
+.kpi-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0;
+  margin-bottom: 0;
+  padding: 14px 22px;
+  border-bottom: 1px solid #e4eaf0;
+  background: #ffffff;
+}
+.k-card {
+  background: transparent;
+  border: none;
+  border-right: 1px solid #eef2f7;
+  border-radius: 0;
+  padding: 2px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.k-card:first-child { padding-left: 0; }
+.k-card:last-child { border-right: none; }
+.kl { font-size: 11px; color: #64748b; font-weight: 600; }
+.kv { font-size: 21px; font-weight: 700; color: #0f172a; font-family: 'Consolas', monospace; font-variant-numeric: tabular-nums; }
+.k-card.peak .kv { color: #2f5568; }
+.k-card.cov .kv { color: #2d6658; }
+.kv small { font-size: 13px; color: #64748b; font-weight: 500; }
 .ks { font-size: 11px; color: #64748b; }
 
-.vis-grid { display: grid; grid-template-columns: 1.05fr 1fr; gap: 16px; }
+.vis-grid {
+  display: grid;
+  grid-template-columns: 1.05fr 1fr;
+  gap: 0;
+  border-bottom: 1px solid #e4eaf0;
+}
+.vis-grid > .card {
+  border-bottom: none;
+}
+.vis-grid > .card:first-child {
+  border-right: 1px solid #e4eaf0;
+}
 .v-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-.v-head h4 { font-size: 14.5px; color: #0f172a; }
-.dot-legend { display: flex; gap: 11px; flex-wrap: wrap; font-size: 11px; color: #475569; margin-bottom: 8px; }
-.dot-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
-.env-line { display: inline-block; width: 14px; height: 2.5px; background: #0f172a; vertical-align: middle; margin-right: 4px; }
+.v-head h4 { font-size: 13.8px; color: #0f172a; font-weight: 700; }
+.dot-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: #475569; margin-bottom: 8px; }
+.dot-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+.env-line { display: inline-block; width: 14px; height: 2px; background: #0f172a; vertical-align: middle; margin-right: 4px; }
 .conv-svg { width: 100%; height: auto; display: block; }
 
-.heatmap-scroll { overflow-x: auto; }
+.heatmap-scroll {
+  overflow-x: auto;
+  border-top: 1.5px solid #334155;
+  border-bottom: 1.5px solid #334155;
+}
 .hm-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.hm-table th, .hm-table td { border: 1px solid #e2e8f0; padding: 7px 8px; text-align: center; }
-.hm-table th { background: #f8fafc; color: #334155; font-weight: 700; }
+.hm-table th, .hm-table td { border-bottom: 1px solid #eef2f7; padding: 7px 8px; text-align: center; }
+.hm-table th { background: #ffffff; border-bottom: 1px solid #cbd5e1; color: #334155; font-weight: 700; }
 .prog-cell { text-align: left !important; white-space: nowrap; }
 .prog-cell small { display: block; color: #64748b; font-size: 10.5px; font-family: 'Consolas', monospace; }
 .hm-val { font-family: 'Consolas', monospace; cursor: help; }
-.hm-hint { font-size: 11.5px; color: #64748b; margin-top: 8px; }
+.hm-hint { font-size: 11.2px; color: #64748b; margin-top: 8px; }
 
-.suite-list { display: flex; flex-direction: column; gap: 9px; }
-.suite-item-block { border: 1px solid #e2e8f0; border-radius: 9px; background: #fafcff; overflow: hidden; }
-.suite-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; flex-wrap: wrap; }
-.si-rank { background: #0f172a; color: #fff; font-weight: 800; font-size: 12px; padding: 4px 9px; border-radius: 6px; font-family: 'Consolas', monospace; }
+.suite-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border-top: 1.5px solid #334155;
+  border-bottom: 1.5px solid #334155;
+}
+.suite-item-block { border: none; border-bottom: 1px solid #eef2f7; border-radius: 0; background: #ffffff; overflow: hidden; }
+.suite-item-block:last-child { border-bottom: none; }
+.suite-item { display: flex; align-items: center; gap: 12px; padding: 8px 6px; flex-wrap: wrap; }
+.suite-item:hover { background: #f8fafc; }
+.si-rank { color: #2f5568; font-weight: 800; font-size: 12.5px; min-width: 28px; font-family: 'Consolas', monospace; }
 .si-main { flex: 1; min-width: 240px; }
-.si-label { font-family: 'Consolas', monospace; font-size: 12px; color: #0f172a; font-weight: 600; }
-.si-sub { font-size: 11.5px; color: #64748b; margin-top: 2px; }
-.btn-suite-vis { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 6px 11px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; }
-.btn-suite-vis.open { background: #1e293b; border-color: #1e293b; color: #fff; }
-.suite-vis-drawer { padding: 10px 12px 12px; border-top: 1px dashed #cbd5e1; background: #f8fafc; }
-.svd-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: #475569; font-weight: 600; }
-.svd-tab { background: #fff; border: 1px solid #cbd5e1; color: #1e293b; padding: 4px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 700; cursor: pointer; }
-.svd-tab.active { background: #0f172a; border-color: #0f172a; color: #fff; }
+.si-label { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 12.2px; color: #0f172a; font-weight: 600; }
+.si-sub { font-size: 11.3px; color: #64748b; margin-top: 1px; font-family: 'Consolas', monospace; }
+.btn-suite-vis { background: transparent; color: #526273; border: none; padding: 4px 8px; border-radius: 4px; font-size: 11.8px; font-weight: 600; cursor: pointer; }
+.btn-suite-vis:hover { background: #edf2f7; color: #0f172a; }
+.btn-suite-vis.open { background: #eaf1f6; color: #2f5568; font-weight: 700; }
+.suite-vis-drawer { padding: 10px 10px 12px; border-top: 1px solid #edf2f7; background: #fafcfe; }
+.svd-tabs { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: #475569; font-weight: 600; border-bottom: 1px solid #e4eaf0; margin-bottom: 8px; }
+.svd-tab { background: none; border: none; border-bottom: 2px solid transparent; color: #64748b; padding: 4px 0 6px; font-size: 11.5px; font-weight: 600; cursor: pointer; font-family: 'Consolas', monospace; }
+.svd-tab.active { color: #0f172a; border-bottom-color: #2f5568; font-weight: 700; }
 .svd-tab.idle { opacity: 0.72; }
-.svd-idle-note { margin-top: 10px; padding: 10px 12px; background: #fff; border: 1px solid #e2e8f0; border-radius: 7px; font-size: 12px; color: #64748b; }
-.modal-vis-block { margin-top: 12px; padding-top: 10px; border-top: 1px dashed #cbd5e1; }
+.svd-idle-note { margin-top: 8px; padding: 8px 4px; font-size: 12px; color: #64748b; }
+.modal-vis-block { margin-top: 12px; padding-top: 10px; border-top: 1px solid #e4eaf0; }
 .mvb-bar { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; font-weight: 700; color: #0f172a; }
-.btn-apply { background: #ecfdf5; color: #065f46; border: 1px solid #6ee7b7; padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; }
-.btn-apply:hover { background: #d1fae5; }
-.btn-xs { background: #f1f5f9; border: 1px solid #cbd5e1; padding: 4px 10px; border-radius: 5px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.mvb-tabs-bar { border-bottom: 1px solid #e4eaf0; margin-bottom: 8px; }
+.mvb-underline-tabs { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.mvb-utab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 5px 2px 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+}
+.mvb-utab:hover { color: #0f172a; }
+.mvb-utab.active { color: #0f172a; font-weight: 700; border-bottom-color: #2f5568; }
+.mte-opt-sel {
+  border: none;
+  background: #edf2f7;
+  color: #1e3a4c;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.8px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 4px;
+  outline: none;
+}
+.opt-flag-chip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.8px;
+  font-weight: 700;
+  background: #e6eff3;
+  color: #244454;
+  padding: 1px 6px;
+  border-radius: 3px;
+  margin-left: 5px;
+}
+.btn-apply { background: transparent; color: #2f5568; border: none; padding: 4px 8px; border-radius: 4px; font-size: 11.8px; font-weight: 700; cursor: pointer; }
+.btn-apply:hover { background: #eaf1f6; color: #1e293b; }
+.btn-xs { background: transparent; border: none; padding: 4px 8px; border-radius: 4px; font-size: 11.5px; font-weight: 600; cursor: pointer; color: #526273; }
+.btn-xs:hover { background: #edf2f7; color: #0f172a; }
 
 /* 弹窗 */
-.modal-mask { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.5); display: flex; justify-content: center; align-items: center; z-index: 400; }
-.modal-box { background: #fff; border-radius: 12px; width: 640px; max-width: 94vw; max-height: 88vh; overflow-y: auto; padding: 20px 24px; }
+.modal-mask { position: fixed; inset: 0; background: rgba(24, 34, 46, 0.48); display: flex; justify-content: center; align-items: center; z-index: 400; }
+.modal-box { background: #ffffff; border-top: 3px solid #2f5568; border-radius: 4px; width: 640px; max-width: 94vw; max-height: 88vh; overflow-y: auto; padding: 18px 22px; box-shadow: 0 16px 40px rgba(15, 23, 42, 0.2); }
 .modal-box.wide-diff-modal { width: 1080px; }
 .mb-head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px; }
 .mb-sub { display: block; font-size: 12px; color: #64748b; margin-top: 2px; }
 .mb-head button { background: none; border: none; font-size: 18px; cursor: pointer; color: #64748b; }
 .scan-bar { display: flex; gap: 8px; margin-bottom: 10px; }
-.scan-bar input { flex: 1; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; }
-.scan-results { display: flex; flex-direction: column; gap: 7px; max-height: 300px; overflow-y: auto; }
-.sr-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 7px; font-size: 12.5px; }
+.scan-bar input { flex: 1; padding: 7px 10px; border: 1px solid transparent; background: #edf2f7; border-radius: 4px; font-size: 13px; }
+.scan-results { display: flex; flex-direction: column; max-height: 300px; overflow-y: auto; }
+.sr-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 4px; border-bottom: 1px solid #eef2f7; font-size: 12.5px; }
 .sr-item small { display: block; color: #64748b; font-family: 'Consolas', monospace; font-size: 11px; }
 .add-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .add-grid.four-cols { grid-template-columns: 1.3fr 1fr 1.3fr 0.8fr; }
+.add-grid.five-cols { grid-template-columns: 1.2fr 0.95fr 1.25fr 0.78fr 0.72fr; }
 
 /* 左右对照代码编辑区 */
 .sbs-editor-wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; align-items: stretch; }
-.sbs-pane { border: 1px solid #334155; border-radius: 8px; overflow: hidden; background: #0f172a; display: flex; flex-direction: column; }
+.sbs-pane { border: 1px solid #334155; border-radius: 6px; overflow: hidden; background: #0f172a; display: flex; flex-direction: column; }
 .sbs-bar { background: #1e293b; color: #e2e8f0; padding: 7px 11px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid #334155; }
 .sbs-title { font-size: 12px; font-weight: 700; color: #f1f5f9; }
 .sbs-title code { background: #0f172a; color: #38bdf8; padding: 1px 5px; border-radius: 4px; font-size: 11px; }
-.ref-tpl-sel { background: #0f172a; color: #cbd5e1; border: 1px solid #475569; border-radius: 5px; padding: 3px 7px; font-size: 11.5px; }
+.ref-tpl-sel { background: #0f172a; color: #cbd5e1; border: 1px solid #475569; border-radius: 4px; padding: 3px 7px; font-size: 11.5px; }
 .sbs-right-tools { display: flex; align-items: center; gap: 7px; }
 .diff-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #334155; color: #cbd5e1; font-weight: 600; }
-.diff-pill.active { background: rgba(245, 158, 11, 0.22); color: #fcd34d; border: 1px solid rgba(251, 191, 36, 0.45); }
-.btn-reset-code { background: #0f172a; color: #93c5fd; border: 1px solid #3b82f6; border-radius: 5px; padding: 2px 8px; font-size: 11px; cursor: pointer; font-weight: 600; }
-.btn-reset-code:hover { background: #1d4ed8; color: #fff; }
+.diff-pill.active { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+.btn-reset-code { background: transparent; color: #93c5fd; border: none; padding: 2px 6px; font-size: 11px; cursor: pointer; font-weight: 600; }
+.btn-reset-code:hover { color: #ffffff; text-decoration: underline; }
 
-.sbs-readonly-code { padding: 8px 0; font-family: 'Consolas', monospace; font-size: 12px; line-height: 1.55; color: #cbd5e1; max-height: 290px; overflow-y: auto; flex: 1; }
-.code-ln { display: flex; padding: 0 10px 0 0; white-space: pre; }
-.code-ln.changed { background: rgba(245, 158, 11, 0.14); color: #fde68a; }
-.code-ln.removed { background: rgba(239, 68, 68, 0.18); color: #fecaca; }
-.ln-no { width: 34px; text-align: right; padding-right: 10px; color: #64748b; user-select: none; flex-shrink: 0; }
-.ln-txt { overflow-x: auto; }
-
-.c-area { width: 100%; background: #0f172a; color: #a5f3fc; border-radius: 6px; padding: 8px 10px; font-family: 'Consolas', monospace; font-size: 12px; }
-.c-area.sbs-textarea { border: none; border-radius: 0; resize: vertical; min-height: 250px; line-height: 1.55; flex: 1; outline: none; }
 .err-txt { color: #dc2626; font-size: 12px; margin: 8px 0; }
 .empty-tip, .loading-sm { font-size: 12.5px; color: #64748b; padding: 12px 0; }
-.mb-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.mb-foot {
+  position: sticky;
+  bottom: -18px;
+  background: #ffffff;
+  border-top: 1px solid #e4eaf0;
+  padding: 10px 0 4px;
+  margin-top: 14px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  z-index: 5;
+}
 
 @media (max-width: 960px) {
-  .prog-grid, .tc-form, .vis-grid, .kpi-row, .add-grid, .add-grid.four-cols, .sbs-editor-wrap { grid-template-columns: 1fr; }
+  .tc-form, .vis-grid, .kpi-row, .add-grid, .add-grid.four-cols, .add-grid.five-cols, .sbs-editor-wrap { grid-template-columns: 1fr; }
+  .vis-grid > .card:first-child { border-right: none; border-bottom: 1px solid #e4eaf0; }
+  .k-card { border-right: none; border-bottom: 1px solid #eef2f7; padding: 8px 0; }
 }
 </style>
