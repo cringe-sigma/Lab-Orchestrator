@@ -327,7 +327,11 @@ const stepSummaries = computed<Record<number, string>>(() => {
     activeBgCores.value.length === 0
       ? '无后台干扰 (独立基线)'
       : `${activeBgCores.value.length} 核激活 (${activeBgCores.value
-          .map((c) => (c.source_mode === 'real' ? c.real_prog_label || '真实程序' : c.primitive))
+          .map((c) =>
+            c.source_mode === 'real'
+              ? (c.real_prog_label || '真实程序').split(' ')[0]
+              : PRIM_TILE_SHORT[c.primitive] || c.primitive,
+          )
           .join(' + ')})`
   return {
     1: fw ? fw.name : props.frameworkProfile,

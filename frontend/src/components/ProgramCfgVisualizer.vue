@@ -1155,14 +1155,16 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
   color: #64748b;
 }
 .math-sym {
-  font-family: 'Times New Roman', Georgia, serif;
-  font-style: italic;
+  font-family: 'Microsoft YaHei', sans-serif;
+  font-style: normal;
   font-weight: 700;
-  font-size: 13px;
+  font-size: 11px;
   background: var(--rvs-accent);
   color: #ffffff;
-  padding: 0 6px;
+  padding: 2px 7px;
   border-radius: 2px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .math-sym.prime {
   background: #9e5642;

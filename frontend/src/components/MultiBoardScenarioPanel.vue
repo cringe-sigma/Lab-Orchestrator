@@ -201,7 +201,7 @@ const dagScene = computed(() => {
       y: pos.y,
       w: nodeW,
       h: nodeH,
-      boardLabel: bFound ? bFound.name : 'Dataset Twin',
+      boardLabel: bFound ? bFound.name : '基准孪生节点',
       isLive: Boolean(bFound),
       isBottleneck: runResult.value?.bottleneck_stage_id === st.stage_id,
       soloPct: Math.min(100, Math.round((solo / denom) * 100)),
@@ -642,11 +642,11 @@ watch(
     <!-- 4. 图示二：端到端因果链双轨时序甘特瀑布图与截止期红线 -->
     <div v-if="ganttScene && runResult" class="mb-diagram-zone">
       <div class="mbd-head">
-        <strong>端到端因果链时序甘特瀑布图 (Solo 理想链 vs 多核争用膨胀链)</strong>
+        <strong>端到端因果链时序甘特图（单核理想链路 vs 多核争用链路）</strong>
         <div class="mb-gantt-legend">
           <span><i class="g-sw solo" />单核计算耗时</span>
-          <span><i class="g-sw net" />多核共享存储争用膨胀 (+ΔT)</span>
-          <span><i class="g-sw hwm" />最坏抖动上界 (HWM)</span>
+          <span><i class="g-sw net" />多核共享存储争用延时 (+ΔT)</span>
+          <span><i class="g-sw hwm" />最坏抖动上界</span>
           <span><i class="g-sw dl" />端到端截止期 D<sub>E2E</sub></span>
         </div>
       </div>
@@ -668,8 +668,8 @@ watch(
         </g>
 
         <!-- 轨道标签 -->
-        <text x="10" y="39" class="svg-track-lbl">Solo Ideal Chain</text>
-        <text x="10" :y="ganttScene.isForkJoin ? 94 : 84" class="svg-track-lbl">Contended Chain</text>
+        <text x="10" y="39" class="svg-track-lbl">单核理想链路</text>
+        <text x="10" :y="ganttScene.isForkJoin ? 94 : 84" class="svg-track-lbl">多核争用链路</text>
 
         <!-- Track 1: Solo 理想无争用链 -->
         <g v-for="b in ganttScene.bars" :key="'gs-' + b.st.stage_id">
@@ -758,7 +758,7 @@ watch(
           fill="#991b1b"
         />
         <text :x="ganttScene.deadlineX" y="14.5" text-anchor="middle" class="svg-dl-tag">
-          Deadline {{ editableDeadlineMs }}ms
+          截止期 {{ editableDeadlineMs }}ms
         </text>
       </svg>
     </div>
@@ -771,12 +771,12 @@ watch(
             <th>节点</th>
             <th>关键级 / 频率</th>
             <th>绑定节点来源</th>
-            <th>受测内核 (GCC)</th>
-            <th>Solo</th>
-            <th>Co-Run</th>
-            <th>争用 +ΔT</th>
-            <th>HWM 最坏</th>
-            <th>阶段预算 ({{ 'Budget' }})</th>
+            <th>被测程序 (GCC)</th>
+            <th>单核基线</th>
+            <th>并发耗时</th>
+            <th>争用延时 +ΔT</th>
+            <th>最坏耗时</th>
+            <th>阶段预算</th>
           </tr>
         </thead>
         <tbody>
@@ -793,7 +793,7 @@ watch(
                 {{ st.exec_source === 'live_board' ? `● ${st.board_name}` : '○ 公开基准孪生' }}
               </span>
             </td>
-            <td class="mono">{{ st.prog_key.replace('builtin:', '') }} <code>{{ st.compile_flags }}</code></td>
+            <td>{{ progShortTitle(st.prog_key) }} <code class="mono">{{ st.compile_flags }}</code></td>
             <td class="mono">{{ st.solo_ms.toFixed(2) }} ms</td>
             <td class="mono">{{ st.corun_ms.toFixed(2) }} ms ({{ st.if_ratio }}×)</td>
             <td class="mono warn">+{{ st.net_delay_ms.toFixed(2) }} ms</td>
