@@ -234,14 +234,17 @@ const navGroups = computed<NavTreeGroup[]>(() => [
   {
     id: 'inject',
     code: '02',
-    title: '多核争用配置',
+    title: '多核争用实验',
     items: [
       {
         id: 'manual_contention',
         label: '逐核争用实测',
         to: { path: '/contention', query: { step: '1' } },
-        summary: '单板按步骤配置受测核与后台干扰核，开展配对实测',
-        match: () => route.path === '/contention' && (!route.query.tab || route.query.tab === 'manual'),
+        summary: '单板按步骤配置受测核与并发干扰核，开展三相同步配对实测',
+        match: () =>
+          route.path === '/contention' &&
+          (!route.query.tab || route.query.tab === 'manual') &&
+          !['code_cfg', 'topology', 'charts'].includes(String(route.query.view || '')),
         children: [
           {
             id: 'mc_s1',
@@ -260,7 +263,7 @@ const navGroups = computed<NavTreeGroup[]>(() => [
             match: () =>
               route.path === '/contention' &&
               (!route.query.tab || route.query.tab === 'manual') &&
-              route.query.view !== 'code_cfg' &&
+              (!route.query.view || route.query.view === 'env_proto') &&
               ['3', '4'].includes(String(route.query.step || '')),
           },
           {
@@ -270,25 +273,18 @@ const navGroups = computed<NavTreeGroup[]>(() => [
             match: () =>
               route.path === '/contention' &&
               (!route.query.tab || route.query.tab === 'manual') &&
+              (!route.query.view || route.query.view === 'env_proto') &&
               ['5', '6'].includes(String(route.query.step || '')),
           },
           {
             id: 'mc_s4',
-            label: '4. 实测与时序结果',
+            label: '4. 配对实测与结果',
             to: { path: '/contention', query: { step: '7', view: 'timing' } },
             match: () =>
               route.path === '/contention' &&
               (!route.query.tab || route.query.tab === 'manual') &&
+              !['code_cfg', 'topology', 'charts'].includes(String(route.query.view || '')) &&
               (String(route.query.step) === '7' || route.query.view === 'timing'),
-          },
-          {
-            id: 'mc_s5',
-            label: '5. 源码/CFG 与拓扑',
-            to: { path: '/contention', query: { view: 'code_cfg' } },
-            match: () =>
-              route.path === '/contention' &&
-              (!route.query.tab || route.query.tab === 'manual') &&
-              ['code_cfg', 'topology', 'charts'].includes(String(route.query.view || '')),
           },
         ],
       },
@@ -316,8 +312,74 @@ const navGroups = computed<NavTreeGroup[]>(() => [
     ],
   },
   {
-    id: 'timing',
+    id: 'arch',
     code: '03',
+    title: '架构与编译机理',
+    items: [
+      {
+        id: 'code_cfg_root',
+        label: '程序源码与汇编 CFG',
+        to: { path: '/contention', query: { view: 'code_cfg', inspect: 'core' } },
+        summary: '受测与干扰程序 C 源码、@param 标签、GCC 不同优化等级目标码与汇编控制流图 (CFG)',
+        match: () =>
+          route.path === '/contention' &&
+          (!route.query.tab || route.query.tab === 'manual') &&
+          route.query.view === 'code_cfg',
+        children: [
+          {
+            id: 'cfg_core',
+            label: '核上源码与原语图解',
+            to: { path: '/contention', query: { view: 'code_cfg', inspect: 'core' } },
+            match: () =>
+              route.path === '/contention' &&
+              route.query.view === 'code_cfg' &&
+              (!route.query.inspect || route.query.inspect === 'core'),
+          },
+          {
+            id: 'cfg_gcc_opt',
+            label: 'GCC 优化与目标码 CFG',
+            to: { path: '/contention', query: { view: 'code_cfg', inspect: 'gcc_opt' } },
+            match: () =>
+              route.path === '/contention' &&
+              route.query.view === 'code_cfg' &&
+              route.query.inspect === 'gcc_opt',
+          },
+          {
+            id: 'cfg_full_asm',
+            label: '完整 C11 与板端反汇编',
+            to: { path: '/contention', query: { view: 'code_cfg', inspect: 'full_asm' } },
+            match: () =>
+              route.path === '/contention' &&
+              route.query.view === 'code_cfg' &&
+              route.query.inspect === 'full_asm',
+          },
+        ],
+      },
+      {
+        id: 'mem_topology',
+        label: '共享存储拓扑与 PMU',
+        to: { path: '/contention', query: { view: 'topology' } },
+        summary: '多核共享存储层次 (dTLB / 一致性总线 / Shared LLC / DRAM Bank) 交互拓扑与硬件计数器归因',
+        match: () =>
+          route.path === '/contention' &&
+          (!route.query.tab || route.query.tab === 'manual') &&
+          route.query.view === 'topology',
+      },
+      {
+        id: 'param_laws',
+        label: '参数敏感度与通道规律',
+        to: { path: '/contention', query: { view: 'charts' } },
+        summary: '工作集容量、访问步长与占空比跨越 C_LLC / 行缓冲边界的实时减速规律',
+        match: () =>
+          route.path === '/contention' &&
+          (!route.query.tab || route.query.tab === 'manual') &&
+          route.query.view === 'charts',
+      },
+    ],
+  },
+  {
+    id: 'timing',
+    code: '04',
     title: '时序与科研分析',
     items: [
       {
@@ -338,7 +400,7 @@ const navGroups = computed<NavTreeGroup[]>(() => [
   },
   {
     id: 'ops',
-    code: '04',
+    code: '05',
     title: '工具与系统管理',
     items: [
       {

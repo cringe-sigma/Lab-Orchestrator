@@ -58,25 +58,53 @@ function resolveTabFromQuery(q: unknown): StudioTabKey {
 const studioTab = ref<StudioTabKey>(
   resolveTabFromQuery(route.query.tab),
 )
+function applyRouteStageQuery(qStep: unknown, qView: unknown, qInspect: unknown) {
+  if (qStep !== undefined) {
+    const sNum = Math.min(7, Math.max(1, Number(qStep) || 1))
+    manualStep.value = sNum
+  }
+  if (typeof qView === 'string' && qView) {
+    if (qView === 'code_cfg') {
+      if (qInspect === 'gcc_opt') {
+        openCodeStageForCore('gcc_opt', false)
+      } else if (qInspect === 'full_asm') {
+        openCodeStageForCore('full_asm', false)
+      } else {
+        openCodeStageForCore(typeof inspectedCoreId.value === 'number' ? inspectedCoreId.value : victimCoreId.value, false)
+      }
+    } else {
+      stageView.value = qView as StageViewKey
+    }
+  } else if (qStep !== undefined) {
+    const sNum = Number(qStep) || 1
+    stageView.value = sNum === 7 && allDisplayRuns.value.length > 0 ? 'timing' : 'env_proto'
+  }
+}
+
 watch(
-  () => [route.query.tab, route.query.step, route.query.view] as const,
-  ([qTab, qStep, qView]) => {
+  () => [route.query.tab, route.query.step, route.query.view, route.query.inspect] as const,
+  ([qTab, qStep, qView, qInspect]) => {
     const next = resolveTabFromQuery(qTab)
     if (studioTab.value !== next) studioTab.value = next
     if (next === 'manual') {
-      if (qStep !== undefined) {
-        const sNum = Math.min(7, Math.max(1, Number(qStep) || 1))
-        manualStep.value = sNum
-      }
-      if (typeof qView === 'string' && qView) {
-        stageView.value = qView as StageViewKey
-      } else if (qStep !== undefined) {
-        const sNum = Number(qStep) || 1
-        stageView.value = sNum === 7 && allDisplayRuns.value.length > 0 ? 'timing' : 'env_proto'
-      }
+      applyRouteStageQuery(qStep, qView, qInspect)
     }
   },
 )
+
+function switchStageView(nextView: StageViewKey, extraQuery?: Record<string, string>) {
+  stageView.value = nextView
+  if (studioTab.value === 'manual') {
+    const q: Record<string, string> = {}
+    if (nextView === 'env_proto') {
+      q.step = String(manualStep.value)
+    } else {
+      q.view = nextView
+      if (extraQuery) Object.assign(q, extraQuery)
+    }
+    router.replace({ path: '/contention', query: q })
+  }
+}
 watch(studioTab, (tab) => {
   const curQ = resolveTabFromQuery(route.query.tab)
   if (tab !== curQ) {
@@ -207,14 +235,29 @@ function toggleGuideDetail() {
 }
 const inspectedCoreId = ref<number | 'gcc_opt' | 'full_asm' | 'full_c' | 'atlas'>(0)
 
-function openCodeStageForCore(target: number | 'gcc_opt' | 'full_asm' | 'full_c' | 'atlas') {
+function openCodeStageForCore(target: number | 'gcc_opt' | 'full_asm' | 'full_c' | 'atlas', syncRoute = true) {
   inspectedCoreId.value = target
   stageView.value = 'code_cfg'
   if (target === 'full_asm' || target === 'full_c') {
     codeDrawerMode.value = target === 'full_asm' ? 'c_asm' : 'c_diff'
     refreshCodePreview()
   }
+  if (syncRoute && studioTab.value === 'manual') {
+    const inspectVal = typeof target === 'string' ? target : 'core'
+    if (route.query.view !== 'code_cfg' || route.query.inspect !== inspectVal) {
+      router.replace({ path: '/contention', query: { view: 'code_cfg', inspect: inspectVal } })
+    }
+  }
 }
+
+watch(stageView, (v) => {
+  if (studioTab.value !== 'manual') return
+  if (v === 'topology' && route.query.view !== 'topology') {
+    router.replace({ path: '/contention', query: { view: 'topology' } })
+  } else if (v === 'charts' && route.query.view !== 'charts') {
+    router.replace({ path: '/contention', query: { view: 'charts' } })
+  }
+})
 
 const expandedCoreVisuals = ref<Record<number, boolean>>({})
 // 左栏逐核手风琴聚焦：按配置步骤自动收起非当前关注的核心与底部指示条，避免同屏堆叠凌乱
@@ -3419,6 +3462,9 @@ watch(selectedBoardId, async (newId) => {
 onMounted(async () => {
   window.addEventListener('keydown', onStudioGlobalKeydown)
   await initStudioBoardAndCatalog()
+  if (studioTab.value === 'manual') {
+    applyRouteStageQuery(route.query.step, route.query.view, route.query.inspect)
+  }
 })
 
 onUnmounted(() => {
@@ -4254,7 +4300,8 @@ const selectedRunConfigEcho = computed(() => {
 })
 
 const showStepDirectory = computed(() =>
-  ['manual', 'autotune', 'batch', 'multiboard'].includes(studioTab.value),
+  (studioTab.value === 'manual' && (stageView.value === 'env_proto' || stageView.value === 'timing')) ||
+  ['autotune', 'batch', 'multiboard'].includes(studioTab.value),
 )
 
 const activeStepNum = computed(() =>
@@ -5551,42 +5598,42 @@ function exportSelectedCsv() {
           <button
             type="button"
             :class="{ active: stageView === 'env_proto' }"
-            @click="stageView = 'env_proto'"
+            @click="switchStageView('env_proto')"
           >
             实验决策引导台
           </button>
           <button
             type="button"
             :class="{ active: stageView === 'timing' }"
-            @click="stageView = 'timing'; manualStep = 7"
+            @click="manualStep = 7; switchStageView('timing', { step: '7' })"
           >
             时序与数据
           </button>
           <button
             type="button"
             :class="{ active: stageView === 'code_cfg' }"
-            @click="openCodeStageForCore(inspectedCoreId); manualStep = 4"
+            @click="openCodeStageForCore(inspectedCoreId); switchStageView('code_cfg', { inspect: typeof inspectedCoreId === 'string' ? inspectedCoreId : 'core' })"
           >
             源码与 CFG 图解
           </button>
           <button
             type="button"
             :class="{ active: stageView === 'topology' }"
-            @click="stageView = 'topology'; manualStep = 5"
+            @click="switchStageView('topology')"
           >
             存储拓扑与 PMU
           </button>
           <button
             type="button"
             :class="{ active: stageView === 'charts' }"
-            @click="stageView = 'charts'; manualStep = 6"
+            @click="switchStageView('charts')"
           >
             参数规律与论文图
           </button>
           <button
             type="button"
             :class="{ active: stageView === 'cli' }"
-            @click="stageView = 'cli'"
+            @click="switchStageView('cli')"
           >
             板端命令行
           </button>
