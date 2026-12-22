@@ -254,9 +254,20 @@ async def trigger_discover_local_boards(
         sync_stats = await sync_ssh_config_boards(db, restore_deleted=True)
 
     discovery = await discover_local_boards(db, deep_subnet=deep_subnet)
+    online_eps = {(d["ip"], int(d["port"])) for d in discovery.get("ssh_devices", [])}
+    online_hosts = {d["ip"] for d in discovery.get("ssh_devices", [])} | {
+        d["hostname"] for d in discovery.get("ssh_devices", []) if d.get("hostname")
+    }
 
     result = await db.execute(select(Board).where(Board.is_active == True).order_by(Board.id.asc()))
     all_boards = list(result.scalars().all())
+    for b in all_boards:
+        if b.conn_type == ConnType.SSH.value and b.locked_by is None:
+            b_ep = (b.host or "", int(b.port or 22))
+            if b_ep in online_eps or (b.host and b.host in online_hosts) or b.status == BoardStatus.OFFLINE.value:
+                if b_ep in online_eps or (b.host and b.host in online_hosts):
+                    await probe_single_ssh_board(db, b, force_even_if_locked=False, manual_trigger=True)
+
     perms = await get_effective_permissions(user, db)
     resp_boards = await _build_board_responses(all_boards, db, show_token=("boards:create" in perms))
 
