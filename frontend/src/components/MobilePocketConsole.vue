@@ -636,7 +636,10 @@ function maxRoundMs(run: ContentionRunData): number {
   return m
 }
 
+const mobileSettingsOpen = ref(false)
+
 function handleLogout() {
+  mobileSettingsOpen.value = false
   user.logout()
   router.push('/login')
 }
@@ -675,18 +678,35 @@ onUnmounted(() => {
       </div>
 
       <div class="mpc-top-actions">
-        <button type="button" class="mpc-top-btn accent" title="切换界面配色方案" @click="emit('open-theme')">
-          配色
-        </button>
         <button type="button" class="mpc-top-btn" title="刷新实时状态" @click="loadAll(false)">
           刷新
         </button>
-        <button type="button" class="mpc-top-btn" title="切换到完整桌面编辑视图" @click="emit('switch-desktop')">
-          桌面版
-        </button>
-        <button type="button" class="mpc-top-btn muted" @click="handleLogout">
-          退出
-        </button>
+        <div class="mpc-settings-wrap">
+          <button
+            type="button"
+            class="mpc-top-btn"
+            :class="{ accent: mobileSettingsOpen }"
+            title="外观配色、切换桌面版、连接二维码与账号设置"
+            @click="mobileSettingsOpen = !mobileSettingsOpen"
+          >
+            设置 {{ mobileSettingsOpen ? '▴' : '▾' }}
+          </button>
+          <div v-if="mobileSettingsOpen" class="mpc-settings-menu">
+            <button type="button" @click="mobileSettingsOpen = false; emit('open-theme')">
+              配色与排版外观
+            </button>
+            <button type="button" @click="mobileSettingsOpen = false; emit('switch-desktop')">
+              切换为桌面完整版
+            </button>
+            <button type="button" @click="mobileSettingsOpen = false; emit('open-access')">
+              跨端与公网连接
+            </button>
+            <div class="msm-sep"></div>
+            <button type="button" class="danger" @click="handleLogout">
+              退出登录
+            </button>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -1550,6 +1570,49 @@ onUnmounted(() => {
 .mpc-top-btn.muted {
   background: transparent;
   color: var(--rvs-topbar-muted, #526580);
+}
+
+.mpc-settings-wrap {
+  position: relative;
+}
+.mpc-settings-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  min-width: 172px;
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1px solid var(--rvs-border-strong, #b0c5be);
+  border-radius: 6px;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.18);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 400;
+}
+.mpc-settings-menu button {
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  padding: 9px 11px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rvs-text-main, #162925);
+  cursor: pointer;
+}
+.mpc-settings-menu button:active,
+.mpc-settings-menu button:hover {
+  background: var(--rvs-accent-soft, #eaf7f4);
+  color: var(--rvs-accent, #0f5c4d);
+}
+.mpc-settings-menu button.danger {
+  color: var(--rvs-danger, #b9382c);
+}
+.msm-sep {
+  height: 1px;
+  background: var(--rvs-border, #cfddd8);
+  margin: 3px 4px;
 }
 
 .mpc-banner {

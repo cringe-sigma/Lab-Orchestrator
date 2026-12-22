@@ -5,6 +5,8 @@ import { useRouter, useRoute } from 'vue-router'
 import GlossaryDrawer from './components/GlossaryDrawer.vue'
 import PublicAccessModal from './components/PublicAccessModal.vue'
 import {
+  LAB_THEMES,
+  LAB_DENSITIES,
   applyLabTheme,
   getSavedDensityId,
   getSavedThemeId,
@@ -29,10 +31,51 @@ const manualOpenSubs = ref<Record<string, boolean>>({})
 const glossaryOpen = ref(false)
 const accessModalOpen = ref(false)
 const themeModalOpen = ref(false)
+const settingsMenuOpen = ref(false)
+const settingsThemeSubOpen = ref(false)
+const settingsMenuWrapRef = ref<HTMLElement | null>(null)
 
 const currentThemeId = ref<LabThemeId>(getSavedThemeId())
 const currentDensityId = ref<LabDensityId>(getSavedDensityId())
 applyLabTheme(currentThemeId.value, currentDensityId.value)
+
+const currentThemeShortName = computed(() => {
+  const found = LAB_THEMES.find((t) => t.id === currentThemeId.value)
+  return found ? found.name.split(' · ')[0] : '青松墨绿'
+})
+
+function toggleSettingsMenu() {
+  settingsMenuOpen.value = !settingsMenuOpen.value
+  if (!settingsMenuOpen.value) {
+    settingsThemeSubOpen.value = false
+  }
+}
+
+function closeSettingsMenu() {
+  settingsMenuOpen.value = false
+  settingsThemeSubOpen.value = false
+}
+
+function onDocPointerDown(ev: MouseEvent) {
+  if (!settingsMenuOpen.value) return
+  const wrap = settingsMenuWrapRef.value
+  if (wrap && !wrap.contains(ev.target as Node)) {
+    closeSettingsMenu()
+  }
+}
+
+function onDocKeydown(ev: KeyboardEvent) {
+  if (ev.key === 'Escape' && settingsMenuOpen.value) {
+    closeSettingsMenu()
+  }
+}
+
+watch(
+  () => route.fullPath,
+  () => {
+    closeSettingsMenu()
+  },
+)
 
 function handleSelectTheme(id: LabThemeId) {
   currentThemeId.value = id
@@ -82,10 +125,14 @@ onMounted(() => {
     sidebarCollapsed.value = true
   }
   window.addEventListener('resize', updateViewportFlag)
+  document.addEventListener('mousedown', onDocPointerDown)
+  document.addEventListener('keydown', onDocKeydown)
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', updateViewportFlag)
+  document.removeEventListener('mousedown', onDocPointerDown)
+  document.removeEventListener('keydown', onDocKeydown)
 })
 
 function handleLogout() {
@@ -445,40 +492,154 @@ const activeBreadcrumb = computed(() => {
       <div class="tb-right">
         <button
           type="button"
-          class="tb-theme-btn"
-          title="切换界面配色与排版密度方案（含晴空钴蓝、极地天青、青松护眼、牛津纸本、深海工控、暗夜示波器）"
-          @click="themeModalOpen = true"
-        >
-          配色与外观
-        </button>
-        <button
-          type="button"
-          class="tb-mobile-btn"
-          title="切换至专为手机设计的按钮式巡检与方案执行视图（隐藏代码编辑与微调参数）"
-          @click="setViewMode('mobile')"
-        >
-          {{ isMobileViewport ? '返回手机简版' : '手机简版' }}
-        </button>
-        <button
-          type="button"
-          class="tb-access-btn"
-          title="查看本机双栈直连地址（教育网公网 IPv6 / 局域网 IPv4）、手机扫码与免 ZeroTier 校外公网穿透配置"
-          @click="accessModalOpen = true"
-        >
-          跨端/公网连接
-        </button>
-        <button
-          type="button"
           class="tb-dict-btn hide-on-narrow"
           title="快捷键 Alt+D / Ctrl+/ / ?：自动识别并弹出当前界面出现的实时性与体系结构术语词典"
           @click="glossaryOpen = !glossaryOpen"
         >
-          <span>实时/体系结构词典</span>
+          <span>术语词典</span>
           <kbd class="tb-kbd">Alt+D</kbd>
         </button>
-        <router-link to="/manual" class="tb-help-link hide-on-narrow">使用手册</router-link>
-        <span class="tb-user hide-on-narrow">{{ user.userInfo?.display_name || user.userInfo?.username }}</span>
-        <button class="tb-logout" @click="handleLogout">退出</button>
+
+        <router-link to="/manual" class="tb-help-link hide-on-narrow">手册</router-link>
+
+        <!-- 统一层级化「设置」菜单（收纳配色外观、手机简版切换、跨端连接、导航策略与账号会话） -->
+        <div ref="settingsMenuWrapRef" class="tb-settings-wrap">
+          <button
+            type="button"
+            class="tb-settings-btn"
+            :class="{ active: settingsMenuOpen }"
+            title="界面配色、手机简版切换、跨端公网连接与账号设置"
+            @click="toggleSettingsMenu"
+          >
+            <span>设置</span>
+            <span class="tbs-chev">{{ settingsMenuOpen ? '▴' : '▾' }}</span>
+          </button>
+
+          <div v-if="settingsMenuOpen" class="tb-settings-dropdown" role="menu">
+            <div class="tsd-group-lbl">外观与视图</div>
+
+            <!-- 二级折叠子菜单：配色与排版外观 -->
+            <button
+              type="button"
+              class="tsd-item"
+              :class="{ open: settingsThemeSubOpen }"
+              @click="settingsThemeSubOpen = !settingsThemeSubOpen"
+            >
+              <span>配色与排版外观</span>
+              <span class="tsd-meta">{{ currentThemeShortName }} {{ settingsThemeSubOpen ? '▾' : '▸' }}</span>
+            </button>
+
+            <div v-if="settingsThemeSubOpen" class="tsd-sub-panel">
+              <div class="tsd-swatches">
+                <button
+                  v-for="th in LAB_THEMES"
+                  :key="th.id"
+                  type="button"
+                  class="tsd-swatch-chip"
+                  :class="{ active: currentThemeId === th.id }"
+                  :title="`${th.name} (${th.positioning})`"
+                  @click="handleSelectTheme(th.id)"
+                >
+                  <i class="tsd-dot" :style="{ background: th.swatches[0].hex }"></i>
+                  <span>{{ th.name.split(' · ')[0] }}</span>
+                </button>
+              </div>
+              <div class="tsd-density-row">
+                <span class="tsd-sub-lbl">密度</span>
+                <button
+                  v-for="d in LAB_DENSITIES"
+                  :key="d.id"
+                  type="button"
+                  class="tsd-dens-pill"
+                  :class="{ active: currentDensityId === d.id }"
+                  :title="d.desc"
+                  @click="handleSelectDensity(d.id)"
+                >
+                  {{ d.name.slice(0, 2) }}
+                </button>
+                <button
+                  type="button"
+                  class="tsd-more-link"
+                  @click="closeSettingsMenu(); themeModalOpen = true"
+                >
+                  色卡详情 →
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              class="tsd-item"
+              @click="closeSettingsMenu(); setViewMode('mobile')"
+            >
+              <span>{{ isMobileViewport ? '返回手机简版视图' : '切换为手机简版视图' }}</span>
+              <span class="tsd-meta">移动巡检</span>
+            </button>
+
+            <button
+              type="button"
+              class="tsd-item"
+              @click="sidebarExpandAll = !sidebarExpandAll"
+            >
+              <span>左侧导航树展开方式</span>
+              <span class="tsd-meta">{{ sidebarExpandAll ? '全部展开' : '单组聚焦' }}</span>
+            </button>
+
+            <div class="tsd-sep"></div>
+            <div class="tsd-group-lbl">连接与工具</div>
+
+            <button
+              type="button"
+              class="tsd-item"
+              @click="closeSettingsMenu(); accessModalOpen = true"
+            >
+              <span>跨端与校外公网连接</span>
+              <span class="tsd-meta">扫码 / 隧道</span>
+            </button>
+
+            <button
+              type="button"
+              class="tsd-item"
+              @click="closeSettingsMenu(); glossaryOpen = true"
+            >
+              <span>实时与体系结构词典</span>
+              <span class="tsd-meta">Alt+D</span>
+            </button>
+
+            <router-link
+              to="/manual"
+              class="tsd-item link"
+              @click="closeSettingsMenu()"
+            >
+              <span>平台使用手册</span>
+              <span class="tsd-meta">文档</span>
+            </router-link>
+
+            <router-link
+              v-if="user.isAdmin"
+              to="/admin"
+              class="tsd-item link"
+              @click="closeSettingsMenu()"
+            >
+              <span>系统与账号权限管理</span>
+              <span class="tsd-meta">管理员</span>
+            </router-link>
+
+            <div class="tsd-sep"></div>
+            <div class="tsd-account-foot">
+              <span class="tsd-user-name" :title="user.userInfo?.username">
+                {{ user.userInfo?.display_name || user.userInfo?.username }}
+              </span>
+              <button
+                type="button"
+                class="tsd-logout-btn"
+                @click="closeSettingsMenu(); handleLogout()"
+              >
+                退出登录
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -495,14 +656,6 @@ const activeBreadcrumb = computed(() => {
       <div class="tb-right">
         <button
           type="button"
-          class="tb-theme-btn"
-          title="切换界面配色与排版密度方案"
-          @click="themeModalOpen = true"
-        >
-          配色与外观
-        </button>
-        <button
-          type="button"
           class="tb-dict-btn"
           title="快捷键 Alt+D / Ctrl+/ / ?：弹出当前界面出现的术语词典"
           @click="glossaryOpen = !glossaryOpen"
@@ -510,6 +663,28 @@ const activeBreadcrumb = computed(() => {
           <span>术语词典</span>
           <kbd class="tb-kbd">Alt+D</kbd>
         </button>
+        <div ref="settingsMenuWrapRef" class="tb-settings-wrap">
+          <button
+            type="button"
+            class="tb-settings-btn"
+            :class="{ active: settingsMenuOpen }"
+            @click="toggleSettingsMenu"
+          >
+            <span>设置</span>
+            <span class="tbs-chev">{{ settingsMenuOpen ? '▴' : '▾' }}</span>
+          </button>
+          <div v-if="settingsMenuOpen" class="tb-settings-dropdown" role="menu">
+            <div class="tsd-group-lbl">界面设置</div>
+            <button
+              type="button"
+              class="tsd-item"
+              @click="closeSettingsMenu(); themeModalOpen = true"
+            >
+              <span>配色与排版外观</span>
+              <span class="tsd-meta">{{ currentThemeShortName }}</span>
+            </button>
+          </div>
+        </div>
         <router-link to="/login" class="tb-login-link">进入实验控制台</router-link>
       </div>
     </header>
@@ -764,24 +939,8 @@ body {
   flex-shrink: 0;
 }
 
-.tb-theme-btn {
-  background: var(--rvs-accent);
-  border: 1px solid var(--rvs-accent);
-  color: #ffffff;
-  padding: 4px 10px;
-  border-radius: 4px;
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.tb-theme-btn:hover {
-  background: var(--rvs-accent-hover);
-  border-color: var(--rvs-accent-hover);
-}
-
-.tb-mobile-btn,
-.tb-access-btn,
-.tb-dict-btn {
+.tb-dict-btn,
+.tb-settings-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -794,10 +953,190 @@ body {
   font-weight: 600;
   cursor: pointer;
 }
-.tb-mobile-btn:hover,
-.tb-access-btn:hover,
-.tb-dict-btn:hover {
+.tb-dict-btn:hover,
+.tb-settings-btn:hover,
+.tb-settings-btn.active {
   border-color: var(--rvs-accent-bright);
+  background: var(--rvs-accent-soft);
+  color: var(--rvs-accent);
+}
+.tbs-chev {
+  font-size: 10.5px;
+  opacity: 0.85;
+}
+
+.tb-settings-wrap {
+  position: relative;
+}
+
+.tb-settings-dropdown {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: 268px;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 6px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 650;
+  color: var(--rvs-text-main);
+}
+
+.tsd-group-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--rvs-text-muted);
+  padding: 4px 9px 2px;
+  letter-spacing: 0.3px;
+}
+
+.tsd-item {
+  width: 100%;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--rvs-text-main);
+  cursor: pointer;
+  text-align: left;
+  text-decoration: none;
+}
+.tsd-item:hover,
+.tsd-item.open {
+  background: var(--rvs-accent-soft);
+  color: var(--rvs-accent);
+}
+.tsd-meta {
+  font-size: 11px;
+  color: var(--rvs-text-muted);
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+
+.tsd-sub-panel {
+  margin: 2px 4px 4px 10px;
+  padding: 7px 8px;
+  border-left: 2px solid var(--rvs-accent-border, var(--rvs-border-strong));
+  background: var(--rvs-bg-sub);
+  border-radius: 0 4px 4px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.tsd-swatches {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.tsd-swatch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
+  border-radius: 4px;
+  font-size: 11.5px;
+  color: var(--rvs-text-main);
+  cursor: pointer;
+}
+.tsd-swatch-chip:hover {
+  border-color: var(--rvs-accent-bright);
+}
+.tsd-swatch-chip.active {
+  border-color: var(--rvs-accent);
+  background: var(--rvs-accent-soft);
+  color: var(--rvs-accent);
+  font-weight: 700;
+}
+.tsd-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.tsd-density-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.tsd-sub-lbl {
+  font-size: 11px;
+  color: var(--rvs-text-muted);
+  margin-right: 2px;
+}
+.tsd-dens-pill {
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
+  color: var(--rvs-text-muted);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.tsd-dens-pill.active {
+  border-color: var(--rvs-accent);
+  background: var(--rvs-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+.tsd-more-link {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--rvs-accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tsd-more-link:hover {
+  text-decoration: underline;
+}
+
+.tsd-sep {
+  height: 1px;
+  background: var(--rvs-border);
+  margin: 4px 4px;
+}
+
+.tsd-account-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 9px 3px;
+}
+.tsd-user-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rvs-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tsd-logout-btn {
+  background: none;
+  border: 1px solid var(--rvs-border-strong);
+  color: var(--rvs-danger, #b9382c);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.tsd-logout-btn:hover {
+  background: var(--rvs-danger-bg, #fbeee9);
+  border-color: var(--rvs-danger, #b9382c);
 }
 .tb-kbd {
   font-family: 'Consolas', monospace;
