@@ -62,8 +62,8 @@ def split_tag_string(raw: str) -> list[str]:
 BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
     {
         "key": "builtin:disparity_sad",
-        "name": "disparity_sad (双目视差 2D 滑动窗口规约)",
-        "author": "SD-VBS 基准组",
+        "name": "双目视差滑窗计算 (disparity_sad)",
+        "author": "视觉感知内置库",
         "prog_type": "2D 滑窗计算型",
         "category": "视觉与图像处理",
         "source_type": "builtin",
@@ -73,7 +73,7 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
         "shared_resources": ["Shared LLC", "总线一致性"],
         "extra_tags": ["机器视觉", "脏行回写"],
         "sensitivity_tags": "LLC 容量复用 · 脏行回写",
-        "description": "模拟立体视觉 SAD 滑动窗口聚合与局部写回，可通过 @param 动态调整图像行宽、窗口宽度与列采样步进。",
+        "description": "模拟立体视觉 SAD 滑动窗口聚合与局部写回，可通过 @param 动态调整图像行宽、窗口宽度与列采样步进。（备注：提炼自视觉感知滑窗算法）",
         "c_body": """
         #define IMG_WIDTH 256 // @param [128..512] step=64 unit="px" label="图像行宽" desc="2D 图像帧水平像素跨度"
         #define WIN_RX 8 // @param [4..16] step=2 unit="px" label="SAD窗口宽度" desc="内层水平绝对差累加窗口大小"
@@ -100,8 +100,8 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
     },
     {
         "key": "builtin:stencil_conv2d",
-        "name": "stencil_conv2d (2D 3×3 图像模板卷积)",
-        "author": "PolyBench 基准组",
+        "name": "二维图像卷积滤波 (stencil_conv2d)",
+        "author": "视觉感知内置库",
         "prog_type": "模板卷积访存型",
         "category": "视觉与图像处理",
         "source_type": "builtin",
@@ -111,7 +111,7 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
         "shared_resources": ["Shared LLC", "主存带宽"],
         "extra_tags": ["组相联冲突", "空间局部性"],
         "sensitivity_tags": "空间局部性 · 缓存集冲突",
-        "description": "跨行 3×3 邻域卷积滤波写回，支持通过 @param 调整网格行宽与中心权重系数。",
+        "description": "跨行 3×3 邻域卷积滤波写回，支持通过 @param 调整网格行宽与中心权重系数。（备注：提炼自二维模板卷积核）",
         "c_body": """
         #define GRID_W 512 // @param enum(256,512,1024) default=512 unit="px" label="卷积网格行宽" desc="跨行访问间距，2^k 宽度易诱发组相联冲突"
         #define CENTER_GAIN 4 // @param [1..16] step=1 label="中心核权重" desc="五点模板中心像素增益系数"
@@ -131,8 +131,8 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
     },
     {
         "key": "builtin:kalman_gemm",
-        "name": "kalman_gemm (状态估计分块矩阵乘)",
-        "author": "PolyBench 基准组",
+        "name": "状态估计矩阵乘法 (kalman_gemm)",
+        "author": "数值与控制内置库",
         "prog_type": "密集矩阵计算型",
         "category": "控制与信号处理",
         "source_type": "builtin",
@@ -142,7 +142,7 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
         "shared_resources": ["Shared LLC"],
         "extra_tags": ["机器人控制", "时间局部性"],
         "sensitivity_tags": "L1/LLC 分块时间局部性",
-        "description": "机器人状态估计密集矩阵乘法，支持通过 @param 调节矩阵阶数 MAT_DIM 与内层步进。",
+        "description": "机器人状态估计密集矩阵乘法，支持通过 @param 调节矩阵阶数 MAT_DIM 与内层步进。（备注：提炼自卡尔曼滤波矩阵乘核心）",
         "c_body": """
         #define MAT_DIM 96 // @param [32..160] step=16 unit="elems" label="状态矩阵阶数" desc="N×N 矩阵维度，决定驻留 L1 还是溢出至 Shared LLC"
         #define COL_UNROLL 1 // @param enum(1,2,4) default=1 label="列步进粒度" desc="内层 j 循环访存步进"
@@ -165,8 +165,8 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
     },
     {
         "key": "builtin:fft_butterfly",
-        "name": "fft_butterfly (基-2 频谱蝶形跨步变换)",
-        "author": "MiBench 基准组",
+        "name": "FFT频谱蝶形变换 (fft_butterfly)",
+        "author": "信号处理内置库",
         "prog_type": "跨步频谱变换型",
         "category": "控制与信号处理",
         "source_type": "builtin",
@@ -176,7 +176,7 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
         "shared_resources": ["Shared LLC", "DRAM 行缓冲"],
         "extra_tags": ["DSP信号处理", "2^k跨步"],
         "sensitivity_tags": "2 的幂次跨步寻址 · 组冲突",
-        "description": "按 2^k 步长成对读写信号数组，可通过 @param 调节蝶形采样步幅与起始阶数。",
+        "description": "按 2^k 步长成对读写信号数组，可通过 @param 调节蝶形采样步幅与起始阶数。（备注：提炼自嵌入式实时频谱变换核）",
         "c_body": """
         #define FFT_MIN_STEP 2 // @param enum(2,4,8,16) default=2 label="起始蝶形跨度" desc="首级蝶形配对跨度"
         #define K_STRIDE 4 // @param enum(1,2,4,8) default=4 label="子块内采样步幅" desc="越小则单级缓存行访问越密集"
@@ -200,8 +200,8 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
     },
     {
         "key": "builtin:bfs_csr_traverse",
-        "name": "bfs_csr_traverse (稀疏图间接指针遍历)",
-        "author": "GAPBS 基准组",
+        "name": "稀疏图广度遍历 (bfs_csr_traverse)",
+        "author": "图与索引内置库",
         "prog_type": "随机指针追踪型",
         "category": "图计算与指针寻址",
         "source_type": "builtin",
@@ -209,9 +209,9 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
         "default_iters": 8,
         "recommended_train": True,
         "shared_resources": ["DRAM 行缓冲", "Shared LLC"],
-        "extra_tags": ["指针跳转", "MLP敏感"],
+        "extra_tags": ["指针跳转", "访存延迟敏感"],
         "sensitivity_tags": "DRAM 行缓冲冲突 · 访存延迟",
-        "description": "非连续顶点邻居间接跳转，可通过 @param 调节图边重连密度与遍历跳数比例。",
+        "description": "非连续顶点邻居间接跳转，可通过 @param 调节图边重连密度与遍历跳数比例。（备注：提炼自压缩稀疏行图遍历算法）",
         "c_body": """
         #define REWIRE_STEP 4 // @param [1..16] step=1 label="图边重连步幅" desc="初始化期更新邻接指针的顶点间隔"
         #define HOP_RATIO 1 // @param [1..4] step=1 unit="x" label="遍历跳数倍率" desc="相对总顶点数的指针追逐跳数倍数"
@@ -234,8 +234,8 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
     },
     {
         "key": "builtin:btree_cursor_scan",
-        "name": "btree_cursor_scan (B-Tree 索引节点游标检索)",
-        "author": "LMDB/SQLite 基准组",
+        "name": "B树索引随机查找 (btree_cursor_scan)",
+        "author": "图与索引内置库",
         "prog_type": "树索引随机查找型",
         "category": "图计算与指针寻址",
         "source_type": "builtin",
@@ -267,8 +267,8 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
     },
     {
         "key": "builtin:hash_page_probe",
-        "name": "hash_page_probe (跨千页稀疏哈希表探测)",
-        "author": "LMDB/SQLite 基准组",
+        "name": "跨页哈希表随机探测 (hash_page_probe)",
+        "author": "页式存储内置库",
         "prog_type": "跨页随机探测型",
         "category": "数据库与页式存储",
         "source_type": "builtin",
@@ -295,8 +295,8 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
     },
     {
         "key": "builtin:wal_page_commit",
-        "name": "wal_page_commit (嵌入式数据库 WAL 页帧拷贝校验)",
-        "author": "LMDB/SQLite 基准组",
+        "name": "日志页批量内存拷贝 (wal_page_commit)",
+        "author": "页式存储内置库",
         "prog_type": "跨页批量拷贝型",
         "category": "数据库与页式存储",
         "source_type": "builtin",
@@ -304,9 +304,9 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
         "default_iters": 8,
         "recommended_train": False,
         "shared_resources": ["主存带宽", "dTLB 页表", "总线一致性"],
-        "extra_tags": ["WAL事务", "写回队列"],
+        "extra_tags": ["日志事务", "写回队列"],
         "sensitivity_tags": "跨页批量拷贝 · 写回队列压力",
-        "description": "模拟 SQLite/LMDB 脏页帧写入预写日志与校验，可通过 @param 配置页帧尺寸与跳跃素数步长。",
+        "description": "模拟嵌入式数据库脏页帧写入预写日志与校验，可通过 @param 配置页帧尺寸与跳跃素数步长。",
         "c_body": """
         #define WAL_FRAME_B 4096 // @param enum(1024,2048,4096) default=4096 unit="B" label="WAL页帧大小" desc="单次提交拷贝的页帧字节数"
         #define PAGE_PRIME 37 // @param [7..97] step=6 label="脏页散布步幅" desc="源数据页的伪随机采样间隔"
@@ -322,8 +322,8 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
     },
     {
         "key": "builtin:lz_ring_compress",
-        "name": "lz_ring_compress (LZ 滑动字典环形缓冲匹配)",
-        "author": "MiBench 基准组",
+        "name": "环形缓冲滑动压缩 (lz_ring_compress)",
+        "author": "实时数据流内置库",
         "prog_type": "环形字典流处理型",
         "category": "流式压缩与通信",
         "source_type": "builtin",
@@ -353,8 +353,8 @@ BUILTIN_C_LIBRARY: list[dict[str, Any]] = [
     },
     {
         "key": "builtin:packet_dma_stream",
-        "name": "packet_dma_stream (大吞吐传感器连续流三元组)",
-        "author": "STREAM 基准组",
+        "name": "传感器连续数据流合成 (packet_dma_stream)",
+        "author": "实时数据流内置库",
         "prog_type": "顺序带宽流密集型",
         "category": "流式压缩与通信",
         "source_type": "builtin",

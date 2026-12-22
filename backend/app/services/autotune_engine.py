@@ -70,11 +70,26 @@ def _config_signature(cores: list[dict[str, Any]]) -> str:
     return "|".join(parts)
 
 
+PRIM_DISPLAY_SHORT = {
+    "cache": "缓存写入",
+    "memory": "内存带宽",
+    "row_buffer": "DRAM跨行",
+    "tlb": "TLB跨页",
+    "ss_ptr_chase": "随机指针",
+    "bus_coherency": "原子锁争用",
+    "tim_duty_mixer": "占空比访存",
+    "asm_micro": "缓存行刷回",
+}
+
+
 def _summarize_config_label(cores: list[dict[str, Any]]) -> str:
     active = [c for c in sorted(cores, key=lambda x: x["core_id"]) if c.get("enabled")]
     if not active:
-        return "Idle (0核)"
-    tags = [f"C{c['core_id']}:{c['primitive']}({c['working_set_kb']}K/{c['stride_bytes']}B/{c['access_mode']})" for c in active]
+        return "无后台干扰 (0核)"
+    tags = [
+        f"C{c['core_id']}:{PRIM_DISPLAY_SHORT.get(c['primitive'], c['primitive'])}({c['working_set_kb']}K/{c['stride_bytes']}B/{c['access_mode']})"
+        for c in active
+    ]
     return f"[{len(active)}核] " + " + ".join(tags)
 
 
@@ -1251,7 +1266,7 @@ async def start_autotune_job(
                     for i in range(0, len(homo_seeds), 4):
                         if len(eval_history) >= req.budget:
                             break
-                        await _evaluate_batch(homo_seeds[i : i + min(4, req.budget - len(eval_history))], "PolyRhythm Phase-1: 同构原语初始种群")
+                        await _evaluate_batch(homo_seeds[i : i + min(4, req.budget - len(eval_history))], "阶段1: 全核同构初始采样")
 
                     gen = 0
                     ws_choices = [max(64, llc_kb // 4), max(128, llc_kb // 2), llc_kb, llc_kb * 2, llc_kb * 4]
@@ -1276,13 +1291,13 @@ async def start_autotune_job(
                             offspring.append([_make_core(cid, True, prim, ws, st, md) for cid in range(1, bg_cores + 1)])
                         prev_cnt = len(eval_history)
                         rem = req.budget - prev_cnt
-                        await _evaluate_batch(offspring[: min(4, rem)], f"PolyRhythm GA: 第 {gen} 代同构寻优")
+                        await _evaluate_batch(offspring[: min(4, rem)], f"同构遗传搜索: 第 {gen} 代")
                         if len(eval_history) == prev_cnt:
                             p_rnd = rng.choice(PRIMITIVES)
                             rnd_c = _random_core_for_prim(rng, 1, p_rnd, llc_kb, True)
                             await _evaluate_batch(
                                 [[_make_core(cid, True, p_rnd, rnd_c["working_set_kb"], rnd_c["stride_bytes"], rnd_c["access_mode"]) for cid in range(1, bg_cores + 1)]],
-                                "PolyRhythm GA: 变异跳出",
+                                "同构遗传搜索: 变异跳出",
                             )
                             if len(eval_history) == prev_cnt:
                                 break
@@ -1291,7 +1306,7 @@ async def start_autotune_job(
                     # [Slow and Steady RTAS 2020] 反预取指针追踪 Enemy + 模拟退火 (Simulated Annealing)
                     ss_prims = ["ss_ptr_chase", "cache", "row_buffer", "bus_coherency"]
                     cur_cores = [_random_core_for_prim(rng, cid, "ss_ptr_chase", llc_kb, True) for cid in range(1, bg_cores + 1)]
-                    init_res = await _evaluate_batch([cur_cores], "Slow&Steady SA: 反预取 Enemy 初态")
+                    init_res = await _evaluate_batch([cur_cores], "随机访存退火搜索: 初始采样")
                     cur_score = init_res[0]["geo_slowdown"] if init_res else 1.0
                     temp_sa = 0.28
                     step_idx = 0
@@ -1306,7 +1321,7 @@ async def start_autotune_job(
                                 cand[0]["enabled"] = True
                             neighbors.append(cand)
                         prev_cnt = len(eval_history)
-                        evaled = await _evaluate_batch(neighbors, f"Slow&Steady SA: 退火步 #{step_idx} (T={temp_sa:.3f})")
+                        evaled = await _evaluate_batch(neighbors, f"随机访存退火搜索: 第 {step_idx} 步 (T={temp_sa:.3f})")
                         if len(eval_history) == prev_cnt or not evaled:
                             break
                         best_nb = max(evaled, key=lambda x: x["geo_slowdown"])
@@ -1337,7 +1352,7 @@ async def start_autotune_job(
                         if len(eval_history) >= half_b:
                             break
                         rem = half_b - len(eval_history)
-                        await _evaluate_batch(single_matrix[i : i + min(4, rem)], "TIM Stage-1: 单通道隔离表征")
+                        await _evaluate_batch(single_matrix[i : i + min(4, rem)], "阶段1: 单通道独立基线采样")
 
                     # 3. 多通道跨核正交组合与占空比混合耦合
                     combo_recipes = [
@@ -1364,7 +1379,7 @@ async def start_autotune_job(
                         if len(eval_history) >= req.budget:
                             break
                         rem = req.budget - len(eval_history)
-                        await _evaluate_batch(combo_matrix[i : i + min(4, rem)], "TIM Stage-2: 多通道混合耦合评估")
+                        await _evaluate_batch(combo_matrix[i : i + min(4, rem)], "阶段2: 多通道混合组合采样")
 
                 else:
                     # [MuCoTest ISSTA / Peak Slowdown] 原语分组并行演化 + 未饱和双工作点单参数对比补全
@@ -1377,7 +1392,7 @@ async def start_autotune_job(
                     for i in range(0, len(seed_batch), 4):
                         if len(eval_history) >= stage1_budget:
                             break
-                        await _evaluate_batch(seed_batch[i : i + 4], "Stage 1: 分组并行演化")
+                        await _evaluate_batch(seed_batch[i : i + 4], "阶段1: 多通道分组演化")
 
                     gen = 0
                     while len(eval_history) < stage1_budget:
@@ -1402,12 +1417,12 @@ async def start_autotune_job(
                             offspring_batch.append(child)
 
                         rem = stage1_budget - len(eval_history)
-                        await _evaluate_batch(offspring_batch[: min(4, rem)], f"Stage 1: 第 {gen} 代交叉演化")
+                        await _evaluate_batch(offspring_batch[: min(4, rem)], f"阶段1: 第 {gen} 代交叉演化")
                         if rem == stage1_budget - len(eval_history):
                             rand_extra = [
                                 [_random_core_for_prim(rng, cid, rng.choice(EXTENDED_PRIMITIVES), llc_kb, True) for cid in range(1, bg_cores + 1)]
                             ]
-                            await _evaluate_batch(rand_extra, "Stage 1: 随机探索")
+                            await _evaluate_batch(rand_extra, "阶段1: 随机探索")
                             if rem == stage1_budget - len(eval_history):
                                 break
 
@@ -1435,7 +1450,7 @@ async def start_autotune_job(
                             if len(eval_history) >= req.budget:
                                 break
                             rem = req.budget - len(eval_history)
-                            await _evaluate_batch(to_eval_Stage2[i : i + min(4, rem)], "Stage 2: 未饱和单参数对比补全")
+                            await _evaluate_batch(to_eval_Stage2[i : i + min(4, rem)], "阶段2: 未饱和单参数对比采样")
 
                         for p_tag, ca, cb in contrast_defs:
                             sa, sb = _config_signature(ca), _config_signature(cb)

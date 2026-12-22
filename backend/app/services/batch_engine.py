@@ -27,15 +27,15 @@ from app.services.scheduler import utc_now_naive, verify_board_exclusive_access
 
 
 PRIM_LABELS: dict[str, str] = {
-    "cache": "Cache写驱逐",
-    "memory": "Memory带宽流",
+    "cache": "共享缓存写入",
+    "memory": "主存连续带宽",
     "row_buffer": "DRAM跨行冲突",
-    "tlb": "TLB页表驱逐",
-    "ss_ptr_chase": "反预取指针追踪",
-    "bus_coherency": "一致性总线锁",
-    "tim_duty_mixer": "占空比通道混合",
-    "asm_micro": "ASM内联汇编直驱",
-    "custom_c": "自定义C循环",
+    "tlb": "TLB跨页访问",
+    "ss_ptr_chase": "随机指针访存",
+    "bus_coherency": "原子锁总线争用",
+    "tim_duty_mixer": "占空比混合访存",
+    "asm_micro": "缓存行强制刷回",
+    "custom_c": "自定义C程序",
 }
 
 DEFAULT_STRIDE_BY_PRIM: dict[str, int] = {
@@ -320,18 +320,18 @@ def generate_sweep_configs(req: BatchSweepRequest) -> list[dict[str, Any]]:
 
     if req.sweep_type == "mode_sweep":
         mode_map: dict[str, list[tuple[str, str]]] = {
-            "row_buffer": [("random", "RANDOM ★推荐 随机跨行"), ("write", "WRITE 顺序跨行")],
-            "tlb": [("read_write", "RMW ★推荐 置页脏位"), ("write", "WRITE 跨页写"), ("read", "READ 跨页读")],
-            "bus_coherency": [("read_write", "RMW ★固定 ACQ_REL原子锁")],
-            "tim_duty_mixer": [("write", "WRITE ★推荐 复合写"), ("read_write", "RMW 复合读改写")],
+            "row_buffer": [("random", "随机跨行 ★推荐"), ("write", "顺序跨行写入")],
+            "tlb": [("read_write", "跨页读改写 ★推荐"), ("write", "跨页写入"), ("read", "跨页只读")],
+            "bus_coherency": [("read_write", "原子读改写 ★固定")],
+            "tim_duty_mixer": [("write", "混合写入 ★推荐"), ("read_write", "混合读改写")],
         }
         modes = mode_map.get(
             prim,
             [
-                ("write", "WRITE ★推荐 脏行回写"),
-                ("read_write", "RMW 读改写混合"),
-                ("read", "READ 纯只读流"),
-                ("random", "RANDOM 伪随机访问"),
+                ("write", "连续写入 ★推荐"),
+                ("read_write", "读改写混合"),
+                ("read", "顺序只读"),
+                ("random", "伪随机访存"),
             ],
         )
         for md_key, md_desc in modes:
@@ -383,7 +383,7 @@ def generate_sweep_configs(req: BatchSweepRequest) -> list[dict[str, Any]]:
         out.append(
             {
                 "id": "orth_dual_cache_row",
-                "label": "双通道异构耦合 2C · Cache写驱逐 + DRAM跨行冲突",
+                "label": "双通道异构组合 2核 · 共享缓存写入 + DRAM跨行冲突",
                 "source_tag": "ORTHOGONAL",
                 "summary": summarize_batch_config_cores(dual),
                 "interferers": dual,
@@ -399,7 +399,7 @@ def generate_sweep_configs(req: BatchSweepRequest) -> list[dict[str, Any]]:
         out.append(
             {
                 "id": "orth_triad_cache_row_tlb",
-                "label": "三通道正交复合 3C · Cache + Row-Buffer + TLB",
+                "label": "三通道异构组合 3核 · 缓存写入 + DRAM跨行 + TLB跨页",
                 "source_tag": "ORTHOGONAL",
                 "summary": summarize_batch_config_cores(triad),
                 "interferers": triad,

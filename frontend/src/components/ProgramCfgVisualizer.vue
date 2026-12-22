@@ -27,7 +27,7 @@ const props = withDefaults(
     coRunnerAccessMode?: string
   }>(),
   {
-    programTitle: '受测程序 τ',
+    programTitle: '被测程序',
     tagValues: null,
     workingSetKb: 1024,
     iterations: 4,
@@ -49,11 +49,11 @@ const hoveredOmega = ref<string | null>(null)
 const selectedItemKey = ref<string>('')
 
 const coPrimOptions = [
-  { key: 'cache', label: "τ': Cache 共享缓存连续写", ws: 1024, st: 64, mode: 'write' },
-  { key: 'row_buffer', label: "τ': DRAM 双半区跨行冲突", ws: 2048, st: 8192, mode: 'random' },
-  { key: 'tlb', label: "τ': TLB 4KiB 跨页访问", ws: 2048, st: 4096, mode: 'read_write' },
-  { key: 'ss_ptr_chase', label: "τ': 反预取随机指针追逐", ws: 1024, st: 64, mode: 'random' },
-  { key: 'bus_coherency', label: "τ': 原子读改写一致性争用", ws: 512, st: 64, mode: 'read_write' },
+  { key: 'cache', label: '并发干扰: 共享缓存写入干扰', ws: 1024, st: 64, mode: 'write' },
+  { key: 'row_buffer', label: '并发干扰: DRAM 跨行访问冲突', ws: 2048, st: 8192, mode: 'random' },
+  { key: 'tlb', label: '并发干扰: TLB 跨页表访问', ws: 2048, st: 4096, mode: 'read_write' },
+  { key: 'ss_ptr_chase', label: '并发干扰: 随机链表指针访存', ws: 1024, st: 64, mode: 'random' },
+  { key: 'bus_coherency', label: '并发干扰: 多核原子锁总线争用', ws: 512, st: 64, mode: 'read_write' },
 ]
 
 const tauCfg = computed<ParsedProgramCfg>(() =>
@@ -76,7 +76,7 @@ const tauPrimeCfg = computed<ParsedProgramCfg>(() => {
     })
     return analyzeCProgramCfg(vCode, {
       taskSymbol: 'τ',
-      title: 'CPU 0 受测任务 τ (2D 滑动窗口)',
+      title: 'CPU 0 被测程序 (二维滑窗图像规约)',
       workingSetKb: props.llcKb,
       llcKb: props.llcKb,
       kappa: kappa.value,
@@ -476,8 +476,8 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
     <!-- 顶部紧凑控制条 -->
     <div class="pcfg-topbar">
       <div class="pcfg-title-group">
-        <span class="pcfg-tag">CFG · UR / CR</span>
-        <strong>程序控制流与无序区域结构图（同色块 = 同一访存基址 ω_i 数据复用）</strong>
+        <span class="pcfg-tag">控制流图</span>
+        <strong>循环控制流与共享缓存数据复用关系图（同色块代表访问同一缓存数据组）</strong>
       </div>
 
       <div class="pcfg-controls">
@@ -511,14 +511,14 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
             :class="{ active: viewTab === 'corun_cfg' }"
             @click="viewTab = 'corun_cfg'"
           >
-            并列 CFG (τ vs τ')
+            被测与干扰程序对照
           </button>
           <button
             type="button"
             :class="{ active: viewTab === 'cr_timeline' }"
             @click="viewTab = 'cr_timeline'"
           >
-            争用域序列 C_s
+            缓存冲突位置分布
           </button>
         </div>
       </div>
@@ -548,9 +548,9 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
       <!-- 左栏: τ 受测程序 CFG -->
       <div class="pcfg-pane">
         <div class="pcfg-pane-hd">
-          <span class="math-sym">τ</span>
+          <span class="math-sym">被测</span>
           <strong>{{ leftScene.title }}</strong>
-          <small>点击框体查看源码行与缓存复用龄 age</small>
+          <small>点击节点查看源码行与缓存复用距离</small>
         </div>
         <div class="pcfg-svg-scroll">
           <svg
@@ -714,13 +714,12 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
               :x="leftScene.centerX"
               :y="leftScene.height - 9"
               text-anchor="middle"
-              font-size="14"
-              font-style="italic"
+              font-size="12"
               font-weight="700"
               fill="#1e293b"
-              font-family="'Times New Roman', Georgia, serif"
+              font-family="Consolas, 'Microsoft YaHei', sans-serif"
             >
-              {{ leftScene.taskSymbol }}
+              被测程序
             </text>
           </svg>
         </div>
@@ -729,23 +728,21 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
       <!-- 中间跨核 Shared LLC 争用耦合指示桥 -->
       <div class="pcfg-bridge">
         <div class="bridge-box">
-          <span class="bb-tag">Shared LLC ({{ llcKb }}K)</span>
-          <strong>κ = {{ kappa }}-Way LRU</strong>
-          <div class="bb-arrow">τ ⇄ τ'</div>
+          <span class="bb-tag">共享末级缓存 ({{ llcKb }}K)</span>
+          <strong>{{ kappa }}路组相联替换</strong>
+          <div class="bb-arrow">⇄</div>
           <p>
-            当 τ' 在并发区域 <i>U'<sub>y</sub></i> 访问
-            <code>ρ<sup>k</sup> = κ − age<sup>k</sup></code>
-            个不同块地址时，驱逐 τ 在争用域 <i>C<sub>s</sub></i> 中的复用缓存行。
+            当并发干扰核访问超过剩余缓存路数（<code>{{ kappa }} − 复用距离</code>）时，会将被测程序的复用缓存行挤出至主存。
           </p>
         </div>
       </div>
 
-      <!-- 右栏: τ' 并发干扰程序 CFG -->
+      <!-- 右栏: 并发干扰程序 CFG -->
       <div class="pcfg-pane prime">
         <div class="pcfg-pane-hd">
-          <span class="math-sym prime">τ'</span>
+          <span class="math-sym prime">干扰</span>
           <strong>{{ rightScene.title }}</strong>
-          <small>远端并发核心访存区域 U'_y</small>
+          <small>并发核心循环访存结构</small>
         </div>
         <div class="pcfg-svg-scroll">
           <svg
@@ -881,13 +878,12 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
               :x="rightScene.centerX"
               :y="rightScene.height - 9"
               text-anchor="middle"
-              font-size="14"
-              font-style="italic"
+              font-size="12"
               font-weight="700"
               fill="#334155"
-              font-family="'Times New Roman', Georgia, serif"
+              font-family="Consolas, 'Microsoft YaHei', sans-serif"
             >
-              {{ rightScene.taskSymbol }}
+              并发干扰程序
             </text>
           </svg>
         </div>
@@ -969,6 +965,14 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
         <div class="pi-cac">{{ inspectedDetail.cacNote }}</div>
       </div>
     </div>
+
+    <!-- 默认折叠的图例符号与分析方法备注 -->
+    <details class="pcfg-remark-fold">
+      <summary>图例符号与分析方法备注</summary>
+      <div class="prf-body">
+        同色基本块代表访问同一缓存数据组（<code>ω<sub>i</sub></code>）；外框 <code>U<sub>x</sub></code> 表示循环嵌套区域及迭代次数；当<code>复用距离 &lt; 缓存相联路数 κ</code> 时，该缓存块易受并发核心替换干扰。（备注：参考多核 WCET 紧致共享缓存争用分析图式）
+      </div>
+    </details>
   </div>
 </template>
 
@@ -979,6 +983,24 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
   border-radius: 0;
   padding: 4px 0 8px;
   margin-top: 4px;
+}
+.pcfg-remark-fold {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: #64748b;
+}
+.pcfg-remark-fold summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 600;
+  color: #526071;
+}
+.prf-body {
+  margin-top: 4px;
+  padding: 6px 10px;
+  background: #f8faf9;
+  border-left: 2px solid #9ab5ae;
+  line-height: 1.55;
 }
 .pcfg-topbar {
   display: flex;

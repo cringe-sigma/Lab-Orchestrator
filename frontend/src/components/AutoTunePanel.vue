@@ -432,7 +432,7 @@ const convergenceSvg = computed(() => {
     .map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOf(pt.eval_index).toFixed(1)},${yOf(pt.best_so_far).toFixed(1)}`)
     .join(' ')
 
-  const stageSplitIdx = hist.findIndex((pt) => pt.stage?.includes('Stage 2'))
+  const stageSplitIdx = hist.findIndex((pt) => pt.stage?.includes('Stage 2') || pt.stage?.includes('阶段2'))
   const splitX = stageSplitIdx > 0 ? xOf(hist[stageSplitIdx].eval_index) : null
 
   const dots = hist.map((pt) => ({
@@ -983,10 +983,10 @@ async function handleStopAutoTune() {
 function loadAutoTuneShowcaseDemo() {
   const chosen = library.value.filter((p) => selectedKeys.value.includes(p.key)).slice(0, 6)
   const fallbackProgs = [
-    { key: 'builtin:disparity_sad', name: 'disparity_sad (双目视差规约)', category: '视觉与图像处理', working_set_kb: 1024, solo_ms: 11.73 },
-    { key: 'builtin:kalman_gemm', name: 'kalman_gemm (分块矩阵乘)', category: '控制与信号处理', working_set_kb: 768, solo_ms: 8.42 },
-    { key: 'builtin:bfs_csr_traverse', name: 'bfs_csr_traverse (稀疏图遍历)', category: '图计算与指针寻址', working_set_kb: 2048, solo_ms: 15.6 },
-    { key: 'builtin:hash_page_probe', name: 'hash_page_probe (跨千页哈希探测)', category: '数据库与页式存储', working_set_kb: 4096, solo_ms: 14.15 },
+    { key: 'builtin:disparity_sad', name: '双目视差滑窗计算 (disparity_sad)', category: '视觉与图像处理', working_set_kb: 1024, solo_ms: 11.73 },
+    { key: 'builtin:kalman_gemm', name: '状态估计矩阵乘法 (kalman_gemm)', category: '控制与信号处理', working_set_kb: 768, solo_ms: 8.42 },
+    { key: 'builtin:bfs_csr_traverse', name: '稀疏图广度遍历 (bfs_csr_traverse)', category: '图计算与指针寻址', working_set_kb: 2048, solo_ms: 15.6 },
+    { key: 'builtin:hash_page_probe', name: '跨页哈希表随机探测 (hash_page_probe)', category: '数据库与页式存储', working_set_kb: 4096, solo_ms: 14.15 },
   ]
   const demoProgs =
     chosen.length > 0
@@ -1005,19 +1005,30 @@ function loadAutoTuneShowcaseDemo() {
     { core_id: 3, enabled: !!p3, primitive: p3 || 'tlb', working_set_kb: w3 || 2048, stride_bytes: s3 || 4096, access_mode: m3 || 'read_write', custom_c_code: '' },
   ]
 
+  const primShortMap: Record<string, string> = {
+    cache: '缓存写入',
+    memory: '内存带宽',
+    row_buffer: 'DRAM跨行',
+    tlb: 'TLB跨页',
+    ss_ptr_chase: '随机指针',
+    bus_coherency: '原子锁争用',
+    tim_duty_mixer: '占空比访存',
+    asm_micro: '缓存行刷回',
+  }
+
   const baseProfiles = [
-    { pr: 'cache', act: 3, base: [1.74, 1.62, 1.38, 1.29, 1.68, 1.55], cores: mkCores('cache', 1024, 64, 'write', 'cache', 1024, 64, 'write', 'cache', 1024, 64, 'write'), st: 'Stage 1: 分组并行演化' },
-    { pr: 'memory', act: 3, base: [1.51, 1.35, 1.66, 1.44, 1.59, 1.48], cores: mkCores('memory', 2048, 64, 'write', 'memory', 2048, 64, 'write', 'memory', 2048, 64, 'read'), st: 'Stage 1: 分组并行演化' },
-    { pr: 'row_buffer', act: 3, base: [1.46, 1.28, 1.98, 1.61, 1.77, 1.63], cores: mkCores('row_buffer', 2048, 8192, 'random', 'row_buffer', 2048, 16384, 'random', 'row_buffer', 2048, 8192, 'random'), st: 'Stage 1: 分组并行演化' },
-    { pr: 'tlb', act: 3, base: [1.25, 1.19, 1.49, 2.08, 1.86, 1.52], cores: mkCores('tlb', 4096, 4096, 'read_write', 'tlb', 2048, 4096, 'write', 'tlb', 4096, 4096, 'read_write'), st: 'Stage 1: 分组并行演化' },
-    { pr: 'ss_ptr_chase', act: 3, base: [1.82, 1.69, 1.94, 1.88, 1.93, 1.79], cores: mkCores('ss_ptr_chase', 2048, 64, 'read_write', 'row_buffer', 2048, 8192, 'random', 'tlb', 2048, 4096, 'read_write'), st: 'Stage 1: 第 1 代交叉演化' },
-    { pr: 'hetero', act: 3, base: [1.68, 1.54, 2.04, 1.79, 1.85, 1.71], cores: mkCores('bus_coherency', 512, 64, 'read_write', 'row_buffer', 2048, 16384, 'random', 'cache', 1024, 256, 'write'), st: 'Stage 1: 第 1 代交叉演化' },
-    { pr: 'hetero', act: 3, base: [1.91, 1.77, 2.12, 2.05, 2.02, 1.89], cores: mkCores('cache', 1024, 64, 'write', 'row_buffer', 2048, 16384, 'random', 'tlb', 4096, 4096, 'write'), st: 'Stage 1: 第 2 代交叉演化' },
-    { pr: 'tim_duty_mixer', act: 2, base: [1.42, 1.37, 1.31, 1.26, 1.44, 1.33], cores: mkCores('tim_duty_mixer', 2048, 4096, 'read_write', 'memory', 2048, 64, 'read'), st: 'Stage 1: 第 2 代交叉演化' },
-    { pr: 'cache', act: 1, base: [1.19, 1.16, 1.12, 1.09, 1.22, 1.15], cores: mkCores('cache', 512, 64, 'write'), st: 'Stage 2: 未饱和单参数对比补全' },
-    { pr: 'cache', act: 1, base: [1.34, 1.27, 1.29, 1.22, 1.37, 1.28], cores: mkCores('cache', 2048, 64, 'write'), st: 'Stage 2: 未饱和单参数对比补全' },
-    { pr: 'row_buffer', act: 2, base: [1.38, 1.24, 1.76, 1.48, 1.62, 1.41], cores: mkCores('row_buffer', 2048, 8192, 'random', 'cache', 512, 64, 'write'), st: 'Stage 2: 未饱和单参数对比补全' },
-    { pr: 'tlb', act: 2, base: [1.29, 1.21, 1.45, 1.84, 1.74, 1.49], cores: mkCores('tlb', 2048, 4096, 'read_write', 'cache', 512, 64, 'write'), st: 'Stage 2: 未饱和单参数对比补全' },
+    { pr: 'cache', act: 3, base: [1.74, 1.62, 1.38, 1.29, 1.68, 1.55], cores: mkCores('cache', 1024, 64, 'write', 'cache', 1024, 64, 'write', 'cache', 1024, 64, 'write'), st: '阶段1: 多通道分组演化' },
+    { pr: 'memory', act: 3, base: [1.51, 1.35, 1.66, 1.44, 1.59, 1.48], cores: mkCores('memory', 2048, 64, 'write', 'memory', 2048, 64, 'write', 'memory', 2048, 64, 'read'), st: '阶段1: 多通道分组演化' },
+    { pr: 'row_buffer', act: 3, base: [1.46, 1.28, 1.98, 1.61, 1.77, 1.63], cores: mkCores('row_buffer', 2048, 8192, 'random', 'row_buffer', 2048, 16384, 'random', 'row_buffer', 2048, 8192, 'random'), st: '阶段1: 多通道分组演化' },
+    { pr: 'tlb', act: 3, base: [1.25, 1.19, 1.49, 2.08, 1.86, 1.52], cores: mkCores('tlb', 4096, 4096, 'read_write', 'tlb', 2048, 4096, 'write', 'tlb', 4096, 4096, 'read_write'), st: '阶段1: 多通道分组演化' },
+    { pr: 'ss_ptr_chase', act: 3, base: [1.82, 1.69, 1.94, 1.88, 1.93, 1.79], cores: mkCores('ss_ptr_chase', 2048, 64, 'read_write', 'row_buffer', 2048, 8192, 'random', 'tlb', 2048, 4096, 'read_write'), st: '阶段1: 第 1 代交叉演化' },
+    { pr: 'hetero', act: 3, base: [1.68, 1.54, 2.04, 1.79, 1.85, 1.71], cores: mkCores('bus_coherency', 512, 64, 'read_write', 'row_buffer', 2048, 16384, 'random', 'cache', 1024, 256, 'write'), st: '阶段1: 第 1 代交叉演化' },
+    { pr: 'hetero', act: 3, base: [1.91, 1.77, 2.12, 2.05, 2.02, 1.89], cores: mkCores('cache', 1024, 64, 'write', 'row_buffer', 2048, 16384, 'random', 'tlb', 4096, 4096, 'write'), st: '阶段1: 第 2 代交叉演化' },
+    { pr: 'tim_duty_mixer', act: 2, base: [1.42, 1.37, 1.31, 1.26, 1.44, 1.33], cores: mkCores('tim_duty_mixer', 2048, 4096, 'read_write', 'memory', 2048, 64, 'read'), st: '阶段1: 第 2 代交叉演化' },
+    { pr: 'cache', act: 1, base: [1.19, 1.16, 1.12, 1.09, 1.22, 1.15], cores: mkCores('cache', 512, 64, 'write'), st: '阶段2: 未饱和单参数对比采样' },
+    { pr: 'cache', act: 1, base: [1.34, 1.27, 1.29, 1.22, 1.37, 1.28], cores: mkCores('cache', 2048, 64, 'write'), st: '阶段2: 未饱和单参数对比采样' },
+    { pr: 'row_buffer', act: 2, base: [1.38, 1.24, 1.76, 1.48, 1.62, 1.41], cores: mkCores('row_buffer', 2048, 8192, 'random', 'cache', 512, 64, 'write'), st: '阶段2: 未饱和单参数对比采样' },
+    { pr: 'tlb', act: 2, base: [1.29, 1.21, 1.45, 1.84, 1.74, 1.49], cores: mkCores('tlb', 2048, 4096, 'read_write', 'cache', 512, 64, 'write'), st: '阶段2: 未饱和单参数对比采样' },
   ]
 
   let best = 1.0
@@ -1043,7 +1054,7 @@ function loadAutoTuneShowcaseDemo() {
     const activeList = t.cores.filter((c) => c.enabled)
     const label =
       `[${activeList.length}核] ` +
-      activeList.map((c) => `C${c.core_id}:${c.primitive}(${c.working_set_kb}K/${c.stride_bytes}B/${c.access_mode})`).join(' + ')
+      activeList.map((c) => `C${c.core_id}:${primShortMap[c.primitive] || c.primitive}(${c.working_set_kb}K/${c.stride_bytes}B/${c.access_mode})`).join(' + ')
     return {
       eval_index: idx + 1,
       stage: t.st,
@@ -1539,14 +1550,14 @@ function exportSuiteJson() {
         <!-- 左图：调参演化收敛曲线 -->
         <div class="card">
           <div class="v-head">
-            <h4>自动调参收敛曲线（跨程序几何平均减速比）</h4>
+            <h4>干扰配置搜索收敛曲线（跨程序几何平均减速比）</h4>
           </div>
           <div class="dot-legend">
-            <span><i style="background:#386b5e"></i>跨核异构</span>
-            <span><i style="background:#2f5568"></i>Cache</span>
-            <span><i style="background:#4b768c"></i>Memory</span>
-            <span><i style="background:#b8624b"></i>Row-Buffer</span>
-            <span><i style="background:#675c87"></i>TLB</span>
+            <span><i style="background:#386b5e"></i>多通道异构</span>
+            <span><i style="background:#2f5568"></i>缓存写入</span>
+            <span><i style="background:#4b768c"></i>内存带宽</span>
+            <span><i style="background:#b8624b"></i>DRAM跨行</span>
+            <span><i style="background:#675c87"></i>TLB跨页</span>
             <span><b class="env-line"></b>最优包络线</span>
           </div>
 
@@ -1800,19 +1811,19 @@ function exportSuiteJson() {
       <div class="modal-box wide-diff-modal">
         <div class="mb-head">
           <div>
-            <h3>{{ editingProgId ? '左右对照编辑 C 基准程序条目' : '左右对照定制 / 新增 C 基准程序条目' }}</h3>
-            <small class="mb-sub">内置原版提炼自 SD-VBS / PolyBench / MiBench / GAPBS / LMDB 核心访存循环；下方内置 GCC 多优化等级目标码反汇编与争用行为对比</small>
+            <h3>{{ editingProgId ? '左右对照编辑被测 C 程序' : '左右对照定制 / 新增被测 C 程序' }}</h3>
+            <small class="mb-sub">内置原版提炼自视觉感知、数值控制、图检索与页式存储核心访存循环；下方内置 GCC 多优化等级目标码与控制流对比</small>
           </div>
           <button @click="showAddModal = false">✕</button>
         </div>
         <div class="add-grid five-cols">
           <div class="tf-item">
             <label>程序名称 *</label>
-            <input v-model="newProg.name" placeholder="如: my_kalman_filter" />
+            <input v-model="newProg.name" placeholder="如: 卡尔曼滤波矩阵乘 (my_kalman)" />
           </div>
           <div class="tf-item">
             <label>作者 / 来源</label>
-            <input v-model="newProg.author" placeholder="如: 实验室成员 / SD-VBS" />
+            <input v-model="newProg.author" placeholder="如: 实验室成员 / 视觉感知组" />
           </div>
           <div class="tf-item">
             <label>程序类型</label>
@@ -1997,7 +2008,7 @@ function exportSuiteJson() {
                 :class="{ active: modalVisTab === 'cfg' }"
                 @click="modalVisTab = 'cfg'; showModalCodeDiagram = true"
               >
-                CFG 控制流 (UR/CR) 与访存机理图解
+                控制流与共享缓存复用图解
               </button>
             </div>
             <button type="button" class="btn-xs" @click="showModalCodeDiagram = !showModalCodeDiagram">

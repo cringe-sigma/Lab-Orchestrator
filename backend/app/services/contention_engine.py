@@ -75,42 +75,42 @@ class ContentionExperimentSpec(BaseModel):
 VICTIM_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "sliding_window_2d",
-        "label": "二维滑动窗口计算 (LLC 缓存容量与写回敏感)",
+        "label": "二维滑窗图像规约 (共享缓存敏感)",
         "default_kb": 1024,
         "default_iters": 4,
-        "channels": ["LLC 缓存容量", "脏缓存行写回"],
+        "channels": ["共享末级缓存容量", "脏缓存行写回"],
     },
     {
         "key": "pointer_chase_lat",
-        "label": "随机链表指针追逐 (DRAM 行缓冲与访存延迟敏感)",
+        "label": "随机链表指针访存 (行缓冲与延迟敏感)",
         "default_kb": 2048,
         "default_iters": 12,
-        "channels": ["DRAM 行缓冲", "LLC 缓存缺失延迟"],
+        "channels": ["DRAM 行缓冲", "缓存缺失延迟"],
     },
     {
         "key": "stream_triad",
-        "label": "连续数组流读写 Stream (内存带宽敏感)",
+        "label": "连续数组流式读写 (主存带宽敏感)",
         "default_kb": 4096,
         "default_iters": 16,
         "channels": ["片上内存总线带宽", "DRAM 读写队列"],
     },
     {
         "key": "page_table_walk",
-        "label": "跨页稀疏内存访问 (TLB 页表缓存敏感)",
+        "label": "跨页稀疏内存访问 (TLB页表敏感)",
         "default_kb": 4096,
         "default_iters": 45,
-        "channels": ["L1/L2 TLB", "页表遍历 (Page Walk)"],
+        "channels": ["TLB 页表缓存", "硬件页表遍历"],
     },
     {
         "key": "custom_c",
-        "label": "自定义编写 CPU 0 被测 C 代码",
+        "label": "自定义被测 C 程序",
         "default_kb": 1024,
         "default_iters": 15,
         "channels": ["用户自定义访存循环"],
     },
     {
         "key": "shell_cmd",
-        "label": "运行板端可执行程序 (taskset -c 0)",
+        "label": "板端可执行程序",
         "default_kb": 1024,
         "default_iters": 1,
         "channels": ["外部应用程序端到端耗时"],
@@ -120,10 +120,10 @@ VICTIM_TEMPLATES: list[dict[str, Any]] = [
 PRIMITIVE_CATALOG: list[dict[str, Any]] = [
     {
         "key": "cache",
-        "label": "Cache 共享缓存写替换",
+        "label": "共享缓存写入干扰",
         "color": "#b91c1c",
         "target_hw": "共享末级缓存 (LLC)",
-        "desc": "按缓存行步长持续写入工作集，替换共享末级缓存 (LLC) 并触发脏缓存行写回主存",
+        "desc": "按缓存行步长持续写入工作集，替换共享末级缓存并触发脏缓存行写回主存",
         "param_ranges": {
             "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 1024, "unit": "KiB", "recommended": "1×C_LLC (0.5×~2×C_LLC)"},
             "stride_bytes": {"min": 64, "max": 4096, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (备选 256 / 4096 B)"},
@@ -133,7 +133,7 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
     },
     {
         "key": "memory",
-        "label": "Memory 内存连续带宽流",
+        "label": "主存连续带宽干扰",
         "color": "#1d4ed8",
         "target_hw": "片上内存总线与内存控制器",
         "desc": "以 ≥2×C_LLC 大工作集顺序连续读写，穿透末级缓存并占满内存控制器请求队列",
@@ -146,10 +146,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
     },
     {
         "key": "row_buffer",
-        "label": "DRAM 行缓冲冲突 (Row Buffer)",
+        "label": "DRAM 跨行访问冲突",
         "color": "#b45309",
-        "target_hw": "DRAM Bank 与行缓冲 (Row Buffer)",
-        "desc": "跨越 DRAM 行边界交替读写同一 Bank 不同行，引发高频行关闭 (Precharge) 与行激活 (Activate) 延迟",
+        "target_hw": "DRAM 存储体与行缓冲",
+        "desc": "跨越 DRAM 行边界交替读写同一存储体不同行，引发高频行预充电与行激活延迟",
         "param_ranges": {
             "working_set_kb": {"min": 256, "max": 16384, "step": 64, "default": 2048, "unit": "KiB", "recommended": "★2×C_LLC (2×~4×C_LLC)"},
             "stride_bytes": {"min": 4096, "max": 32768, "step": 4096, "default": 8192, "unit": "B", "recommended": "★8192 B (备选 16384 B 跨 DRAM 行)"},
@@ -159,10 +159,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
     },
     {
         "key": "tlb",
-        "label": "TLB 跨页访问 (Page Walk)",
+        "label": "TLB 跨页表访问",
         "color": "#6d28d9",
         "target_hw": "MMU / TLB 页表缓存",
-        "desc": "以 4KiB 页面步长跨越数百个内存页，制造大量 TLB 缺失与硬件页表查询 (Page Table Walk)",
+        "desc": "以 4KiB 页面步长跨越数百个内存页，制造大量 TLB 缺失与硬件页表遍历",
         "param_ranges": {
             "working_set_kb": {"min": 256, "max": 16384, "step": 64, "default": 2048, "unit": "KiB", "recommended": "★2048~4096 KiB (512~1024 张 4K页)"},
             "stride_bytes": {"min": 4096, "max": 16384, "step": 4096, "default": 4096, "unit": "B", "recommended": "★4096 B (每张 4KiB 页访问 1 次)"},
@@ -172,10 +172,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
     },
     {
         "key": "ss_ptr_chase",
-        "label": "随机链表指针追逐 (Pointer Chasing)",
+        "label": "随机链表指针访存",
         "color": "#92400e",
-        "target_hw": "LLC 缓存缺失队列 (MSHR)",
-        "desc": "构造随机单环链表依序解引用 (p = *p)，使下一次访存依赖上一次结果，从而抑制硬件预取器",
+        "target_hw": "共享缓存缺失队列",
+        "desc": "构造随机单环链表依序解引用，使下一次访存地址依赖当前读取结果，抑制硬件预取器",
         "param_ranges": {
             "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 1024, "unit": "KiB", "recommended": "★1×~2×C_LLC"},
             "stride_bytes": {"min": 64, "max": 64, "step": 64, "default": 64, "unit": "B", "recommended": "★固定 64 B (每缓存行 1 节点)"},
@@ -185,10 +185,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
     },
     {
         "key": "bus_coherency",
-        "label": "多线程原子操作与缓存一致性",
+        "label": "多核原子锁总线争用",
         "color": "#0369a1",
         "target_hw": "多核缓存一致性互连总线",
-        "desc": "多核对共享缓存行并发执行原子读改写 (__atomic_fetch_add)，触发跨核缓存一致性失效广播",
+        "desc": "多核对共享缓存行并发执行原子读改写，触发跨核缓存一致性监听与失效广播",
         "param_ranges": {
             "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 512, "unit": "KiB", "recommended": "★0.5×~1×C_LLC (+共享缓存行)"},
             "stride_bytes": {"min": 64, "max": 1024, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (备选 128 / 256 B)"},
@@ -198,10 +198,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
     },
     {
         "key": "tim_duty_mixer",
-        "label": "按占空比混合访存 (Duty Cycle)",
+        "label": "占空比可调混合访存",
         "color": "#0f766e",
         "target_hw": "共享缓存与内存带宽",
-        "desc": "交替执行访存循环与空转等待，通过占空比 (10%~100%) 调节后台核对共享内存带宽的占用比例",
+        "desc": "交替执行访存突发与空转暂停，通过占空比 (10%~100%) 调节后台核对共享内存带宽的占用比例",
         "param_ranges": {
             "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 2048, "unit": "KiB", "recommended": "★2×C_LLC"},
             "stride_bytes": {"min": 64, "max": 4096, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (内部交织 64B + 4096B)"},
@@ -211,10 +211,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
     },
     {
         "key": "asm_micro",
-        "label": "ARM64 缓存行刷新汇编 (dc civac)",
+        "label": "缓存行强制刷回 (ARM64)",
         "color": "#be185d",
-        "target_hw": "CPU 缓存刷新与内存屏障队列",
-        "desc": "使用 ARM64 dc civac 缓存清理失效指令、dsb ish 内存屏障与 ldaxr/stlxr 原子读写指令直接产生内存流量",
+        "target_hw": "缓存刷新与内存屏障队列",
+        "desc": "通过 ARM64 dc civac 缓存清理失效指令与 dsb ish 内存屏障直接向一致性总线发送刷回请求",
         "param_ranges": {
             "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 1024, "unit": "KiB", "recommended": "★1×C_LLC (512~2048 KiB)"},
             "stride_bytes": {"min": 64, "max": 4096, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (备选 256 / 4096 B)"},
@@ -224,10 +224,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
     },
     {
         "key": "custom_c",
-        "label": "自定义 C / 内联汇编代码",
+        "label": "自定义 C 干扰程序",
         "color": "#334155",
         "target_hw": "自定义访存与汇编循环",
-        "desc": "直接为该后台核心编写 C11 或 __asm__ volatile 内联汇编循环体",
+        "desc": "直接为该后台核心编写 C11 或内联汇编循环体",
         "param_ranges": {
             "working_set_kb": {"min": 16, "max": 16384, "step": 64, "default": 1024, "unit": "KiB", "recommended": "★1×C_LLC (len = KiB × 1024)"},
             "stride_bytes": {"min": 64, "max": 8192, "step": 64, "default": 64, "unit": "B", "recommended": "★代码中 += 64 或 += 4096"},
@@ -268,8 +268,8 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
     return [
         {
             "key": "hetero_triad",
-            "name": "三核异构访存 (缓存 + 行缓冲 + TLB)",
-            "desc": f"按 C_LLC={llc_kb}KiB 配置：CPU 1 共享缓存写替换 + CPU 2 DRAM 行缓冲冲突 + CPU 3 512页 TLB 跨页访问",
+            "name": "三核异构混合干扰 (缓存 + 跨行 + TLB)",
+            "desc": f"按 C_LLC={llc_kb}KiB 配置：CPU 1 共享缓存写入 + CPU 2 DRAM 跨行冲突 + CPU 3 512页 TLB 跨页表访问",
             "interferers": _pad_cores(
                 [
                     {
@@ -304,7 +304,7 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "homo_cache_storm",
-            "name": "三核共享缓存连续写 (3× Cache Write)",
+            "name": "三核共享缓存写入干扰",
             "desc": f"全部后台核同时对 {full_llc}KiB 共享末级缓存执行 64B 步长连续写入，测试缓存写回带宽压力",
             "interferers": _pad_cores(
                 [
@@ -323,7 +323,7 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "single_core_unsat",
-            "name": "单核轻量缓存争用 (0.5×LLC)",
+            "name": "单核轻量缓存写入 (半缓存)",
             "desc": f"仅启用 CPU 1 运行 {half_llc}KiB (0.5×C_LLC) 缓存内写入，避免内存带宽饱和",
             "interferers": _pad_cores(
                 [
@@ -341,8 +341,8 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "dram_bus_saturation",
-            "name": "内存带宽满载压测 (2×LLC Stream)",
-            "desc": f"多核并发 {two_llc}KiB (2×C_LLC) 连续内存写流 + DRAM 行缓冲冲突，测试内存控制器满队列延迟",
+            "name": "多核主存带宽与跨行满载压测",
+            "desc": f"多核并发 {two_llc}KiB (2×C_LLC) 主存连续带宽写入 + DRAM 跨行访问冲突，测试内存控制器满队列延迟",
             "interferers": _pad_cores(
                 [
                     {
@@ -378,7 +378,7 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "ss_anti_prefetch_enemy",
-            "name": "三核随机指针追逐 (Pointer Chasing)",
+            "name": "三核随机链表指针访存",
             "desc": f"以 {two_llc}KiB 随机单环链表解引用抑制硬件预取器，制造持续的缓存缺失请求",
             "interferers": _pad_cores(
                 [
@@ -398,8 +398,8 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "polyrhythm_dual_row_tlb",
-            "name": "DRAM 行缓冲冲突 + TLB 跨页并发",
-            "desc": "双核跨 DRAM 行交替读写叠加单核 512 页 TLB 跨页访问",
+            "name": "DRAM 跨行冲突与 TLB 跨页并发",
+            "desc": "双核跨 DRAM 行交替读写叠加单核 512 页 TLB 跨页表访问",
             "interferers": _pad_cores(
                 [
                     {
@@ -437,8 +437,8 @@ def get_scenario_presets(llc_kb: int = 1024, total_cores: int = 4) -> list[dict[
         },
         {
             "key": "tim_coherency_mixer",
-            "name": "缓存一致性原子锁 + 75% 占空比访存",
-            "desc": "组合多核共享缓存行原子操作争用与 75% 占空比混合访存",
+            "name": "原子锁总线争用与 75% 占空比混合访存",
+            "desc": "组合多核共享缓存行原子锁争用与 75% 占空比可调混合访存",
             "interferers": _pad_cores(
                 [
                     {

@@ -16,17 +16,17 @@ from typing import Any
 PAPER_FRAMEWORKS_CATALOG: list[dict[str, Any]] = [
     {
         "id": "tim_dasc25",
-        "short_name": "单/多通道解耦混合评估",
-        "venue": "参考 TIM · DASC'25",
-        "authors": "Ge et al.",
-        "focus": "单通道隔离表征与多通道混合耦合评估（支撑多核干扰通道成立性核验）",
+        "short_name": "单通道与多通道叠加对比",
+        "venue": "单通道隔离与耦合系数评估（备注：参考 TIM 方法）",
+        "authors": "通道耦合分析",
+        "focus": "先隔离单类共享存储资源测量独立干扰，再按多核组合检验叠加放大或带宽饱和封顶",
         "c_mechanisms": [
-            "占空比步进混合器：控制通道注入强度 (25%~100%) 绘制响应拐点",
-            "一致性原子总线锁：跨核共享缓存行原子读改写与窥探总线争用",
-            "单通道→多通道矩阵：先逐一隔离单一资源通道，再跨核组合检验耦合放大或饱和封顶",
+            "占空比可调混合访存：控制通道注入强度 (25%~100%) 绘制响应拐点",
+            "多核原子锁总线争用：跨核共享缓存行原子读改写与一致性监听争用",
+            "单通道→多通道递进：先逐一隔离单一资源通道，再跨核组合检验耦合效应",
         ],
         "analysis_metrics": [
-            "单通道干扰倍率 IF_single 与组合干扰倍率 IF_combined",
+            "单通道干扰倍率与多通道组合干扰倍率",
             "多通道耦合协同系数 η_synergy = ΔT_combined / Σ ΔT_single",
             "共享资源通道成立性与最坏时间余量核验表",
         ],
@@ -35,14 +35,14 @@ PAPER_FRAMEWORKS_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "polyrhythm_rtss22",
-        "short_name": "同构多通道遗传压力寻优",
-        "venue": "参考 PolyRhythm · RTSS'22",
-        "authors": "RTSS'22",
-        "focus": "多通道参数化压力原语与面向目标峰值减速的遗传算法 (GA) 自动调参",
+        "short_name": "全核同构峰值压力搜索",
+        "venue": "同构多通道遗传搜索（备注：参考 PolyRhythm 方法）",
+        "authors": "同构极限压测",
+        "focus": "全后台核同步施加同构高强度访存与遗传搜索，快速逼近受测程序的最坏耗时上界",
         "c_mechanisms": [
-            "双数组跨行交换：同 Bank 跨行交换改写 (A[idx] <-> B[idx]+1) 触发高频行预充电",
-            "参数化缓存 / 主存流 / 页表驱逐：按工作集、步长与读写模式组合施压",
-            "同构遗传寻优：以减速峰值与稳定性加权适应度搜索程序最坏争用参数",
+            "DRAM 跨行交替读写：同存储体跨行交替读写触发高频行预充电",
+            "参数化缓存 / 主存带宽 / TLB跨页：按工作集、步长与读写模式组合施压",
+            "同构遗传搜索：以减速峰值与稳定性加权指标搜索最坏争用参数",
         ],
         "analysis_metrics": [
             "程序级峰值减速比 S_max 与平均减速比 S_mean",
@@ -54,38 +54,38 @@ PAPER_FRAMEWORKS_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "slow_steady_rtas20",
-        "short_name": "反预取指针追踪与分位数稳态调参",
-        "venue": "参考 Slow & Steady · RTAS'20",
-        "authors": "Iorga et al.",
-        "focus": "击穿硬件预取器的随机指针追踪模板、模拟退火调参与分位数置信区间",
+        "short_name": "随机指针访存与尾延迟评估",
+        "venue": "反预取访存与分位数置信区间（备注：参考 Slow & Steady 方法）",
+        "authors": "分位数稳态分析",
+        "focus": "抑制硬件预取器的随机链表指针访存、模拟退火搜索与 P95 分位数置信区间检验",
         "c_mechanisms": [
-            "单环随机指针追踪：Fisher-Yates 随机排列指针链彻底失效硬件步长预取器",
-            "模拟退火寻优 (SA)：按退火概率跳出局部极值，针对目标架构自动特化干扰参数",
+            "随机单环链表指针访存：随机排列指针链使硬件步长预取器失效",
+            "模拟退火搜索：按退火概率跳出局部极值，针对目标板卡自动搜索高尾延迟参数",
             "稳态区间判据：基于 P95 分位数置信区间相对半宽 (≤ 5%) 判定测量可复现性",
         ],
         "analysis_metrics": [
             "尾部分位数 P50、P90、P95、P99、四分位距 IQR 与变异系数 CV%",
             "分布无关 95% 分位数置信区间与相对半宽波动率",
-            "Wilcoxon 符号秩检验与 Solo/Co-run 经验累积分布曲线 (ECDF)",
+            "Wilcoxon 符号秩检验与单核/多核经验累积分布曲线 (ECDF)",
         ],
         "tune_mode": "slow_steady_sa",
         "accent_color": "#d97706",
     },
     {
         "id": "mucotest_issta",
-        "short_name": "异构高覆盖公共套件合成",
-        "venue": "参考 MuCoTest 融合流程",
-        "authors": "Lab Workflow",
-        "focus": "可复用异构争用测试套件生成、防总线饱和掩蔽与代码性能退化检出",
+        "short_name": "多通道异构最坏干扰组合",
+        "venue": "分组演化与未饱和对比（备注：参考 MuCoTest 方法）",
+        "authors": "异构组合搜索",
+        "focus": "跨核异构干扰组合生成、防止内存带宽过早饱和掩蔽并提升性能退化检出率",
         "c_mechanisms": [
-            "跨核异构原语组合：允许各后台核同时施加不同通道原语，防止同构搜索坍缩",
-            "双工作点对比补全：60% 原语分组并行演化 + 40% 未饱和双核工作点单参数对比",
-            "三相配对原子栅栏：单轮连续配对测量 Solo、后台空转开销 O 与并发 Co-Run",
+            "跨核异构干扰组合：允许各后台核同时施加不同共享资源干扰，防止同构搜索坍缩",
+            "双工作点对比采样：60% 分组并行演化 + 40% 未饱和双核工作点单参数对比",
+            "三相配对原子栅栏：单轮连续配对测量单核基线、同步开销与多核并发耗时",
         ],
         "analysis_metrics": [
-            "20 项 C_LLC 归一化可观测场景覆盖率与参数掩蔽率",
+            "按 LLC 容量归一化的存储通道覆盖率与参数掩蔽率",
             "净干扰延迟 ΔT 去极值配对 t 检验",
-            "一阶减速强度“倒 U 型诊断甜点区”分析",
+            "减速强度区间与访存变更检出率分布对比",
         ],
         "tune_mode": "mucotest_suite",
         "accent_color": "#059669",
@@ -255,15 +255,15 @@ def compute_slow_and_steady_stats(rounds_data: list[dict[str, Any]]) -> dict[str
 
 
 CHANNEL_LABELS: dict[str, str] = {
-    "cache": "共享 LLC 缓存驱逐",
-    "memory": "主存连续带宽流",
-    "row_buffer": "DRAM 双数组跨行冲突",
-    "tlb": "MMU 页表遍历竞争",
-    "ss_ptr_chase": "反预取随机指针追踪",
-    "bus_coherency": "跨核一致性原子总线锁",
-    "tim_duty_mixer": "占空比步进通道混合器",
-    "asm_micro": "ARM64 内联汇编微架构直驱",
-    "custom_c": "自定义 C 访存通道",
+    "cache": "共享缓存写入干扰",
+    "memory": "主存连续带宽干扰",
+    "row_buffer": "DRAM 跨行访问冲突",
+    "tlb": "TLB 跨页表访问",
+    "ss_ptr_chase": "随机链表指针访存",
+    "bus_coherency": "多核原子锁总线争用",
+    "tim_duty_mixer": "占空比可调混合访存",
+    "asm_micro": "缓存行强制刷回 (ARM64)",
+    "custom_c": "自定义 C 干扰程序",
 }
 
 
@@ -313,17 +313,17 @@ def compute_pmu_resource_topology(
     by_cid = {int(c.get("core_id", i + 1)): c for i, c in enumerate(interferers)}
     max_cid = max([3, vcid, *by_cid.keys()])
     prim_short_cn = {
-        "cache": "缓存驱逐",
-        "memory": "主存带宽流",
-        "row_buffer": "跨行交换",
-        "tlb": "页表遍历",
-        "ss_ptr_chase": "反预取指针链",
-        "bus_coherency": "原子总线锁",
-        "tim_duty_mixer": "占空比混合",
-        "asm_micro": "ASM内联汇编",
-        "custom_c": "自定义 C",
-        "real_prog": "真实基准共跑",
-        "shell_cmd": "板端真实进程",
+        "cache": "缓存写入",
+        "memory": "内存带宽",
+        "row_buffer": "DRAM跨行",
+        "tlb": "TLB跨页",
+        "ss_ptr_chase": "随机指针",
+        "bus_coherency": "原子锁争用",
+        "tim_duty_mixer": "占空比访存",
+        "asm_micro": "缓存行刷回",
+        "custom_c": "自定义程序",
+        "real_prog": "真实程序共跑",
+        "shell_cmd": "板端可执行进程",
     }
 
     prim_counts: dict[str, int] = {}
@@ -334,7 +334,7 @@ def compute_pmu_resource_topology(
                 {
                     "id": f"cpu{cid}",
                     "label": f"CPU {cid}",
-                    "sub": "受测主核 (Victim SI)",
+                    "sub": "★被测主核",
                     "kind": "SI",
                     "active": True,
                     "workload": victim_kind,
@@ -1188,7 +1188,7 @@ def build_multicore_timing_profile(
         },
         {
             "channel_id": "dram_row",
-            "channel_name": "DRAM 存储体行缓冲激活 (ACT/PRE)",
+            "channel_name": "DRAM 存储体跨行激活与预充电",
             "victim_solo_rate": 3.1,
             "stressor_injected_rate": round(19.8 * max(1, active_bg_n), 1),
             "combined_corun_rate": round(3.1 + 18.4 * max(1, active_bg_n), 1),
@@ -1198,7 +1198,7 @@ def build_multicore_timing_profile(
         },
         {
             "channel_id": "bus_snoop",
-            "channel_name": "一致性互连总线窥探与仲裁 (bus₁)",
+            "channel_name": "片上一致性互连总线监听与仲裁",
             "victim_solo_rate": 11.2,
             "stressor_injected_rate": round(22.0 * max(1, active_bg_n), 1),
             "combined_corun_rate": round(11.2 + 19.5 * max(1, active_bg_n), 1),
@@ -1208,7 +1208,7 @@ def build_multicore_timing_profile(
         },
         {
             "channel_id": "mmu_tlb",
-            "channel_name": "MMU 页表遍历队列 (dTLB Page Walk)",
+            "channel_name": "TLB 页表缓存与硬件页表遍历",
             "victim_solo_rate": 0.45,
             "stressor_injected_rate": round(5.6 * max(1, active_bg_n), 2),
             "combined_corun_rate": round(0.45 + 5.1 * max(1, active_bg_n), 2),
@@ -1282,7 +1282,7 @@ def generate_academic_export_tables(analysis: dict[str, Any], board_title: str =
         "\\resizebox{\\columnwidth}{!}{%",
         "\\begin{tabular}{llccccc}",
         "\\toprule",
-        "\\textbf{Framework / Config} & \\textbf{Channel Mode} & \\textbf{Cores} & \\textbf{Mean $IF$} & \\textbf{$P_{95}$ $IF$ (RTAS'20)} & \\textbf{Net $\\Delta T\\%$} & \\textbf{CV\\%} \\\\",
+        "\\textbf{Interference Config} & \\textbf{Channel Mode} & \\textbf{Cores} & \\textbf{Mean $IF$} & \\textbf{$P_{95}$ $IF$} & \\textbf{Net $\\Delta T\\%$} & \\textbf{CV\\%} \\\\",
         "\\midrule",
     ]
     for r in rows[:8]:
@@ -1317,9 +1317,8 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
     two_llc = llc_kb * 2
 
     channel_records = [
-        # 1-core Single-Channel Unit Baselines (TIM Step 1)
         {
-            "label": "TIM-Single-1C: Cache 写驱逐 (1×LLC)",
+            "label": "单核单通道: 共享缓存写入 (1×LLC)",
             "interferers": [{"core_id": 1, "enabled": True, "primitive": "cache", "working_set_kb": llc_kb, "stride_bytes": 64, "access_mode": "write"}],
             "slowdown": 1.24,
             "p95_slowdown": 1.27,
@@ -1327,7 +1326,7 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
             "cv_pct": 0.92,
         },
         {
-            "label": "TIM-Single-1C: Memory 带宽流 (2×LLC)",
+            "label": "单核单通道: 主存连续带宽写入 (2×LLC)",
             "interferers": [{"core_id": 1, "enabled": True, "primitive": "memory", "working_set_kb": two_llc, "stride_bytes": 64, "access_mode": "write"}],
             "slowdown": 1.31,
             "p95_slowdown": 1.35,
@@ -1335,7 +1334,7 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
             "cv_pct": 1.15,
         },
         {
-            "label": "TIM-Single-1C: Row-Buffer 双数组跨行冲突",
+            "label": "单核单通道: DRAM 跨行访问冲突",
             "interferers": [{"core_id": 1, "enabled": True, "primitive": "row_buffer", "working_set_kb": two_llc, "stride_bytes": 8192, "access_mode": "random"}],
             "slowdown": 1.29,
             "p95_slowdown": 1.34,
@@ -1343,7 +1342,7 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
             "cv_pct": 1.28,
         },
         {
-            "label": "TIM-Single-1C: TLB 512页跨页遍历",
+            "label": "单核单通道: TLB 512页跨页表访问",
             "interferers": [{"core_id": 1, "enabled": True, "primitive": "tlb", "working_set_kb": 2048, "stride_bytes": 4096, "access_mode": "read_write"}],
             "slowdown": 1.18,
             "p95_slowdown": 1.21,
@@ -1351,7 +1350,7 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
             "cv_pct": 0.88,
         },
         {
-            "label": "S&S-Single-1C: 反预取随机指针追踪 Enemy",
+            "label": "单核单通道: 随机链表指针访存",
             "interferers": [{"core_id": 1, "enabled": True, "primitive": "ss_ptr_chase", "working_set_kb": two_llc, "stride_bytes": 64, "access_mode": "read_write"}],
             "slowdown": 1.36,
             "p95_slowdown": 1.41,
@@ -1359,16 +1358,15 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
             "cv_pct": 1.04,
         },
         {
-            "label": "TIM-Single-1C: 跨核一致性原子总线锁",
+            "label": "单核单通道: 多核原子锁总线争用",
             "interferers": [{"core_id": 1, "enabled": True, "primitive": "bus_coherency", "working_set_kb": half_llc, "stride_bytes": 64, "access_mode": "read_write"}],
             "slowdown": 1.22,
             "p95_slowdown": 1.26,
             "net_pct": 21.3,
             "cv_pct": 1.12,
         },
-        # 3-Core Homogeneous Single-Channel Stress (PolyRhythm / TIM Homogeneous)
         {
-            "label": "PolyRhythm-Homo-3C: 3×Cache 连续写风暴",
+            "label": "三核同构满载: 共享缓存连续写入",
             "interferers": [
                 {"core_id": 1, "enabled": True, "primitive": "cache", "working_set_kb": llc_kb, "stride_bytes": 64, "access_mode": "write"},
                 {"core_id": 2, "enabled": True, "primitive": "cache", "working_set_kb": llc_kb, "stride_bytes": 64, "access_mode": "write"},
@@ -1380,7 +1378,7 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
             "cv_pct": 1.35,
         },
         {
-            "label": "PolyRhythm-Homo-3C: 3×Memory 总线饱和写流",
+            "label": "三核同构满载: 主存连续带宽写入",
             "interferers": [
                 {"core_id": 1, "enabled": True, "primitive": "memory", "working_set_kb": two_llc, "stride_bytes": 64, "access_mode": "write"},
                 {"core_id": 2, "enabled": True, "primitive": "memory", "working_set_kb": two_llc, "stride_bytes": 64, "access_mode": "write"},
@@ -1391,9 +1389,8 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
             "net_pct": 64.8,
             "cv_pct": 1.62,
         },
-        # Combined Multi-Channel Contention (TIM Step 2 / MuCoTest / Slow & Steady Hetero)
         {
-            "label": "TIM+MuCoTest 三通道异构耦合 (Cache + RowBuffer + TLB)",
+            "label": "三核异构组合: 缓存写入 + DRAM跨行 + TLB跨页",
             "interferers": [
                 {"core_id": 1, "enabled": True, "primitive": "cache", "working_set_kb": llc_kb, "stride_bytes": 64, "access_mode": "write"},
                 {"core_id": 2, "enabled": True, "primitive": "row_buffer", "working_set_kb": two_llc, "stride_bytes": 8192, "access_mode": "random"},
@@ -1405,7 +1402,7 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
             "cv_pct": 1.24,
         },
         {
-            "label": "S&S+PolyRhythm 复合高压 (PtrChase + RowBuffer + Coherency)",
+            "label": "三核高压组合: 随机指针 + DRAM跨行 + 原子锁争用",
             "interferers": [
                 {"core_id": 1, "enabled": True, "primitive": "ss_ptr_chase", "working_set_kb": two_llc, "stride_bytes": 64, "access_mode": "read_write"},
                 {"core_id": 2, "enabled": True, "primitive": "row_buffer", "working_set_kb": two_llc, "stride_bytes": 16384, "access_mode": "random"},
@@ -1417,7 +1414,7 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
             "cv_pct": 1.48,
         },
         {
-            "label": "总线过饱和掩蔽组 (2×Memory 饱和写 + Cache 步长变化)",
+            "label": "总线过饱和对照: 双核主存满带宽 + 缓存步长变化",
             "interferers": [
                 {"core_id": 1, "enabled": True, "primitive": "memory", "working_set_kb": two_llc, "stride_bytes": 64, "access_mode": "write"},
                 {"core_id": 2, "enabled": True, "primitive": "memory", "working_set_kb": two_llc, "stride_bytes": 64, "access_mode": "write"},
@@ -1429,7 +1426,7 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
             "cv_pct": 1.55,
         },
         {
-            "label": "MuCoTest 双核未饱和高灵敏基准点 (In-LLC Cache + ReadStream)",
+            "label": "双核未饱和高灵敏点: 半缓存写入 + 主存只读流",
             "interferers": [
                 {"core_id": 1, "enabled": True, "primitive": "cache", "working_set_kb": half_llc, "stride_bytes": 64, "access_mode": "write"},
                 {"core_id": 2, "enabled": True, "primitive": "memory", "working_set_kb": two_llc, "stride_bytes": 64, "access_mode": "read"},
@@ -1472,8 +1469,8 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
     framework_comparison = [
         {
             "key": "polyrhythm_ga",
-            "name": "同构多通道遗传寻优 (GA)",
-            "venue": "参考 PolyRhythm",
+            "name": "全核同构峰值压力搜索",
+            "venue": "备注：同构遗传搜索",
             "observable_cov_pct": 70.0,
             "masking_pct": 37.5,
             "p95_peak_slowdown": 2.01,
@@ -1483,8 +1480,8 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
         },
         {
             "key": "slow_steady_sa",
-            "name": "反预取指针追踪 + 模拟退火 (SA)",
-            "venue": "参考 Slow & Steady",
+            "name": "随机指针访存 + 模拟退火搜索",
+            "venue": "备注：反预取退火搜索",
             "observable_cov_pct": 75.0,
             "masking_pct": 25.0,
             "p95_peak_slowdown": 1.98,
@@ -1494,8 +1491,8 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
         },
         {
             "key": "tim_channel_mixer",
-            "name": "单/多通道隔离与混合耦合矩阵",
-            "venue": "参考 TIM",
+            "name": "单通道隔离与多通道叠加对比",
+            "venue": "备注：通道递进分析",
             "observable_cov_pct": 85.0,
             "masking_pct": 12.5,
             "p95_peak_slowdown": 1.94,
@@ -1505,14 +1502,14 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
         },
         {
             "key": "mucotest_suite",
-            "name": "分组并行演化 + 未饱和对比补全",
-            "venue": "本平台融合套件",
+            "name": "多通道分组演化 + 未饱和对比",
+            "venue": "平台默认组合搜索",
             "observable_cov_pct": 95.0,
             "masking_pct": 0.0,
             "p95_peak_slowdown": 2.04,
             "regression_detect_pct": 72.73,
             "mitigation_detect_pct": 100.0,
-            "strength": "以原语分组演化 + 未饱和双工作点单参数对比 + 三核配额贪心优选兼顾峰值压力与缺陷诊断灵敏度",
+            "strength": "以多通道分组演化 + 未饱和双工作点单参数对比 + 跨核配额优选兼顾峰值压力与缺陷诊断灵敏度",
         },
     ]
 

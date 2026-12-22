@@ -183,7 +183,7 @@ const meta = computed<VisualMeta>(() => {
   switch (props.primitive) {
     case 'asm_micro':
       return {
-        title: 'ARMv8-A 内联汇编微架构直驱 (dc civac / ldaxr+stlxr / stnp) 图',
+        title: '缓存行强制刷回 (ARM64) 结构图',
         badge: `${ws} KiB · 步长 ${st}B · ${rw === 'read_write' ? 'LL/SC 独占锁' : rw === 'random' ? 'STNP+CIVAC' : rw === 'read' ? 'LDR+ISHLD' : 'STR+DC CIVAC'}`,
         accent: '#475569',
         geometrySummary: `绕过 C 编译器优化层，直接发射 ARMv8-A 缓存维护与独占同步汇编指令，步长 +${st}B，占空比 ${duty}%`,
@@ -218,7 +218,7 @@ const meta = computed<VisualMeta>(() => {
 
     case 'cache':
       return {
-        title: '共享 LLC 缓存集驱逐与脏行回写机理图',
+        title: '共享缓存写入干扰结构图',
         badge: `${ws} KiB (${wsRatio.value}×LLC) · 步长 ${st}B`,
         accent: '#2b4c7e',
         geometrySummary: `按 +${st}B 步长循环扫掠 ${touchedLines.value} 条缓存行，覆盖工作集约 ${wsRatio.value}×C_LLC`,
@@ -247,7 +247,7 @@ const meta = computed<VisualMeta>(() => {
 
     case 'memory':
       return {
-        title: '超 LLC 主存连续带宽流与控制器队列阻塞图',
+        title: '主存连续带宽干扰结构图',
         badge: `${ws} KiB (${wsRatio.value}×LLC) · ${rw === 'read' ? '连续读流' : '连续写流'}`,
         accent: '#3b5f8f',
         geometrySummary: `顺序穿透 ${ws} KiB 大缓冲区（超出 LLC 容量），产生高密连续突发主存事务`,
@@ -276,11 +276,11 @@ const meta = computed<VisualMeta>(() => {
 
     case 'row_buffer':
       return {
-        title: '双数组同 Bank 跨行交替寻址与预充电冲突图',
+        title: 'DRAM 跨行访问冲突结构图',
         badge: `双半区 ${ws} KiB · 跨行步长 ${Math.max(st, 8192)}B`,
         accent: '#5a6b82',
         geometrySummary: `将缓冲区拆为前后两半区 (buf[off] 与 buf[half+off])，以 ≥8KiB 行距乒乓交替读写`,
-        targetSummary: 'DRAM 同 Bank 单行缓冲器 (Sense Amplifier Row Buffer) + 预充电状态机',
+        targetSummary: 'DRAM 同存储体行缓冲器与预充电控制器',
         impactSummary: '每次交替访问迫使 DRAM 关闭当前激活行 (PRECHARGE t_RP) 并重新开行 (ACTIVATE t_RCD)，延迟翻 ~4 倍',
         codeLines: [
           { tag: '①', text: `size_t half = len / 2; // 拆分 A/B 双数组映射至同 Bank 不同 DRAM 行` },
@@ -301,7 +301,7 @@ const meta = computed<VisualMeta>(() => {
 
     case 'tlb':
       return {
-        title: '4KiB 跨物理页稀疏跳跃与 MMU 多级页表遍历图',
+        title: 'TLB 跨页表访问结构图',
         badge: `跨越 ${touchedPages.value} 个 4KiB 页 (${ws} KiB)`,
         accent: '#4c5d7a',
         geometrySummary: `固定以 +4096B (一页) 为步长跳跃访问，每页仅触碰首条缓存行，瞬时覆盖 ${touchedPages.value} 张页表项`,
@@ -324,7 +324,7 @@ const meta = computed<VisualMeta>(() => {
 
     case 'ss_ptr_chase':
       return {
-        title: '反硬件预取伪随机单环指针追踪 (MLP=1 依赖链) 图',
+        title: '随机链表指针访存结构图',
         badge: `${Math.max(16, Math.round((ws * 1024) / 64))} 节点洗牌闭环 · 规避预取器`,
         accent: '#6b5b4b',
         geometrySummary: '初始化期用 Knuth 洗牌将 64B 槽位连成随机单环，运行期严格按 p = *(void **)p 解引用追踪',
@@ -341,14 +341,14 @@ const meta = computed<VisualMeta>(() => {
         asmLines: [
           { tag: '①', text: `mov   w7, #0 ; mov w8, #4096  // [PARAM] working_set=${ws}KiB 随机环` },
           { tag: '②', text: `.L_chase: lsl x9, x7, #6      // byte_off = cur * 64` },
-          { tag: '③', text: `ldr   w7, [x0, x9]            // 串行地址依赖 MLP=1，击穿硬件预取` },
+          { tag: '③', text: `ldr   w7, [x0, x9]            // 串行地址依赖，抑制硬件顺序预取` },
           { tag: '', text: `subs  w8, w8, #1 ; b.ne .L_chase` },
         ],
       }
 
     case 'bus_coherency':
       return {
-        title: '跨核共享缓存行原子读改写与一致性窥探风暴图',
+        title: '多核原子锁总线争用结构图',
         badge: `64B 对齐共享环 · MOESI 窥探广播`,
         accent: '#3d6278',
         geometrySummary: '多核同时对全局共享 64B 对齐数组执行 ACQ_REL 原子加，叠加私有工作集扫掠',
@@ -371,7 +371,7 @@ const meta = computed<VisualMeta>(() => {
 
     case 'tim_duty_mixer':
       return {
-        title: `占空比步进 (${duty}%) 三通道时分耦合混合器图`,
+        title: `占空比可调混合访存 (${duty}%) 结构图`,
         badge: `PWM 激活占空比 ${duty}% · 三通道时分交织`,
         accent: '#3d6b66',
         geometrySummary: `在每个微周期内前 ${duty}% 时间分片依次注入「缓存脏写 + 8KiB 跨行 + 4KiB 跨页」，后 ${100 - duty}% 静默休眠`,
@@ -440,14 +440,14 @@ const meta = computed<VisualMeta>(() => {
             :class="{ active: diagramTab === 'cfg' }"
             @click="diagramTab = 'cfg'"
           >
-            CFG 控制流与区域图 (Fig.1)
+            控制流与循环结构图
           </button>
           <button
             type="button"
             :class="{ active: diagramTab === 'hw' }"
             @click="diagramTab = 'hw'"
           >
-            微架构访存机理与汇编
+            访存路径与汇编代码
           </button>
         </div>
         <span class="icv-param-badge">{{ meta.badge }}</span>

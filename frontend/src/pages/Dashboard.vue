@@ -126,9 +126,9 @@ onMounted(fetchOverview)
         </div>
         <div class="rvs-tip-pop">
           <strong>历史实验归档构成</strong>
-          <div class="rvs-tip-row"><span>逐核单次精测</span><span>{{ contentionCount }} 组</span></div>
-          <div class="rvs-tip-row"><span>批量矩阵批跑</span><span>{{ batchCount }} 批</span></div>
-          <div class="rvs-tip-row"><span>自动调参套件</span><span>{{ tuneCount }} 项</span></div>
+          <div class="rvs-tip-row"><span>单次干扰测试</span><span>{{ contentionCount }} 组</span></div>
+          <div class="rvs-tip-row"><span>批量干扰测试</span><span>{{ batchCount }} 批</span></div>
+          <div class="rvs-tip-row"><span>最坏干扰搜索</span><span>{{ tuneCount }} 项</span></div>
         </div>
       </div>
 
@@ -223,7 +223,7 @@ onMounted(fetchOverview)
               串口终端
             </router-link>
             <router-link :to="{ path: '/contention', query: { tab: 'batch' } }" class="btn-card">
-              批量批跑
+              批量干扰测试
             </router-link>
           </div>
         </div>

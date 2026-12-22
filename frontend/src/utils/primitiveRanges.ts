@@ -236,7 +236,7 @@ export function getPrimitiveParamSpec(
 
   switch (primitive) {
     case 'cache':
-      title = 'Cache 共享缓存写替换'
+      title = '共享缓存写入干扰'
       wsDefault = llc
       wsDefaultLabel = `${llc} KiB (1×LLC)`
       wsRecText = `★推荐 ${llc} KiB (0.5×~2×LLC: ${hLlc}~${dLlc} KiB)`
@@ -250,7 +250,7 @@ export function getPrimitiveParamSpec(
       break
 
     case 'memory':
-      title = 'Memory 内存连续带宽流'
+      title = '主存连续带宽干扰'
       wsDefault = dLlc
       wsDefaultLabel = `${dLlc} KiB (2×LLC)`
       wsRecText = `★推荐 ${dLlc}~${q4Llc} KiB (≥2×LLC 穿透末级缓存)`
@@ -274,7 +274,7 @@ export function getPrimitiveParamSpec(
       break
 
     case 'row_buffer':
-      title = 'DRAM 行缓冲冲突 (Row Buffer)'
+      title = 'DRAM 跨行访问冲突'
       wsMin = 256
       wsDefault = dLlc
       wsDefaultLabel = `${dLlc} KiB (2×LLC 双半区)`
@@ -298,7 +298,7 @@ export function getPrimitiveParamSpec(
       break
 
     case 'tlb':
-      title = 'TLB 跨页访问 (Page Walk)'
+      title = 'TLB 跨页表访问'
       wsMin = 256
       wsDefault = Math.max(2048, dLlc)
       wsDefaultLabel = `${Math.max(2048, dLlc)} KiB (${Math.round(Math.max(2048, dLlc) / 4)}页)`
@@ -323,7 +323,7 @@ export function getPrimitiveParamSpec(
       break
 
     case 'ss_ptr_chase':
-      title = '随机链表指针追逐 (Pointer Chasing)'
+      title = '随机链表指针访存'
       wsDefault = llc
       wsDefaultLabel = `${llc} KiB (${Math.round((llc * 1024) / 64)}节点)`
       wsRecText = `★推荐 ${llc}~${dLlc} KiB (1×LLC 测缓存延迟，2×LLC 测主存串行缺失)`
@@ -335,21 +335,21 @@ export function getPrimitiveParamSpec(
       strideDefault = 64
       strideDefaultLabel = '固定 64 B (单环槽位)'
       strideRecText = '★固定 64 B (每条缓存行 1 个指针槽位，实际跳转跨度由随机洗牌单环决定)'
-      strideNote = '因下一地址依赖当前解引用 p = ring[p] (MLP=1)，硬件步长预取器完全失效'
+      strideNote = '因下一地址依赖当前解引用 p = ring[p]，硬件步长预取器完全失效'
       stridePresets = [64]
       modeDefault = 'random'
       modeDefaultLabel = 'RANDOM (随机追踪+脏写)'
       modeRangeText = 'random / read_write / write / read'
       modeOptions = [
-        { value: 'random', label: '★ RANDOM (单环随机追踪 + 邻字脏写回)', recommended: true },
+        { value: 'random', label: '★ RANDOM (单环随机访存 + 邻字脏写回)', recommended: true },
         { value: 'read_write', label: 'RMW (单环解引用 + 缓存行读改写)' },
         { value: 'write', label: 'WRITE (单环解引用 + 写回)' },
-        { value: 'read', label: 'READ (纯串行只读解引用 MLP=1)' },
+        { value: 'read', label: 'READ (纯串行只读链表解引用)' },
       ]
       break
 
     case 'bus_coherency':
-      title = '多线程原子操作与缓存一致性'
+      title = '多核原子锁总线争用'
       wsDefault = hLlc
       wsDefaultLabel = `${hLlc} KiB (0.5×LLC + 共享环)`
       wsRecText = `★推荐 ${hLlc}~${llc} KiB (保留在 LLC 内高频触发跨核 CCI/DSU 窥探广播)`
@@ -372,7 +372,7 @@ export function getPrimitiveParamSpec(
       break
 
     case 'tim_duty_mixer':
-      title = '按占空比混合访存 (Duty Cycle)'
+      title = '占空比可调混合访存'
       wsDefault = dLlc
       wsDefaultLabel = `${dLlc} KiB (2×LLC 复合区)`
       wsRecText = `★推荐 ${dLlc} KiB (同时覆盖 LLC 容量 + DRAM 跨行 + 4KiB 跨页)`
@@ -397,7 +397,7 @@ export function getPrimitiveParamSpec(
       break
 
     case 'asm_micro':
-      title = 'ARM64 缓存行刷新汇编 (dc civac)'
+      title = '缓存行强制刷回 (ARM64)'
       wsDefault = llc
       wsDefaultLabel = `${llc} KiB (1×LLC 缓存刷新)`
       wsRecText = `★推荐 ${hLlc}~${dLlc} KiB (dc civac 指令直接将缓存行写回并失效至主存)`
@@ -423,7 +423,7 @@ export function getPrimitiveParamSpec(
 
     case 'custom_c':
     default:
-      title = '自定义 C / 内联汇编代码'
+      title = '自定义 C 干扰程序'
       wsMin = 16
       wsMax = 16384
       wsStep = 64

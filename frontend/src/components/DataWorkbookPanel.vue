@@ -70,7 +70,7 @@ const colGroups = ref({
 })
 
 const selectedUids = ref<string[]>([])
-const batchGroupInput = ref<string>('RQ1-通道正交')
+const batchGroupInput = ref<string>('多通道对比')
 const batchNoteInput = ref<string>('')
 
 // 单行详情/批注编辑抽屉
@@ -99,15 +99,15 @@ const exportFormat = ref<'csv' | 'latex' | 'markdown' | 'python' | 'json'>('late
 
 const channelLabels: Record<string, string> = {
   hetero: '多核异构组合',
-  cache: 'Cache 缓存写替换',
-  memory: 'Memory 内存带宽流',
-  row_buffer: 'DRAM 行缓冲冲突',
-  tlb: 'TLB 跨页访问',
-  ss_ptr_chase: '随机指针追逐',
-  bus_coherency: '一致性原子锁',
-  tim_duty_mixer: '按占空比混合访存',
-  asm_micro: 'ARM64 缓存刷新汇编',
-  custom_c: '自定义 C 代码',
+  cache: '共享缓存写入干扰',
+  memory: '主存连续带宽干扰',
+  row_buffer: 'DRAM 跨行访问冲突',
+  tlb: 'TLB 跨页表访问',
+  ss_ptr_chase: '随机链表指针访存',
+  bus_coherency: '多核原子锁总线争用',
+  tim_duty_mixer: '占空比可调混合访存',
+  asm_micro: '缓存行强制刷回 (ARM64)',
+  custom_c: '自定义 C 干扰程序',
   idle: '无后台干扰',
 }
 

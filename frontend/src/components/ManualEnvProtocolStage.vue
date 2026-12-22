@@ -100,20 +100,34 @@ function handleHeaderToggle(num: number) {
   emit('select-step', num)
 }
 
+const PRIM_TILE_SHORT: Record<string, string> = {
+  cache: '缓存写入',
+  memory: '内存带宽',
+  row_buffer: 'DRAM跨行',
+  tlb: 'TLB跨页',
+  ss_ptr_chase: '随机指针',
+  bus_coherency: '原子锁争用',
+  tim_duty_mixer: '占空比访存',
+  asm_micro: '缓存行刷回',
+  custom_c: '自定义程序',
+}
+
 const FRAMEWORKS = [
   {
     key: 'mucotest' as const,
-    name: '多通道混合干扰 (MuCoTest)',
-    venue: 'ISSTA 参考方法',
+    name: '多通道异构混合干扰',
+    venue: '多通道防饱和组合',
+    remark: '备注：参考 MuCoTest 跨通道异构防饱和测试思路',
     metric: 'ΔT = T_corun − O − T_solo',
-    coresTag: '1 被测核 + 3 核不同资源干扰 (LLC + DRAM行 + TLB)',
-    tags: ['多通道组合干扰', '避免总线堵死失真', '6 轮配对去极值'],
+    coresTag: '1 被测核 + 3 核不同资源干扰 (缓存 + DRAM跨行 + TLB)',
+    tags: ['多通道组合干扰', '避免总线过早堵死', '6 轮配对去极值'],
     tuneMode: 'mucotest_suite',
   },
   {
     key: 'tim' as const,
-    name: '单通道隔离与占空比调节 (TIM)',
-    venue: 'RTAS 参考方法',
+    name: '单通道隔离与占空比测试',
+    venue: '单资源解耦与占空比控制',
+    remark: '备注：参考 TIM 单通道隔离与多通道耦合分析思路',
     metric: 'η = ΔT_comb / ΣΔT_single',
     coresTag: '单通道逐一测试 → 75% 占空比多核叠加',
     tags: ['单资源独立影响测试', '占空比控制带宽比例', '多通道叠加对比'],
@@ -121,8 +135,9 @@ const FRAMEWORKS = [
   },
   {
     key: 'polyrhythm' as const,
-    name: '全核满载峰值压力 (PolyRhythm)',
-    venue: 'RTSS 参考方法',
+    name: '全核同构满载极限压测',
+    venue: '同构满载最坏耗时测试',
+    remark: '备注：参考 PolyRhythm 多核同构峰值压力搜索思路',
     metric: 'IF_max = max(T_corun) / T_solo',
     coresTag: '1 被测核 + 3 核 100% 满载同构压力',
     tags: ['后台核满载施压', '观测实测最坏耗时上界', '100% 占空比'],
@@ -130,8 +145,9 @@ const FRAMEWORKS = [
   },
   {
     key: 'slow_steady' as const,
-    name: '随机访存与尾延迟稳定性 (Slow & Steady)',
-    venue: 'RTAS 参考方法',
+    name: '随机指针与长尾延迟测试',
+    venue: '反预取访存与分位数检验',
+    remark: '备注：参考 Slow & Steady 反预取指针访存与分位数置信区间方法',
     metric: 'P95 减速比 · 95% 置信区间 ≤ 5%',
     coresTag: '随机链表指针访存 + 10 轮采样',
     tags: ['绕过硬件顺序预取', '检验 P95 尾延迟稳定性', '10 轮采样'],
@@ -139,8 +155,9 @@ const FRAMEWORKS = [
   },
   {
     key: 'real_corun' as const,
-    name: '多任务真实程序共跑',
-    venue: '真实应用共运行',
+    name: '多核真实业务程序共跑',
+    venue: '真实应用程序并发共运行',
+    remark: '',
     metric: 'Slack = D_max − WCET',
     coresTag: '各核均运行真实 C 测试程序并发执行',
     tags: ['全核真实应用程序', '任意核可设为被测核', '评估真实共跑减速'],
@@ -193,8 +210,8 @@ const allPhysicalCores = computed(() => {
       const shortLoad = !en
         ? '静默'
         : sMode === 'real'
-          ? ic?.real_prog_label || '真实程序'
-          : pr
+          ? (ic?.real_prog_label || '真实程序').split(' ')[0]
+          : PRIM_TILE_SHORT[pr] || pr
       arr.push({
         coreId: cid,
         role: (en ? 'interferer' : 'idle') as 'interferer' | 'idle',
@@ -221,75 +238,75 @@ const topVerifiedPrograms = computed(() => {
 })
 
 const SYNTHETIC_PROBES = [
-  { key: 'ss_ptr_chase', name: '随机指针环探针 (ss_ptr_chase)', target: 'LLC MSHR 缺失队列与访存延迟（抑制预取）' },
-  { key: 'cache', name: '共享缓存替换探针 (cache)', target: 'Shared LLC 组相联容量替换敏感度' },
-  { key: 'tlb', name: '跨页地址转换探针 (tlb)', target: 'L1/L2 dTLB 与硬件页表遍历延迟' },
-  { key: 'row_buffer', name: 'DRAM 行冲突探针 (row_buffer)', target: 'DRAM 同 Bank 跨行激活延迟' },
-  { key: 'memory', name: '连续带宽流探针 (memory)', target: '片上内存控制器读写队列吞吐' },
-  { key: 'asm_micro', name: '缓存行刷回探针 (dc civac)', target: 'ARM64 显式脏缓存行刷回延迟' },
+  { key: 'ss_ptr_chase', name: '随机链表指针探针', target: '共享缓存缺失队列与访存延迟（抑制硬件预取）' },
+  { key: 'cache', name: '共享缓存写入探针', target: '共享末级缓存组相联容量替换敏感度' },
+  { key: 'tlb', name: 'TLB 跨页访问探针', target: 'TLB 页表缓存与硬件页表遍历延迟' },
+  { key: 'row_buffer', name: 'DRAM 跨行延迟探针', target: 'DRAM 同存储体跨行激活与预充电延迟' },
+  { key: 'memory', name: '主存连续带宽探针', target: '片上内存控制器读写队列吞吐' },
+  { key: 'asm_micro', name: '缓存行强制刷回探针', target: 'ARM64 显式脏缓存行刷回主存延迟' },
 ]
 
 const BOTTLENECK_CHANNELS = computed(() => [
   {
     id: 'llc',
-    short: '共享 LLC 缓存',
-    hw: `Shared LLC 容量与脏回写 (${props.llcKb}KiB)`,
+    short: '共享末级缓存',
+    hw: `共享末级缓存容量与脏行回写 (${props.llcKb}KiB)`,
     synthetics: [
-      { key: 'cache', label: 'Cache 连续脏写替换', brief: `1×LLC (${props.llcKb}K) · 64B 步长连续写` },
-      { key: 'asm_micro', label: 'ARM64 dc civac 缓存行刷回', brief: '显式指令强制脏缓存行写回主存' },
+      { key: 'cache', label: '共享缓存写入干扰', brief: `1×LLC (${props.llcKb}K) · 64B 步长连续写入` },
+      { key: 'asm_micro', label: '缓存行强制刷回 (ARM64)', brief: '显式指令强制脏缓存行写回主存' },
     ],
     reals: [
-      { key: 'builtin:disparity_sad', label: 'disparity_sad', brief: '立体视觉窗口规约 · 高频 LLC 读写' },
-      { key: 'builtin:stencil_conv2d', label: 'stencil_conv2d', brief: '二维卷积模板 · 缓存行空间复用争用' },
+      { key: 'builtin:disparity_sad', label: '双目视差滑窗计算', brief: '立体视觉窗口规约 · 高频共享缓存读写' },
+      { key: 'builtin:stencil_conv2d', label: '二维图像卷积滤波', brief: '二维卷积模板 · 缓存行空间复用争用' },
     ],
   },
   {
     id: 'dram',
     short: 'DRAM 行缓冲',
-    hw: 'DRAM 同 Bank 行缓冲冲突 (Precharge + Activate)',
+    hw: 'DRAM 同存储体跨行冲突 (行预充电 + 重新激活)',
     synthetics: [
-      { key: 'row_buffer', label: 'RowBuffer 跨行冲突访存', brief: `2×LLC (${twoLlc.value}K) · 8192B 跨行随机访问` },
-      { key: 'ss_ptr_chase', label: 'Pointer Chasing 随机单环', brief: '指针依赖链抑制预取，直击缺失延迟' },
+      { key: 'row_buffer', label: 'DRAM 跨行访问冲突', brief: `2×LLC (${twoLlc.value}K) · 8192B 跨行随机访存` },
+      { key: 'ss_ptr_chase', label: '随机链表指针访存', brief: '随机单环指针依赖抑制预取，直击缺失延迟' },
     ],
     reals: [
-      { key: 'builtin:bfs_csr_traverse', label: 'bfs_csr_traverse', brief: '稀疏图广度遍历 · 非规则跨行访存' },
-      { key: 'builtin:btree_cursor_scan', label: 'btree_cursor_scan', brief: 'B-Tree 索引跳转 · 随机行激活争用' },
+      { key: 'builtin:bfs_csr_traverse', label: '稀疏图广度遍历', brief: '稀疏图间接指针遍历 · 非规则跨行访存' },
+      { key: 'builtin:btree_cursor_scan', label: 'B树索引随机查找', brief: '多级索引树下探 · 随机行激活争用' },
     ],
   },
   {
     id: 'tlb',
-    short: 'MMU / dTLB 页表',
-    hw: 'L1/L2 dTLB 页表缓存驱逐与 Page Walk',
+    short: 'TLB 页表缓存',
+    hw: 'TLB 页表缓存替换与硬件页表遍历',
     synthetics: [
-      { key: 'tlb', label: 'TLB 4KiB 跨页步进', brief: '跨越 512~1024 张页面持续触发页表遍历' },
+      { key: 'tlb', label: 'TLB 跨页表访问', brief: '以 4KiB 步长跨越 512~1024 页持续触发页表遍历' },
     ],
     reals: [
-      { key: 'builtin:hash_page_probe', label: 'hash_page_probe', brief: '跨千页稀疏哈希探测 · 高频 dTLB Miss' },
-      { key: 'builtin:wal_page_commit', label: 'wal_page_commit', brief: '页式日志刷写 · 页表与脏页混合压力' },
+      { key: 'builtin:hash_page_probe', label: '跨页哈希表随机探测', brief: '跨千页稀疏哈希探测 · 高频 TLB 缺失' },
+      { key: 'builtin:wal_page_commit', label: '日志页批量内存拷贝', brief: '跨页日志批量拷贝 · 页表与脏页混合压力' },
     ],
   },
   {
     id: 'mc',
-    short: '内存带宽队列',
-    hw: '片上内存控制器带宽队列 (MC FIFO)',
+    short: '主存带宽队列',
+    hw: '片上内存控制器读写队列',
     synthetics: [
-      { key: 'memory', label: 'Memory 超 LLC 顺序带宽流', brief: `≥2×LLC (${twoLlc.value}K) 连续突发流` },
-      { key: 'tim_duty_mixer', label: 'Duty 占空比可调带宽流', brief: '50%~100% 占空比可控带宽占用' },
+      { key: 'memory', label: '主存连续带宽干扰', brief: `≥2×LLC (${twoLlc.value}K) 连续顺序读写流` },
+      { key: 'tim_duty_mixer', label: '占空比可调混合访存', brief: '50%~100% 占空比可调带宽占用' },
     ],
     reals: [
-      { key: 'builtin:packet_dma_stream', label: 'packet_dma_stream', brief: '网络报文流拷贝 · 持续内存带宽压力' },
-      { key: 'builtin:kalman_gemm', label: 'kalman_gemm', brief: '矩阵乘累加流 · 缓存与总线带宽占用' },
+      { key: 'builtin:packet_dma_stream', label: '传感器连续数据流合成', brief: '大工作集连续流合成 · 持续内存带宽压力' },
+      { key: 'builtin:kalman_gemm', label: '状态估计矩阵乘法', brief: '密集矩阵乘累加 · 缓存与总线带宽占用' },
     ],
   },
   {
     id: 'coh',
     short: '一致性互连总线',
-    hw: '多核缓存一致性窥探互连总线',
+    hw: '多核缓存一致性监听与互连总线',
     synthetics: [
-      { key: 'bus_coherency', label: '多线程原子读改写争用', brief: '共享缓存行高频原子锁失效广播' },
+      { key: 'bus_coherency', label: '多核原子锁总线争用', brief: '跨核共享缓存行高频原子读改写失效广播' },
     ],
     reals: [
-      { key: 'builtin:lz_ring_compress', label: 'lz_ring_compress', brief: '环形窗口字典压缩 · 频繁缓存行迁移' },
+      { key: 'builtin:lz_ring_compress', label: '环形缓冲滑动压缩', brief: '环形滑动窗口压缩 · 频繁缓存行读写迁移' },
     ],
   },
 ])
@@ -388,8 +405,11 @@ const stepSummaries = computed<Record<number, string>>(() => {
                   class="mc-link"
                   @click.stop="emit('jump-autotune', fw.tuneMode)"
                 >
-                  进入对应自动调参 →
+                  进入对应最坏干扰搜索 →
                 </button>
+              </div>
+              <div v-if="fw.remark" style="font-size: 11px; color: #64748b; margin-top: 2px">
+                {{ fw.remark }}
               </div>
             </div>
           </div>
@@ -683,7 +703,7 @@ const stepSummaries = computed<Record<number, string>>(() => {
             <button type="button" :class="{ active: injectScope === 'all' }" @click="injectScope = 'all'">铺满干扰核</button>
           </div>
           <button type="button" class="mc-pill primary" @click="emit('apply-hetero-triad')">
-            一键套用三核异构 (LLC+DRAM行+TLB)
+            一键套用三核异构 (缓存+跨行+TLB)
           </button>
         </div>
 

@@ -37,16 +37,35 @@ const onlineBoards = computed(() =>
   (props.boards || []).filter((b) => b.status === 'online' || b.status === 'busy'),
 )
 
+const PROG_SHORT_CN: Record<string, string> = {
+  'builtin:disparity_sad': '双目视差滑窗计算',
+  'builtin:stencil_conv2d': '二维图像卷积滤波',
+  'builtin:kalman_gemm': '状态估计矩阵乘法',
+  'builtin:fft_butterfly': 'FFT频谱蝶形变换',
+  'builtin:bfs_csr_traverse': '稀疏图广度遍历',
+  'builtin:btree_cursor_scan': 'B树索引随机查找',
+  'builtin:hash_page_probe': '跨页哈希表随机探测',
+  'builtin:wal_page_commit': '日志页批量内存拷贝',
+  'builtin:lz_ring_compress': '环形缓冲滑动压缩',
+  'builtin:packet_dma_stream': '传感器连续数据流合成',
+}
+
+function progShortTitle(progKey: string): string {
+  const found = (props.programs || []).find((p) => p.key === progKey)
+  if (found) return found.name.split(' ')[0]
+  return PROG_SHORT_CN[progKey] || progKey.replace('builtin:', '')
+}
+
 const builtinProgOptions = computed(() => {
   const list = (props.programs || []).filter((p) => p.key.startsWith('builtin:'))
   if (list.length) return list
   return [
-    { key: 'builtin:disparity_sad', name: 'disparity_sad' },
-    { key: 'builtin:stencil_conv2d', name: 'stencil_conv2d' },
-    { key: 'builtin:kalman_gemm', name: 'kalman_gemm' },
-    { key: 'builtin:bfs_csr_traverse', name: 'bfs_csr_traverse' },
-    { key: 'builtin:hash_page_probe', name: 'hash_page_probe' },
-    { key: 'builtin:btree_cursor_scan', name: 'btree_cursor_scan' },
+    { key: 'builtin:disparity_sad', name: '双目视差滑窗计算' },
+    { key: 'builtin:stencil_conv2d', name: '二维图像卷积滤波' },
+    { key: 'builtin:kalman_gemm', name: '状态估计矩阵乘法' },
+    { key: 'builtin:bfs_csr_traverse', name: '稀疏图广度遍历' },
+    { key: 'builtin:hash_page_probe', name: '跨页哈希表随机探测' },
+    { key: 'builtin:btree_cursor_scan', name: 'B树索引随机查找' },
   ]
 })
 
@@ -314,10 +333,10 @@ watch(
         <button
           type="button"
           class="mb-btn ghost"
-          title="查看 SLAM 与车载舱驾一体公开研究数据集出处与指标"
+          title="查看公开场景数据集与备注"
           @click="showDatasetsDrawer = !showDatasetsDrawer"
         >
-          公开数据集 ({{ publicDatasets.length }})
+          {{ showDatasetsDrawer ? '▾ 收起备注' : '▸ 数据集备注' }}
         </button>
         <button
           type="button"
@@ -381,39 +400,39 @@ watch(
     <!-- 2. 无框单行数字指标带 -->
     <div v-if="runResult" class="mb-kpi-band">
       <div class="mbk-item">
-        <span>Dataset / Topology</span>
+        <span>任务拓扑</span>
         <strong :title="currentScenarioTpl?.dataset_source">
-          {{ currentScenarioTpl?.topology_kind === 'fork_join' ? 'Fork-Join 跨域汇聚' : '3-Stage 串行流水线' }}
+          {{ currentScenarioTpl?.topology_kind === 'fork_join' ? '跨域分支汇聚' : '三级串行流水线' }}
         </strong>
       </div>
       <div class="mbk-item">
-        <span>Execution Mode</span>
+        <span>运行方式</span>
         <strong class="teal">{{ runResult.exec_mode_label }}</strong>
       </div>
       <div class="mbk-item">
-        <span>Solo E2E Chain</span>
+        <span>单核端到端基线</span>
         <strong class="mono">{{ runResult.e2e_solo_ms.toFixed(2) }} ms</strong>
       </div>
       <div class="mbk-item">
-        <span>Contended E2E Mean</span>
+        <span>并发端到端均值</span>
         <strong class="mono">
           {{ runResult.e2e_corun_ms.toFixed(2) }} ms
           <em>({{ runResult.e2e_if_ratio }}×)</em>
         </strong>
       </div>
       <div class="mbk-item">
-        <span>Worst-Case E2E (HWM)</span>
+        <span>最坏端到端耗时</span>
         <strong class="mono">{{ runResult.e2e_hwm_ms.toFixed(2) }} ms</strong>
       </div>
       <div class="mbk-item">
-        <span>Deadline Slack ({{ editableDeadlineMs }} ms)</span>
+        <span>时限余量 ({{ editableDeadlineMs }} ms)</span>
         <strong class="mono" :class="runResult.deadline_met ? 'ok' : 'danger'">
           {{ runResult.e2e_slack_ms >= 0 ? '+' : '' }}{{ runResult.e2e_slack_ms.toFixed(2) }} ms
-          {{ runResult.deadline_met ? '✓ PASS' : '✗ VIOLATED' }}
+          {{ runResult.deadline_met ? '✓ 达标' : '✗ 超时' }}
         </strong>
       </div>
       <div class="mbk-item">
-        <span>Primary Bottleneck</span>
+        <span>主要瓶颈节点</span>
         <strong class="warn">{{ runResult.bottleneck_stage_id }} (+{{
           stageResultMap.get(runResult.bottleneck_stage_id)?.net_delay_ms.toFixed(2) || '0'
         }} ms)</strong>
@@ -423,10 +442,7 @@ watch(
     <!-- 3. 图示一：交互式多板架构与跨域因果链 DAG 拓扑图 (点击任意节点即可在下方单行调参) -->
     <div class="mb-diagram-zone">
       <div class="mbd-head">
-        <strong>多板硬件映射与跨域因果链拓扑图 (点击节点绑定物理板卡 / 调整争用负载)</strong>
-        <span class="mbd-src" v-if="currentScenarioTpl">
-          Ref: {{ currentScenarioTpl.dataset_source }}
-        </span>
+        <strong>多板节点映射与因果链拓扑图（点击节点可切换绑定开发板与干扰程序）</strong>
       </div>
 
       <svg :viewBox="`0 0 ${dagScene.W} ${dagScene.H}`" class="mb-dag-svg">
@@ -517,13 +533,13 @@ watch(
             {{ nd.boardLabel }}
           </text>
           <text :x="nd.x + nd.w - 10" :y="nd.y + 37.5" text-anchor="end" class="svg-prog-txt">
-            {{ nd.st.prog_key.replace('builtin:', '') }} ({{ nd.st.compile_flags }})
+            {{ progShortTitle(nd.st.prog_key) }} ({{ nd.st.compile_flags }})
           </text>
 
           <!-- 4 核微缩负载示意格 (C0 受测 + C1..C3 并发背景负载) -->
           <g :transform="`translate(${nd.x + 12}, ${nd.y + 47})`">
             <rect x="0" y="0" width="54" height="15" rx="2" fill="#2f5568" />
-            <text x="27" y="10.5" text-anchor="middle" class="svg-core-pill">C0 Victim</text>
+            <text x="27" y="10.5" text-anchor="middle" class="svg-core-pill">C0 被测</text>
             <g v-for="ci in 3" :key="ci" :transform="`translate(${58 + (ci - 1) * 60}, 0)`">
               <rect x="0" y="0" width="56" height="15" rx="2" fill="#edf2f7" />
               <rect
@@ -559,11 +575,11 @@ watch(
               fill="#c46d56"
             />
             <text x="0" y="23" class="svg-lat-txt">
-              Solo {{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}ms →
-              CoRun {{ (nd.res?.corun_ms ?? nd.st.ref_corun_ms).toFixed(1) }}ms
+              单核 {{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}ms →
+              并发 {{ (nd.res?.corun_ms ?? nd.st.ref_corun_ms).toFixed(1) }}ms
             </text>
             <text :x="nd.w - 24" y="23" text-anchor="end" class="svg-lat-txt" :class="{ warn: nd.res && !nd.res.budget_met }">
-              Budget {{ nd.st.stage_budget_ms }}ms
+              预算 {{ nd.st.stage_budget_ms }}ms
             </text>
           </g>
         </g>
@@ -600,13 +616,13 @@ watch(
           </select>
         </label>
         <label>
-          <span>背景干扰源</span>
+          <span>背景干扰程序</span>
           <select v-model="activeStageEdit.bg_profile" class="mb-sel">
-            <option value="dma_stream">DMA 连续带宽流 (Memory+Cache)</option>
-            <option value="map_tlb_row">地图跨页与行冲突 (TLB+RowBuffer)</option>
-            <option value="cockpit_heavy">座舱渲染高压混合 (Mem+TLB+Row)</option>
-            <option value="coherency_lock">总线原子锁争用 (Coherency)</option>
-            <option value="light_cache">轻量单核缓存争用 (Light Cache)</option>
+            <option value="dma_stream">主存连续带宽 + 共享缓存写入</option>
+            <option value="map_tlb_row">TLB 跨页表访问 + DRAM 跨行冲突</option>
+            <option value="cockpit_heavy">主存带宽 + TLB跨页 + DRAM跨行</option>
+            <option value="coherency_lock">多核原子锁总线争用</option>
+            <option value="light_cache">单核轻量共享缓存写入</option>
           </select>
         </label>
         <label>

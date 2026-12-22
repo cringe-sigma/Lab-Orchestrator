@@ -395,10 +395,10 @@ function applyBatchGuidedSelection(keys: string[], label: string) {
 
 function selectRecommendedPrograms() {
   const preferred = [
-    'builtin:disparity_sliding_win',
-    'builtin:mser_region_track',
-    'builtin:dijkstra_ptr_graph',
-    'builtin:sqlite_btree_page_scan',
+    'builtin:disparity_sad',
+    'builtin:kalman_gemm',
+    'builtin:bfs_csr_traverse',
+    'builtin:hash_page_probe',
   ]
   const avail = new Set(library.value.map((p) => p.key))
   const picked = preferred.filter((k) => avail.has(k))
@@ -1140,12 +1140,12 @@ function exportBatchResultJson() {
 // ===== 免硬件树莓派 4 (6×8 = 48 组) 批量矩阵实测参考样本集 =====
 function loadPi4BatchShowcaseDemo() {
   const progs = [
-    { idx: 0, key: 'builtin:disparity_sliding_win', name: 'Disparity 双目视差滑窗', category: '视觉与图像', working_set_kb: 1024, solo_ms: 11.73, solo_p95_ms: 11.81, overhead_ms: 0.17 },
-    { idx: 1, key: 'builtin:mser_region_track', name: 'MSER 极值区域特征跟踪', category: '视觉与图像', working_set_kb: 1024, solo_ms: 9.42, solo_p95_ms: 9.49, overhead_ms: 0.14 },
-    { idx: 2, key: 'builtin:dijkstra_ptr_graph', name: 'Dijkstra 最短路邻接遍历', category: '图与指针追踪', working_set_kb: 1536, solo_ms: 14.85, solo_p95_ms: 14.96, overhead_ms: 0.19 },
-    { idx: 3, key: 'builtin:sqlite_btree_page_scan', name: 'SQLite B-Tree 跨页索引扫描', category: '数据库与页索引', working_set_kb: 2048, solo_ms: 18.64, solo_p95_ms: 18.78, overhead_ms: 0.22 },
-    { idx: 4, key: 'builtin:fft_2d_butterfly', name: '2D-FFT 频域蝶形变换', category: '信号与矩阵计算', working_set_kb: 1024, solo_ms: 8.91, solo_p95_ms: 8.97, overhead_ms: 0.13 },
-    { idx: 5, key: 'builtin:lz4_block_compress', name: 'LZ4 哈希滑窗块压缩', category: '流与压缩存储', working_set_kb: 1536, solo_ms: 10.28, solo_p95_ms: 10.35, overhead_ms: 0.15 },
+    { idx: 0, key: 'builtin:disparity_sad', name: '双目视差滑窗计算', category: '视觉与图像处理', working_set_kb: 1024, solo_ms: 11.73, solo_p95_ms: 11.81, overhead_ms: 0.17 },
+    { idx: 1, key: 'builtin:stencil_conv2d', name: '二维图像卷积滤波', category: '视觉与图像处理', working_set_kb: 1536, solo_ms: 9.42, solo_p95_ms: 9.49, overhead_ms: 0.14 },
+    { idx: 2, key: 'builtin:bfs_csr_traverse', name: '稀疏图广度遍历', category: '图计算与指针寻址', working_set_kb: 2048, solo_ms: 14.85, solo_p95_ms: 14.96, overhead_ms: 0.19 },
+    { idx: 3, key: 'builtin:btree_cursor_scan', name: 'B树索引随机查找', category: '图计算与指针寻址', working_set_kb: 2048, solo_ms: 18.64, solo_p95_ms: 18.78, overhead_ms: 0.22 },
+    { idx: 4, key: 'builtin:fft_butterfly', name: 'FFT频谱蝶形变换', category: '控制与信号处理', working_set_kb: 1024, solo_ms: 8.91, solo_p95_ms: 8.97, overhead_ms: 0.13 },
+    { idx: 5, key: 'builtin:lz_ring_compress', name: '环形缓冲滑动压缩', category: '流式压缩与通信', working_set_kb: 1024, solo_ms: 10.28, solo_p95_ms: 10.35, overhead_ms: 0.15 },
   ]
 
   const mkC = (cid: number, en: boolean, prim: string, ws: number, st: number, md: string, duty = 100): CoreInterfererSpec => ({
@@ -1160,18 +1160,18 @@ function loadPi4BatchShowcaseDemo() {
   })
 
   const cfgs = [
-    { idx: 0, id: 'c1', label: '单核未饱和 1C · Cache (512KiB/64B)', source_tag: 'ORTHOGONAL', active_cores: 1, interferers: [mkC(1, true, 'cache', 512, 64, 'write'), mkC(2, false, 'cache', 1024, 64, 'write'), mkC(3, false, 'cache', 1024, 64, 'write')] },
-    { idx: 1, id: 'c2', label: '核数梯度 2C · Cache (1024KiB/64B)', source_tag: 'SWEEP-CORES', active_cores: 2, interferers: [mkC(1, true, 'cache', 1024, 64, 'write'), mkC(2, true, 'cache', 1024, 64, 'write'), mkC(3, false, 'cache', 1024, 64, 'write')] },
-    { idx: 2, id: 'c3', label: '满载写风暴 3C · Cache (1024KiB/★64B)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'cache', 1024, 64, 'write'), mkC(2, true, 'cache', 1024, 64, 'write'), mkC(3, true, 'cache', 1024, 64, 'write')] },
-    { idx: 3, id: 'c3b', label: '步长扫描 256B · 3C Cache (防预取)', source_tag: 'SWEEP-STRIDE', active_cores: 3, interferers: [mkC(1, true, 'cache', 1024, 256, 'write'), mkC(2, true, 'cache', 1024, 256, 'write'), mkC(3, true, 'cache', 1024, 256, 'write')] },
-    { idx: 4, id: 'c3c', label: '模式对比 READ · 3C Memory (2048KiB)', source_tag: 'SWEEP-MODE', active_cores: 3, interferers: [mkC(1, true, 'memory', 2048, 64, 'read'), mkC(2, true, 'memory', 2048, 64, 'read'), mkC(3, true, 'memory', 2048, 64, 'read')] },
-    { idx: 5, id: 'c4', label: '主存带宽饱和 3C · Memory WRITE (2048KiB)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'memory', 2048, 64, 'write'), mkC(2, true, 'memory', 2048, 64, 'write'), mkC(3, true, 'memory', 2048, 64, 'write')] },
-    { idx: 6, id: 'c5', label: '跨行激活冲突 3C · Row-Buffer (★8KiB)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'row_buffer', 2048, 8192, 'random'), mkC(2, true, 'row_buffer', 2048, 8192, 'random'), mkC(3, true, 'row_buffer', 2048, 8192, 'random')] },
-    { idx: 7, id: 'c5b', label: '跨行步长 16KiB · 3C Row-Buffer (4096KiB)', source_tag: 'SWEEP-STRIDE', active_cores: 3, interferers: [mkC(1, true, 'row_buffer', 4096, 16384, 'random'), mkC(2, true, 'row_buffer', 4096, 16384, 'random'), mkC(3, true, 'row_buffer', 4096, 16384, 'random')] },
-    { idx: 8, id: 'c6', label: '页表遍历驱逐 3C · TLB (★4KiB/512页)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'tlb', 2048, 4096, 'read_write'), mkC(2, true, 'tlb', 2048, 4096, 'read_write'), mkC(3, true, 'tlb', 2048, 4096, 'read_write')] },
-    { idx: 9, id: 'c7a', label: '占空比步进 50% · 3C TIM混合器', source_tag: 'SWEEP-DUTY', active_cores: 3, interferers: [mkC(1, true, 'tim_duty_mixer', 2048, 64, 'write', 50), mkC(2, true, 'tim_duty_mixer', 2048, 64, 'write', 50), mkC(3, true, 'tim_duty_mixer', 2048, 64, 'write', 50)] },
-    { idx: 10, id: 'c7b', label: '占空比甜点 ★75% · 3C TIM混合器', source_tag: 'SWEEP-DUTY', active_cores: 3, interferers: [mkC(1, true, 'tim_duty_mixer', 2048, 64, 'write', 75), mkC(2, true, 'tim_duty_mixer', 2048, 64, 'write', 75), mkC(3, true, 'tim_duty_mixer', 2048, 64, 'write', 75)] },
-    { idx: 11, id: 'c8', label: '三通道异构复合 3C · Cache+Row+TLB', source_tag: 'PRESET', active_cores: 3, interferers: [mkC(1, true, 'cache', 1024, 64, 'write'), mkC(2, true, 'row_buffer', 2048, 8192, 'random'), mkC(3, true, 'tlb', 2048, 4096, 'read_write')] },
+    { idx: 0, id: 'c1', label: '单核轻量 1核 · 共享缓存写入 (512KiB/64B)', source_tag: 'ORTHOGONAL', active_cores: 1, interferers: [mkC(1, true, 'cache', 512, 64, 'write'), mkC(2, false, 'cache', 1024, 64, 'write'), mkC(3, false, 'cache', 1024, 64, 'write')] },
+    { idx: 1, id: 'c2', label: '核数梯度 2核 · 共享缓存写入 (1024KiB/64B)', source_tag: 'SWEEP-CORES', active_cores: 2, interferers: [mkC(1, true, 'cache', 1024, 64, 'write'), mkC(2, true, 'cache', 1024, 64, 'write'), mkC(3, false, 'cache', 1024, 64, 'write')] },
+    { idx: 2, id: 'c3', label: '满载压力 3核 · 共享缓存写入 (1024KiB/★64B)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'cache', 1024, 64, 'write'), mkC(2, true, 'cache', 1024, 64, 'write'), mkC(3, true, 'cache', 1024, 64, 'write')] },
+    { idx: 3, id: 'c3b', label: '步长梯度 256B · 3核 共享缓存写入', source_tag: 'SWEEP-STRIDE', active_cores: 3, interferers: [mkC(1, true, 'cache', 1024, 256, 'write'), mkC(2, true, 'cache', 1024, 256, 'write'), mkC(3, true, 'cache', 1024, 256, 'write')] },
+    { idx: 4, id: 'c3c', label: '模式对比 只读 · 3核 主存连续带宽 (2048KiB)', source_tag: 'SWEEP-MODE', active_cores: 3, interferers: [mkC(1, true, 'memory', 2048, 64, 'read'), mkC(2, true, 'memory', 2048, 64, 'read'), mkC(3, true, 'memory', 2048, 64, 'read')] },
+    { idx: 5, id: 'c4', label: '主存满载 3核 · 主存连续带宽写入 (2048KiB)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'memory', 2048, 64, 'write'), mkC(2, true, 'memory', 2048, 64, 'write'), mkC(3, true, 'memory', 2048, 64, 'write')] },
+    { idx: 6, id: 'c5', label: '跨行冲突 3核 · DRAM跨行访问冲突 (★8KiB)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'row_buffer', 2048, 8192, 'random'), mkC(2, true, 'row_buffer', 2048, 8192, 'random'), mkC(3, true, 'row_buffer', 2048, 8192, 'random')] },
+    { idx: 7, id: 'c5b', label: '跨行步长 16KiB · 3核 DRAM跨行访问冲突', source_tag: 'SWEEP-STRIDE', active_cores: 3, interferers: [mkC(1, true, 'row_buffer', 4096, 16384, 'random'), mkC(2, true, 'row_buffer', 4096, 16384, 'random'), mkC(3, true, 'row_buffer', 4096, 16384, 'random')] },
+    { idx: 8, id: 'c6', label: '跨页遍历 3核 · TLB跨页表访问 (★4KiB/512页)', source_tag: 'ORTHOGONAL', active_cores: 3, interferers: [mkC(1, true, 'tlb', 2048, 4096, 'read_write'), mkC(2, true, 'tlb', 2048, 4096, 'read_write'), mkC(3, true, 'tlb', 2048, 4096, 'read_write')] },
+    { idx: 9, id: 'c7a', label: '占空比步进 50% · 3核 占空比混合访存', source_tag: 'SWEEP-DUTY', active_cores: 3, interferers: [mkC(1, true, 'tim_duty_mixer', 2048, 64, 'write', 50), mkC(2, true, 'tim_duty_mixer', 2048, 64, 'write', 50), mkC(3, true, 'tim_duty_mixer', 2048, 64, 'write', 50)] },
+    { idx: 10, id: 'c7b', label: '占空比甜点 ★75% · 3核 占空比混合访存', source_tag: 'SWEEP-DUTY', active_cores: 3, interferers: [mkC(1, true, 'tim_duty_mixer', 2048, 64, 'write', 75), mkC(2, true, 'tim_duty_mixer', 2048, 64, 'write', 75), mkC(3, true, 'tim_duty_mixer', 2048, 64, 'write', 75)] },
+    { idx: 11, id: 'c8', label: '三通道异构组合 3核 · 缓存+跨行+TLB', source_tag: 'PRESET', active_cores: 3, interferers: [mkC(1, true, 'cache', 1024, 64, 'write'), mkC(2, true, 'row_buffer', 2048, 8192, 'random'), mkC(3, true, 'tlb', 2048, 4096, 'read_write')] },
   ].map((c) => ({ ...c, summary: summarizeInterferers(c.interferers) }))
 
   // 6 × 12 真实特征减速比表（涵盖核数、工作集、步长、占空比、读写模式五维梯度）
@@ -1781,17 +1781,17 @@ onUnmounted(() => {
           <div class="sweep-box compact-sweep">
             <div class="sweep-params">
               <label>
-                通道
+                干扰程序
                 <select v-model="sweepPrimitive">
-                  <option value="cache">Cache 写驱逐</option>
-                  <option value="memory">Memory 带宽流</option>
-                  <option value="row_buffer">DRAM 跨行冲突</option>
-                  <option value="tlb">TLB 页表驱逐</option>
-                  <option value="ss_ptr_chase">反预取指针追踪</option>
-                  <option value="bus_coherency">一致性总线锁</option>
-                  <option value="tim_duty_mixer">占空比混合</option>
-                  <option value="asm_micro">ARM64 汇编直驱</option>
-                  <option value="all_basic">四通道全扫</option>
+                  <option value="cache">共享缓存写入干扰</option>
+                  <option value="memory">主存连续带宽干扰</option>
+                  <option value="row_buffer">DRAM 跨行访问冲突</option>
+                  <option value="tlb">TLB 跨页表访问</option>
+                  <option value="ss_ptr_chase">随机链表指针访存</option>
+                  <option value="bus_coherency">多核原子锁总线争用</option>
+                  <option value="tim_duty_mixer">占空比可调混合访存</option>
+                  <option value="asm_micro">缓存行强制刷回 (ARM64)</option>
+                  <option value="all_basic">四类基础通道全测</option>
                 </select>
               </label>
               <label>
@@ -1807,12 +1807,12 @@ onUnmounted(() => {
                 </select>
               </label>
               <div class="sweep-inline-pills">
-                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('preset_pack')">+预设(7)</button>
-                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('orthogonal_channels')">+正交({{ bgCoreCount >= 3 ? 10 : 7 }})</button>
-                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('core_scaling')">+核数</button>
-                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('ws_llc_sweep')">+工作集</button>
-                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('stride_sweep')">+步长</button>
-                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('duty_sweep')">+占空比</button>
+                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('preset_pack')">+常用预设(7)</button>
+                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('orthogonal_channels')">+多通道组合({{ bgCoreCount >= 3 ? 10 : 7 }})</button>
+                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('core_scaling')">+核数梯度</button>
+                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('ws_llc_sweep')">+工作集梯度</button>
+                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('stride_sweep')">+步长梯度</button>
+                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('duty_sweep')">+占空比梯度</button>
               </div>
             </div>
 

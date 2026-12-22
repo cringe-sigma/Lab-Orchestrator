@@ -50,23 +50,48 @@ def _parse_json_obj(raw: str | None, fallback: Any) -> Any:
         return fallback
 
 
+SCHEME_PRIM_CN: dict[str, str] = {
+    "cache": "共享缓存写入",
+    "memory": "主存连续带宽",
+    "row_buffer": "DRAM跨行冲突",
+    "tlb": "TLB跨页访问",
+    "ss_ptr_chase": "随机指针访存",
+    "bus_coherency": "原子锁总线争用",
+    "tim_duty_mixer": "占空比混合访存",
+    "asm_micro": "缓存行强制刷回",
+    "custom_c": "自定义C程序",
+    "real_prog": "真实程序共跑",
+    "shell_cmd": "板端可执行进程",
+}
+
+SCHEME_VICTIM_CN: dict[str, str] = {
+    "sliding_window_2d": "二维滑窗图像规约",
+    "pointer_chase_lat": "随机链表指针访存",
+    "stream_triad": "连续数组流式读写",
+    "page_table_walk": "跨页稀疏内存访问",
+    "custom_c": "自定义被测 C 程序",
+    "shell_cmd": "板端可执行程序",
+}
+
+
 def _summarize_interferers(interferers: list[dict[str, Any]]) -> tuple[int, list[str], str]:
     active = [c for c in interferers if c.get("enabled", True)]
     if not active:
-        return 0, ["idle"], "单核无背景干扰 (0核)"
+        return 0, ["无干扰"], "单核无背景干扰 (0核)"
     channels: list[str] = []
     parts: list[str] = []
     for c in active:
         prim = str(c.get("primitive") or "cache")
-        if prim not in channels:
-            channels.append(prim)
+        prim_cn = SCHEME_PRIM_CN.get(prim, prim)
+        if prim_cn not in channels:
+            channels.append(prim_cn)
         cid = c.get("core_id", "?")
         ws = c.get("working_set_kb", 1024)
         st = c.get("stride_bytes", 64)
         md = c.get("access_mode", "write")
         dt = c.get("duty_pct", 100)
         duty_str = f"/{dt}%" if dt and int(dt) < 100 else ""
-        parts.append(f"C{cid}:{prim}({ws}K/{st}B/{md}{duty_str})")
+        parts.append(f"C{cid}:{prim_cn}({ws}K/{st}B/{md}{duty_str})")
     return len(active), channels, " + ".join(parts)
 
 
@@ -83,14 +108,14 @@ def summarize_scheme_payload(scheme_type: str, payload: dict[str, Any]) -> dict[
             ac, chs, summ = _summarize_interferers(ifs)
             max_cores = max(max_cores, ac)
             for ch in chs:
-                if ch not in ch_set and ch != "idle":
+                if ch not in ch_set and ch != "无干扰":
                     ch_set.append(ch)
             lbl = str(cfg.get("label") or f"配置 #{idx + 1}")
             cfg_Previews.append(f"#{idx + 1} {lbl} [{summ}]")
         return {
             "config_count": len(configs),
             "active_cores": max_cores,
-            "channels": ch_set or ["hetero"],
+            "channels": ch_set or ["多核异构"],
             "summary_line": f"共 {len(configs)} 组配置 · 覆盖 {', '.join(ch_set[:4]) or '多通道'}",
             "detail_lines": cfg_Previews[:8],
         }
@@ -99,16 +124,19 @@ def summarize_scheme_payload(scheme_type: str, payload: dict[str, Any]) -> dict[
     interferers = payload.get("interferers") or []
     ac, chs, summ = _summarize_interferers(interferers)
     v_kind = victim.get("kind") or "sliding_window_2d"
+    v_label = victim.get("prog_label") or SCHEME_VICTIM_CN.get(v_kind, v_kind)
     v_ws = victim.get("working_set_kb") or 1024
     v_it = victim.get("iterations") or 4
-    detail_lines = [f"CPU 0 被测: {v_kind} ({v_ws} KiB, {v_it} iters)"]
+    detail_lines = [f"CPU {victim.get('core_id', 0)} 被测: {v_label} ({v_ws} KiB, {v_it} 轮)"]
     for c in interferers:
         cid = c.get("core_id", "?")
         if not c.get("enabled", True):
-            detail_lines.append(f"CPU {cid}: 空闲 (IDLE)")
+            detail_lines.append(f"CPU {cid}: 静默空闲")
         else:
+            p_raw = str(c.get("primitive") or "cache")
+            p_cn = c.get("real_prog_label") or SCHEME_PRIM_CN.get(p_raw, p_raw)
             detail_lines.append(
-                f"CPU {cid}: {c.get('primitive')} · {c.get('working_set_kb')}KiB · "
+                f"CPU {cid}: {p_cn} · {c.get('working_set_kb')}KiB · "
                 f"步长 {c.get('stride_bytes')}B · {c.get('access_mode')} · 占空比 {c.get('duty_pct', 100)}%"
             )
     return {

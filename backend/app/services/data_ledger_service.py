@@ -44,10 +44,10 @@ def _total_ws_kb(interferers: list[dict[str, Any]]) -> int:
 def _build_reference_ledger_rows(board_id: int = 1, board_name: str = "Pi4-CortexA72") -> list[dict[str, Any]]:
     """提供 4 款代表受测基准 × 6 类典型干扰通道 (共 24 条) Cortex-A72 实测参考台账，支持离线探索透视与差分对比"""
     progs = [
-        ("builtin:disparity_sliding_win", "Disparity 双目视差滑窗", 11.73, 0.17),
-        ("builtin:mser_region_track", "MSER 极值区域特征跟踪", 9.42, 0.14),
-        ("builtin:dijkstra_ptr_graph", "Dijkstra 最短路邻接遍历", 14.85, 0.19),
-        ("builtin:sqlite_btree_page_scan", "SQLite B-Tree 跨页索引扫描", 18.64, 0.22),
+        ("builtin:disparity_sad", "双目视差滑窗计算", 11.73, 0.17),
+        ("builtin:stencil_conv2d", "二维图像卷积滤波", 9.42, 0.14),
+        ("builtin:bfs_csr_traverse", "稀疏图广度遍历", 14.85, 0.19),
+        ("builtin:btree_cursor_scan", "B树索引随机查找", 18.64, 0.22),
     ]
 
     def _c(cid: int, en: bool, prim: str, ws: int, st: int, md: str, duty: int = 100) -> dict[str, Any]:
@@ -64,38 +64,38 @@ def _build_reference_ledger_rows(board_id: int = 1, board_name: str = "Pi4-Corte
 
     cfgs = [
         (
-            "1C 未饱和 Cache 写 (512KiB)",
-            "RQ1-核数梯度",
+            "单核轻量缓存写入 (512KiB)",
+            "核数梯度对比",
             [_c(1, True, "cache", 512, 64, "write"), _c(2, False, "cache", 1024, 64, "write"), _c(3, False, "cache", 1024, 64, "write")],
             [1.24, 1.19, 1.28, 1.22],
         ),
         (
-            "3C 同构 Cache 写风暴 (1024KiB)",
-            "RQ1-核数梯度",
+            "三核共享缓存写入 (1024KiB)",
+            "核数梯度对比",
             [_c(1, True, "cache", 1024, 64, "write"), _c(2, True, "cache", 1024, 64, "write"), _c(3, True, "cache", 1024, 64, "write")],
             [2.39, 2.24, 2.18, 2.09],
         ),
         (
-            "3C Memory 带宽饱和流 (2048KiB)",
-            "RQ2-通道正交",
+            "三核主存连续带宽写入 (2048KiB)",
+            "单通道对比",
             [_c(1, True, "memory", 2048, 64, "write"), _c(2, True, "memory", 2048, 64, "write"), _c(3, True, "memory", 2048, 64, "write")],
             [2.26, 2.15, 2.34, 2.28],
         ),
         (
-            "3C DRAM 双数组跨行冲突 (8KiB步长)",
-            "RQ2-通道正交",
+            "三核DRAM跨行访问冲突 (8KiB步长)",
+            "单通道对比",
             [_c(1, True, "row_buffer", 2048, 8192, "random"), _c(2, True, "row_buffer", 2048, 8192, "random"), _c(3, True, "row_buffer", 2048, 8192, "random")],
             [2.08, 2.31, 2.89, 2.64],
         ),
         (
-            "3C TLB 512页跨页驱逐 (4KiB步长)",
-            "RQ2-通道正交",
+            "三核TLB跨页表访问 (512页)",
+            "单通道对比",
             [_c(1, True, "tlb", 2048, 4096, "read_write"), _c(2, True, "tlb", 2048, 4096, "read_write"), _c(3, True, "tlb", 2048, 4096, "read_write")],
             [1.62, 1.78, 2.46, 2.94],
         ),
         (
-            "3C 三通道异构复合 (Cache+Row+TLB)",
-            "RQ3-异构耦合",
+            "三核异构混合干扰 (缓存+跨行+TLB)",
+            "多通道异构对比",
             [_c(1, True, "cache", 1024, 64, "write"), _c(2, True, "row_buffer", 2048, 8192, "random"), _c(3, True, "tlb", 2048, 4096, "read_write")],
             [2.68, 2.74, 3.12, 3.24],
         ),
@@ -224,6 +224,24 @@ async def query_unified_data_ledger(
         cores = cfg.get("interferers") or []
         victim = cfg.get("victim") or {}
         vkind = str(victim.get("kind") or "sliding_window_2d")
+        victim_cn_map = {
+            "sliding_window_2d": "二维滑窗图像规约",
+            "pointer_chase_lat": "随机链表指针访存",
+            "stream_triad": "连续数组流式读写",
+            "page_table_walk": "跨页稀疏内存访问",
+            "ss_ptr_chase": "随机指针探针",
+            "cache": "共享缓存写入探针",
+            "row_buffer": "DRAM跨行冲突探针",
+            "tlb": "TLB跨页访问探针",
+            "memory": "主存带宽探针",
+            "shell_cmd": "板端可执行程序",
+        }
+        v_disp = str(victim.get("prog_label") or "").strip()
+        if not v_disp:
+            if vkind == "custom_c" and "(" in (r.name or ""):
+                v_disp = r.name.split("(")[0].strip()
+            else:
+                v_disp = victim_cn_map.get(vkind, vkind)
 
         raw_rows.append(
             {
@@ -233,8 +251,8 @@ async def query_unified_data_ledger(
                 "source_title": f"单测 #{r.id} {r.name}",
                 "board_id": r.board_id,
                 "board_name": board_names.get(r.board_id, f"Board#{r.board_id}"),
-                "program_key": vkind,
-                "program_name": vkind,
+                "program_key": str(victim.get("prog_key") or vkind),
+                "program_name": v_disp,
                 "config_label": r.name,
                 "dominant_channel": _dominant_channel(cores),
                 "active_cores": sum(1 for c in cores if c.get("enabled")),
@@ -281,7 +299,7 @@ async def query_unified_data_ledger(
                     "uid": f"batch:{bj.id}:p{pidx}:c{cidx}",
                     "source_kind": "BATCH",
                     "source_id": bj.id,
-                    "source_title": f"批跑 #{bj.id} {bj.name}",
+                    "source_title": f"批量测试 #{bj.id} {bj.name}",
                     "board_id": bj.board_id,
                     "board_name": board_names.get(bj.board_id, f"Board#{bj.board_id}"),
                     "program_key": str(cell.get("prog_key") or f"prog_{pidx}"),
@@ -337,7 +355,7 @@ async def query_unified_data_ledger(
                         "uid": f"autotune:{tj.id}:e{ev_idx}:p{p_idx}",
                         "source_kind": "AUTOTUNE",
                         "source_id": tj.id,
-                        "source_title": f"调参 #{tj.id} {tj.name} ({tj.mode})",
+                        "source_title": f"最坏搜索 #{tj.id} {tj.name}",
                         "board_id": tj.board_id,
                         "board_name": board_names.get(tj.board_id, f"Board#{tj.board_id}"),
                         "program_key": str(pp.get("prog_key") or f"prog_{p_idx}"),

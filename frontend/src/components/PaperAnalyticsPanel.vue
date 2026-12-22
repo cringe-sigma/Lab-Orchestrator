@@ -726,21 +726,21 @@ function onPaDutyLeave() {
                 <div class="fw-top">
                   <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px">
                     <strong>{{ fw.short_name }}</strong>
-                    <span class="rvs-info-dot">机制详情</span>
+                    <span class="rvs-info-dot">机制备注</span>
                   </div>
-                  <span class="fw-venue">{{ fw.venue }}</span>
                 </div>
                 <p class="fw-focus">{{ fw.focus }}</p>
                 <button
                   class="btn-fw-run"
                   @click="emit('launch-framework-autotune', fw.tune_mode)"
                 >
-                  使用「{{ fw.short_name }}」执行调参 →
+                  使用「{{ fw.short_name }}」开始搜索 →
                 </button>
                 <div class="rvs-tip-pop">
-                  <strong>{{ fw.short_name }} — 原语与评估指标</strong>
+                  <strong>{{ fw.short_name }}</strong>
                   <div style="margin-bottom: 4px; color: #cbd5e1">● {{ fw.c_mechanisms.join('；') }}</div>
-                  <div style="color: #94a3b8">● {{ fw.analysis_metrics.join('；') }}</div>
+                  <div style="margin-bottom: 4px; color: #94a3b8">● {{ fw.analysis_metrics.join('；') }}</div>
+                  <div style="color: #94a3b8; font-size: 11px">{{ fw.venue }}</div>
                 </div>
               </div>
             </div>
@@ -755,12 +755,11 @@ function onPaDutyLeave() {
                     v-for="fc in payload.framework_comparison"
                     :key="fc.key"
                     class="fc-row"
-                    :data-hover-tip="fc.strength"
+                    :data-hover-tip="`${fc.strength}\n(${fc.venue})`"
                   >
                     <div class="fc-head">
                       <div>
                         <strong>{{ fc.name }}</strong>
-                        <span class="fc-v">({{ fc.venue }})</span>
                       </div>
                       <span class="fc-peak">P95 峰值 {{ fc.p95_peak_slowdown }}×</span>
                     </div>
@@ -784,7 +783,7 @@ function onPaDutyLeave() {
                   <div v-for="bk in payload.sweet_spot_buckets" :key="bk.range_label" class="sw-row" :class="bk.zone">
                     <div class="sw-lbl">
                       <strong>{{ bk.range_label }}</strong>
-                      <span>disparity: <b>{{ bk.disparity_detect_pct }}%</b> · mser: <b>{{ bk.mser_detect_pct }}%</b></span>
+                      <span>双目视差滑窗: <b>{{ bk.disparity_detect_pct }}%</b> · 区域特征跟踪: <b>{{ bk.mser_detect_pct }}%</b></span>
                     </div>
                     <div class="sw-tracks">
                       <div class="swt"><div class="swf disp" :style="{ width: `${bk.disparity_detect_pct}%` }"></div></div>

@@ -140,24 +140,24 @@ const rounds = ref<number>(6)
 
 // 目录与自适应预设（提供前端内置兜底，保证即使后端重启瞬间或离线时各下拉框与各核卡片也绝不为空）
 const FALLBACK_PRIMITIVES = [
-  { key: 'cache', label: 'Cache 共享缓存写替换', color: '#b91c1c', target_hw: '共享末级缓存 (LLC)', desc: '按缓存行步长持续写入工作集，替换共享末级缓存 (LLC)' },
-  { key: 'memory', label: 'Memory 内存连续带宽流', color: '#1d4ed8', target_hw: '片上内存总线与内存控制器', desc: '以 ≥2×C_LLC 大工作集顺序连续读写占满内存控制器队列' },
-  { key: 'row_buffer', label: 'DRAM 行缓冲冲突 (Row Buffer)', color: '#b45309', target_hw: 'DRAM Bank 与行缓冲', desc: '跨越 DRAM 行边界交替读写同一 Bank 不同行' },
-  { key: 'tlb', label: 'TLB 跨页访问 (Page Walk)', color: '#6d28d9', target_hw: 'MMU / TLB 页表缓存', desc: '以 4KiB 页面步长跨越数百个内存页触发页表查询' },
-  { key: 'ss_ptr_chase', label: '随机链表指针追逐 (Pointer Chasing)', color: '#92400e', target_hw: 'LLC 缓存缺失队列', desc: '构造随机单环链表依序解引用抑制硬件预取器' },
-  { key: 'bus_coherency', label: '多线程原子操作与缓存一致性', color: '#0369a1', target_hw: '多核缓存一致性互连总线', desc: '多核对共享缓存行并发执行原子读改写' },
-  { key: 'tim_duty_mixer', label: '按占空比混合访存 (Duty Cycle)', color: '#0f766e', target_hw: '共享缓存与内存带宽', desc: '通过占空比 (10%~100%) 调节共享内存带宽占用比例' },
-  { key: 'asm_micro', label: 'ARM64 缓存行刷新汇编 (dc civac)', color: '#be185d', target_hw: 'CPU 缓存刷新与内存屏障队列', desc: '使用 ARM64 dc civac 缓存刷新与内存屏障指令' },
-  { key: 'custom_c', label: '自定义 C / 内联汇编代码', color: '#334155', target_hw: '自定义访存与汇编循环', desc: '直接为该后台核心编写 C11 或内联汇编循环体' },
+  { key: 'cache', label: '共享缓存写入干扰', color: '#b91c1c', target_hw: '共享末级缓存 (LLC)', desc: '按缓存行步长持续写入工作集，替换共享末级缓存' },
+  { key: 'memory', label: '主存连续带宽干扰', color: '#1d4ed8', target_hw: '片上内存总线与内存控制器', desc: '以 ≥2×C_LLC 大工作集顺序连续读写占满内存控制器队列' },
+  { key: 'row_buffer', label: 'DRAM 跨行访问冲突', color: '#b45309', target_hw: 'DRAM 存储体与行缓冲', desc: '跨越 DRAM 行边界交替读写同一存储体不同行' },
+  { key: 'tlb', label: 'TLB 跨页表访问', color: '#6d28d9', target_hw: 'MMU / TLB 页表缓存', desc: '以 4KiB 页面步长跨越数百个内存页触发页表遍历' },
+  { key: 'ss_ptr_chase', label: '随机链表指针访存', color: '#92400e', target_hw: '共享缓存缺失队列', desc: '构造随机单环链表依序解引用抑制硬件预取器' },
+  { key: 'bus_coherency', label: '多核原子锁总线争用', color: '#0369a1', target_hw: '多核缓存一致性互连总线', desc: '多核对共享缓存行并发执行原子读改写' },
+  { key: 'tim_duty_mixer', label: '占空比可调混合访存', color: '#0f766e', target_hw: '共享缓存与内存带宽', desc: '通过占空比 (10%~100%) 调节共享内存带宽占用比例' },
+  { key: 'asm_micro', label: '缓存行强制刷回 (ARM64)', color: '#be185d', target_hw: '缓存刷新与内存屏障队列', desc: '通过 ARM64 缓存清理失效与内存屏障指令强制刷回' },
+  { key: 'custom_c', label: '自定义 C 干扰程序', color: '#334155', target_hw: '自定义访存与汇编循环', desc: '直接为该后台核心编写 C11 或内联汇编循环体' },
 ]
 
 const FALLBACK_VICTIMS = [
-  { key: 'sliding_window_2d', label: '二维滑动窗口计算 (LLC 缓存容量与写回敏感)', default_kb: 1024, default_iters: 4, channels: ['LLC 缓存容量', '脏缓存行写回'] },
-  { key: 'pointer_chase_lat', label: '随机链表指针追逐 (DRAM 行缓冲与访存延迟敏感)', default_kb: 2048, default_iters: 12, channels: ['DRAM 行缓冲', 'LLC 缓存缺失延迟'] },
-  { key: 'stream_triad', label: '连续数组流读写 Stream (内存带宽敏感)', default_kb: 4096, default_iters: 16, channels: ['片上内存总线带宽', 'DRAM 读写队列'] },
-  { key: 'page_table_walk', label: '跨页稀疏内存访问 (TLB 页表缓存敏感)', default_kb: 4096, default_iters: 45, channels: ['L1/L2 TLB', '页表遍历 (Page Walk)'] },
-  { key: 'custom_c', label: '自定义编写 CPU 0 被测 C 代码', default_kb: 1024, default_iters: 15, channels: ['用户自定义访存循环'] },
-  { key: 'shell_cmd', label: '运行板端可执行程序 (taskset -c 0)', default_kb: 1024, default_iters: 1, channels: ['外部应用程序端到端耗时'] },
+  { key: 'sliding_window_2d', label: '二维滑窗图像规约 (共享缓存敏感)', default_kb: 1024, default_iters: 4, channels: ['共享末级缓存容量', '脏缓存行写回'] },
+  { key: 'pointer_chase_lat', label: '随机链表指针访存 (行缓冲与延迟敏感)', default_kb: 2048, default_iters: 12, channels: ['DRAM 行缓冲', '缓存缺失延迟'] },
+  { key: 'stream_triad', label: '连续数组流式读写 (主存带宽敏感)', default_kb: 4096, default_iters: 16, channels: ['片上内存总线带宽', 'DRAM 读写队列'] },
+  { key: 'page_table_walk', label: '跨页稀疏内存访问 (TLB页表敏感)', default_kb: 4096, default_iters: 45, channels: ['TLB 页表缓存', '硬件页表遍历'] },
+  { key: 'custom_c', label: '自定义被测 C 程序', default_kb: 1024, default_iters: 15, channels: ['用户自定义访存循环'] },
+  { key: 'shell_cmd', label: '板端可执行程序', default_kb: 1024, default_iters: 1, channels: ['外部应用程序端到端耗时'] },
 ]
 
 const primitives = ref<Array<{ key: string; label: string; color: string; target_hw: string; desc: string }>>([...FALLBACK_PRIMITIVES])
@@ -624,17 +624,17 @@ const primColorMap: Record<string, string> = {
 }
 
 const primShortLabel: Record<string, string> = {
-  cache: 'Cache 缓存写',
-  memory: 'Memory 带宽流',
-  row_buffer: 'DRAM 行缓冲',
+  cache: '共享缓存写入',
+  memory: '主存连续带宽',
+  row_buffer: 'DRAM 跨行冲突',
   tlb: 'TLB 跨页访问',
-  ss_ptr_chase: '随机指针追逐',
-  bus_coherency: '一致性原子锁',
-  tim_duty_mixer: '占空比混合',
-  asm_micro: 'ARM64 缓存汇编',
-  custom_c: '自定义 C 代码',
-  real_prog: '真实基准程序',
-  shell_cmd: '板端真实进程',
+  ss_ptr_chase: '随机指针访存',
+  bus_coherency: '原子锁总线争用',
+  tim_duty_mixer: '占空比混合访存',
+  asm_micro: '缓存行强制刷回',
+  custom_c: '自定义 C 程序',
+  real_prog: '真实被测程序',
+  shell_cmd: '板端可执行进程',
 }
 
 const SYNTHETIC_PRIM_KEYS = [
@@ -654,22 +654,22 @@ const victimCoreId = computed(() =>
 
 // ===== 动态意图同步实验命名：实时根据当前受测核程序与激活干扰核生成符合直觉的实验名称 =====
 const INTENT_PRIM_SHORT: Record<string, string> = {
-  cache: 'LLC缓存',
+  cache: '缓存写入',
   memory: '内存带宽',
-  row_buffer: 'DRAM行冲突',
-  tlb: 'dTLB跨页',
-  ss_ptr_chase: '指针追逐',
-  bus_coherency: '一致性锁',
-  tim_duty_mixer: '占空比混合',
+  row_buffer: 'DRAM跨行',
+  tlb: 'TLB跨页',
+  ss_ptr_chase: '随机指针',
+  bus_coherency: '原子锁争用',
+  tim_duty_mixer: '占空比访存',
   asm_micro: '缓存行刷回',
-  custom_c: '自定义核',
+  custom_c: '自定义程序',
 }
 
 const INTENT_VICTIM_TPL_SHORT: Record<string, string> = {
   sliding_window_2d: '二维滑窗',
-  pointer_chase_lat: '指针追逐',
-  stream_triad: 'Stream带宽流',
-  page_table_walk: '跨页访存',
+  pointer_chase_lat: '随机指针访存',
+  stream_triad: '连续流读写',
+  page_table_walk: '跨页稀疏访存',
   custom_c: '自定义程序',
 }
 
@@ -1205,7 +1205,7 @@ function handleApplyFramework(
       ic.duty_pct = t.dt
     })
     schemeNameLock.value = null
-    appliedTuneToast.value = '✓ 已套用 MuCoTest 框架：跨通道异构争用 (Cache + RowBuffer + TLB) · 6轮配对 t 检验'
+    appliedTuneToast.value = '✓ 已套用多通道异构混合干扰：缓存写入 + DRAM跨行 + TLB跨页 · 6轮配对检验'
   } else if (fwKey === 'tim') {
     rounds.value = 6
     interferers.value.forEach((ic, idx) => {
@@ -1229,7 +1229,7 @@ function handleApplyFramework(
       }
     })
     schemeNameLock.value = null
-    appliedTuneToast.value = '✓ 已套用 TIM 框架：75% 未饱和占空比混合 + 一致性原子锁 + 留白防总线堵死'
+    appliedTuneToast.value = '✓ 已套用单通道隔离与占空比测试：75% 占空比混合访存 + 原子锁争用 + 空闲核防堵死'
   } else if (fwKey === 'polyrhythm') {
     rounds.value = 6
     interferers.value.forEach((ic) => {
@@ -1242,7 +1242,7 @@ function handleApplyFramework(
       ic.duty_pct = 100
     })
     schemeNameLock.value = null
-    appliedTuneToast.value = '✓ 已套用 PolyRhythm 框架：全后台核 100% 同构双数组跨行冲击经验 WCET 上界'
+    appliedTuneToast.value = '✓ 已套用全核同构满载极限压测：全后台核 100% DRAM 跨行冲突冲击最坏耗时上界'
   } else if (fwKey === 'slow_steady') {
     rounds.value = 10
     interferers.value.forEach((ic, idx) => {
@@ -1255,7 +1255,7 @@ function handleApplyFramework(
       ic.duty_pct = 100
     })
     schemeNameLock.value = null
-    appliedTuneToast.value = '✓ 已套用 Slow & Steady 框架：反预取随机指针环 + 10 轮采样检验 P95 置信区间'
+    appliedTuneToast.value = '✓ 已套用随机指针与长尾延迟测试：随机单环链表访存 + 10 轮采样检验 P95 置信区间'
   } else if (fwKey === 'real_corun') {
     rounds.value = 6
     const lib = cLibraryPrograms.value
@@ -1864,31 +1864,31 @@ const liveTopoModel = computed(() => {
   const bars = [
     mkBar(
       'tlb',
-      'MMU / dTLB 页表缓存 & 页表遍历器',
-      'dTLB / Page Walk',
+      'MMU / TLB 页表缓存与硬件页表遍历',
+      'TLB 页表缓存',
       tlbLoad,
-      layerVisitors.tlb.length >= 2 ? '跨 4KiB 页面高频寻址触发 dTLB 未命中与硬件页表遍历争用' : '驻留常规 4KiB 页表缓存命中区 (微弱页表开销)',
+      layerVisitors.tlb.length >= 2 ? '跨 4KiB 页面高频寻址触发 TLB 缺失与硬件页表遍历争用' : '驻留常规 4KiB 页表缓存命中区 (微弱页表开销)',
     ),
     mkBar(
       'llc',
-      `16-Way Shared LLC 末级缓存 (${llc} KiB · MSHR)`,
-      'Shared LLC / MSHR',
+      `16路共享末级缓存 (${llc} KiB · 缺失队列)`,
+      '共享末级缓存',
       llcLoad,
       `有效缓存行足迹 ${totalEffBgKb} KiB (声明工作集 ${totalBgWs} KiB · ${(totalEffBgKb / llc).toFixed(2)}×C_LLC)`,
     ),
     mkBar(
       'bus',
-      'AXI/MOESI 一致性互连 & 内存控制器队列',
-      '一致性总线 / MC 队列',
+      '片上缓存一致性总线与内存控制器队列',
+      '一致性总线 / 控制器',
       busLoad,
-      `${layerVisitors.bus.length} 核并发发起缓存一致性嗅探、脏行回写或 MC 队列阻塞仲裁`,
+      `${layerVisitors.bus.length} 核并发发起缓存一致性监听、脏行回写或控制器队列阻塞仲裁`,
     ),
     mkBar(
       'dram',
-      'DRAM 多存储体与行缓冲器 (Bank & Row Buffer)',
+      'DRAM 多存储体与行缓冲器',
       'DRAM 行缓冲',
       dramLoad,
-      layerVisitors.dram.length >= 2 ? '跨页/溢出流量引发同 Bank 跨行冲突 (t_RP 预充电 + t_RCD 激活延迟)' : '驻留片上缓存层次内，主存行缓冲近乎空闲',
+      layerVisitors.dram.length >= 2 ? '跨页/溢出流量引发同存储体跨行冲突 (行预充电 + 重新激活延迟)' : '驻留片上缓存层次内，主存行缓冲近乎空闲',
     ),
   ]
 
@@ -2022,7 +2022,7 @@ function applyTopoContrastPreset(preset: 'hetero' | 'llc' | 'tlb' | 'bus' | 'dra
       ic.duty_pct = 100
     })
     schemeNameLock.value = null
-    appliedTuneToast.value = '已应用三核异构混合配置 (Cache + RowBuffer + dTLB)'
+    appliedTuneToast.value = '已应用三核异构混合干扰 (缓存写入 + DRAM跨行 + TLB跨页)'
     return
   }
   applyChannelStressFromTopo(preset, 'all_isolate')
@@ -3905,10 +3905,10 @@ function loadPi4ShowcaseDemo() {
   }
 
   demoRuns.value = [
-    mkDemo(-101, '[演示] 3核异构争用 (Cache+RowBuffer+TLB)', 11.73, 0.14, 7.62, [0.05, -0.48, 0.08, -0.04, 0.11, -0.02, 0.54, 0.03]),
-    mkDemo(-102, '[演示] 3核同构缓存连续写 (3×1024KiB Cache)', 11.73, 0.14, 6.18, [0.04, -0.39, 0.09, -0.06, 0.02, 0.05, 0.44, -0.01]),
-    mkDemo(-103, '[演示] 2核未饱和工作点 (Cache+ReadStream)', 11.73, 0.11, 3.45, [0.02, -0.26, 0.06, -0.03, 0.04, 0.01, 0.31, -0.02]),
-    mkDemo(-104, '[演示] 1核局部缓存干扰 (1×512KiB In-LLC)', 11.73, 0.07, 1.52, [0.01, -0.18, 0.04, -0.02, 0.03, -0.01, 0.21, 0.02]),
+    mkDemo(-101, '[参考样本] 三核异构混合干扰 (缓存+跨行+TLB)', 11.73, 0.14, 7.62, [0.05, -0.48, 0.08, -0.04, 0.11, -0.02, 0.54, 0.03]),
+    mkDemo(-102, '[参考样本] 三核共享缓存连续写入 (3×1024KiB)', 11.73, 0.14, 6.18, [0.04, -0.39, 0.09, -0.06, 0.02, 0.05, 0.44, -0.01]),
+    mkDemo(-103, '[参考样本] 双核未饱和对照 (半缓存+主存只读)', 11.73, 0.11, 3.45, [0.02, -0.26, 0.06, -0.03, 0.04, 0.01, 0.31, -0.02]),
+    mkDemo(-104, '[参考样本] 单核轻量缓存写入 (512KiB)', 11.73, 0.07, 1.52, [0.01, -0.18, 0.04, -0.02, 0.03, -0.01, 0.21, 0.02]),
   ]
   selectedRun.value = demoRuns.value[0]
   overlayRunIds.value = demoRuns.value.slice(0, 3).map((r) => r.id)
@@ -6653,7 +6653,7 @@ function exportSelectedCsv() {
                       :stroke-dasharray="liveTopoModel.byKey.llc.dash"
                     />
                     <text x="141" y="18" text-anchor="middle" fill="#1e293b" font-size="10.3" font-weight="700">
-                      Shared LLC ({{ boardLlcKb }} KiB)
+                      Shared LLC 共享末级缓存 ({{ boardLlcKb }} KiB)
                       <tspan v-if="liveTopoModel.byKey.llc.isFirstBottleneck" fill="#8c3727"> ★首交点</tspan>
                     </text>
                     <text x="141" y="34" text-anchor="middle" :fill="liveTopoModel.byKey.llc.textColor" font-size="8.9" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
@@ -6691,7 +6691,7 @@ function exportSelectedCsv() {
                       :stroke-dasharray="liveTopoModel.byKey.bus.dash"
                     />
                     <text x="214" y="17" text-anchor="middle" fill="#1e293b" font-size="10.1" font-weight="700">
-                      片上一致性互连总线 &amp; 内存控制器队列 (AXI / MOESI / MC FIFO)
+                      片上缓存一致性互连总线与内存控制器队列
                     </text>
                     <text x="214" y="33" text-anchor="middle" :fill="liveTopoModel.byKey.bus.textColor" font-size="8.8" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
                       {{ liveTopoModel.byKey.bus.pct }}% · {{ liveTopoModel.byKey.bus.levelText }} · {{ liveTopoModel.byKey.bus.visitors.length }}核活跃
@@ -6720,7 +6720,7 @@ function exportSelectedCsv() {
                       :stroke-dasharray="liveTopoModel.byKey.dram.dash"
                     />
                     <text x="214" y="17" text-anchor="middle" fill="#1e293b" font-size="10.1" font-weight="700">
-                      DRAM 存储体与行缓冲器 (Banks &amp; Row Buffers)
+                      DRAM 多存储体与行缓冲器
                     </text>
                     <text x="214" y="33" text-anchor="middle" :fill="liveTopoModel.byKey.dram.textColor" font-size="8.8" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
                       {{ liveTopoModel.byKey.dram.pct }}% · {{ liveTopoModel.byKey.dram.levelText }} · {{ liveTopoModel.byKey.dram.visitors.length ? liveTopoModel.byKey.dram.visitors.join(',') : '片上驻留未溢出' }}

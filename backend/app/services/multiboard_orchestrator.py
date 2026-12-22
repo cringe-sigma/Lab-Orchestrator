@@ -20,17 +20,17 @@ _BUILTIN_CODE_MAP: dict[str, str] = {
 PUBLIC_MULTIBOARD_SCENARIOS: list[dict[str, Any]] = [
     {
         "key": "autoware_slam_pipeline",
-        "name": "Autoware 激光-视觉 SLAM 感知规划链",
-        "domain_tag": "Robotics / Autonomous Driving",
+        "name": "激光-视觉 SLAM 感知规划流水线",
+        "domain_tag": "机器人与自动驾驶感知规划",
         "topology_kind": "pipeline",  # S1 -> S2 -> S3
-        "dataset_source": "ROS 2 Real-Time WG (autoware_reference_system) + KITTI Odometry (10/30Hz) + SD-VBS",
+        "dataset_source": "ROS 2 实时感知参考系统 (Autoware) + KITTI 里程计 (10/30Hz)",
         "dataset_url": "https://github.com/ros-realtime/reference-system",
         "e2e_deadline_ms": 50.0,
         "stages": [
             {
                 "stage_id": "S1",
                 "title": "视觉/激光前端滤波节点",
-                "role_code": "Front-End Perception",
+                "role_code": "前端感知滤波",
                 "criticality": "ASIL-B",
                 "rate_hz": 30,
                 "prog_key": "builtin:disparity_sad",
@@ -46,8 +46,8 @@ PUBLIC_MULTIBOARD_SCENARIOS: list[dict[str, Any]] = [
             },
             {
                 "stage_id": "S2",
-                "title": "NDT 点云配准与位姿图节点",
-                "role_code": "SLAM Pose-Graph",
+                "title": "点云配准与位姿图优化节点",
+                "role_code": "点云配准定位",
                 "criticality": "ASIL-B",
                 "rate_hz": 20,
                 "prog_key": "builtin:bfs_csr_traverse",
@@ -63,8 +63,8 @@ PUBLIC_MULTIBOARD_SCENARIOS: list[dict[str, Any]] = [
             },
             {
                 "stage_id": "S3",
-                "title": "MPC 轨迹规划与控制节点",
-                "role_code": "MPC Motion Control",
+                "title": "轨迹规划与运动控制节点",
+                "role_code": "轨迹规划控制",
                 "criticality": "ASIL-D",
                 "rate_hz": 50,
                 "prog_key": "builtin:kalman_gemm",
@@ -86,17 +86,17 @@ PUBLIC_MULTIBOARD_SCENARIOS: list[dict[str, Any]] = [
     },
     {
         "key": "cockpit_adas_consolidation",
-        "name": "车载「舱驾一体」混合关键级中央计算",
-        "domain_tag": "Automotive Cockpit + ADAS (Mixed-Criticality)",
+        "name": "车载舱驾一体混合关键级计算",
+        "domain_tag": "智能座舱 + 辅助驾驶跨域汇聚",
         "topology_kind": "fork_join",  # (D1, D2) -> D3
-        "dataset_source": "Bosch WATERS Industrial Challenge (ECRTS'19) + Eclipse APP4MC (AMALTHEA)",
+        "dataset_source": "车载实时系统工业挑战数据集 + Eclipse APP4MC 混合关键级模型",
         "dataset_url": "https://projects.eclipse.org/projects/automotive.app4mc",
         "e2e_deadline_ms": 45.0,
         "stages": [
             {
                 "stage_id": "D1",
-                "title": "智驾环视感知域 (ADAS)",
-                "role_code": "ADAS Perception",
+                "title": "智驾环视感知域",
+                "role_code": "智驾环视感知",
                 "criticality": "ASIL-D",
                 "rate_hz": 33,
                 "prog_key": "builtin:stencil_conv2d",
@@ -112,8 +112,8 @@ PUBLIC_MULTIBOARD_SCENARIOS: list[dict[str, Any]] = [
             },
             {
                 "stage_id": "D2",
-                "title": "智能座舱信息娱乐域 (IVI)",
-                "role_code": "Cockpit HMI & Nav",
+                "title": "智能座舱交互导航域",
+                "role_code": "座舱交互导航",
                 "criticality": "QM",
                 "rate_hz": 60,
                 "prog_key": "builtin:hash_page_probe",
@@ -129,8 +129,8 @@ PUBLIC_MULTIBOARD_SCENARIOS: list[dict[str, Any]] = [
             },
             {
                 "stage_id": "D3",
-                "title": "车控网关与 AEB 仲裁安全岛",
-                "role_code": "Safety Island & AEB",
+                "title": "车控网关与制动仲裁安全岛",
+                "role_code": "安全仲裁网关",
                 "criticality": "ASIL-D",
                 "rate_hz": 100,
                 "prog_key": "builtin:btree_cursor_scan",
@@ -152,17 +152,17 @@ PUBLIC_MULTIBOARD_SCENARIOS: list[dict[str, Any]] = [
     },
     {
         "key": "euroc_multi_vio_swarm",
-        "name": "EuRoC 双机视觉惯性 VIO 与边缘回环",
-        "domain_tag": "Multi-Robot Collaborative SLAM",
+        "name": "双机视觉惯性导航与边缘回环",
+        "domain_tag": "多机协同定位与回环优化",
         "topology_kind": "fork_join",  # (N1, N2) -> N3
-        "dataset_source": "ETH EuRoC MAV Dataset (20Hz Stereo + 200Hz IMU) + SLAMBench2",
+        "dataset_source": "ETH EuRoC 双目视觉惯导数据集 (20Hz 双目 + 200Hz 惯导)",
         "dataset_url": "https://projects.asl.ethz.ch/datasets/doku.php?id=kmavvisualinertialdatasets",
         "e2e_deadline_ms": 55.0,
         "stages": [
             {
                 "stage_id": "N1",
                 "title": "机载双目特征跟踪节点",
-                "role_code": "Stereo Feature Track",
+                "role_code": "双目特征跟踪",
                 "criticality": "RT-Soft",
                 "rate_hz": 20,
                 "prog_key": "builtin:disparity_sad",
@@ -178,8 +178,8 @@ PUBLIC_MULTIBOARD_SCENARIOS: list[dict[str, Any]] = [
             },
             {
                 "stage_id": "N2",
-                "title": "IMU 预积分与状态滤波节点",
-                "role_code": "IMU EKF / Pre-Int",
+                "title": "惯导预积分与状态滤波节点",
+                "role_code": "惯导状态滤波",
                 "criticality": "ASIL-B",
                 "rate_hz": 200,
                 "prog_key": "builtin:kalman_gemm",
@@ -196,7 +196,7 @@ PUBLIC_MULTIBOARD_SCENARIOS: list[dict[str, Any]] = [
             {
                 "stage_id": "N3",
                 "title": "边缘词袋检索与全局图优化",
-                "role_code": "Loop Closure & BA",
+                "role_code": "边缘回环优化",
                 "criticality": "RT-Soft",
                 "rate_hz": 10,
                 "prog_key": "builtin:bfs_csr_traverse",
@@ -221,26 +221,26 @@ PUBLIC_MULTIBOARD_SCENARIOS: list[dict[str, Any]] = [
 PUBLIC_DATASETS_META: list[dict[str, str]] = [
     {
         "id": "autoware_ref",
-        "name": "ROS 2 autoware_reference_system",
-        "org": "ROS 2 Real-Time WG / Apex.AI",
-        "domain": "Autonomous Driving & LiDAR SLAM",
-        "metrics": "Hot-path E2E latency, jitter, callback WCET, drop rate",
+        "name": "ROS 2 实时感知规划参考系统 (autoware_reference_system)",
+        "org": "ROS 2 Real-Time 工作组",
+        "domain": "自动驾驶与激光/视觉 SLAM 流水线",
+        "metrics": "端到端链路延迟、抖动、回调最坏执行时间、丢帧率",
         "url": "https://github.com/ros-realtime/reference-system",
     },
     {
         "id": "bosch_waters",
-        "name": "Bosch WATERS & Eclipse APP4MC (AMALTHEA)",
-        "org": "Robert Bosch GmbH / ECRTS WATERS",
-        "domain": "Automotive Cockpit-ADAS & Mixed-Criticality SoC",
-        "metrics": "Cause-effect chain latency, shared DRAM/LLC contention bounds",
+        "name": "车载混合关键级因果链模型 (Eclipse APP4MC)",
+        "org": "Robert Bosch GmbH / Eclipse 汽车工作组",
+        "domain": "智能座舱与智驾跨域共享存储争用",
+        "metrics": "跨域因果链耗时、共享 LLC 与 DRAM 争用上界",
         "url": "https://projects.eclipse.org/projects/automotive.app4mc",
     },
     {
         "id": "slambench_euroc",
-        "name": "SLAMBench2 & ETH EuRoC MAV / KITTI",
-        "org": "Imperial / Univ. of Edinburgh / ETH Zurich",
-        "domain": "Embedded Multi-Core Visual-Inertial & Laser SLAM",
-        "metrics": "Per-frame kernel latency (ms), FPS deadline miss, power",
+        "name": "嵌入式视觉惯性定位数据集 (ETH EuRoC / KITTI)",
+        "org": "ETH Zurich / 嵌入式 SLAM 评测组",
+        "domain": "多核嵌入式双目视觉与激光定位",
+        "metrics": "单帧内核耗时 (ms)、帧率超时率、板级功耗",
         "url": "https://github.com/pamela-project/slambench2",
     },
 ]

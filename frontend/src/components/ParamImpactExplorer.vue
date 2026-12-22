@@ -41,26 +41,26 @@ const PRIM_META: Record<
   Exclude<FocusPrimKey, 'compare_multi'>,
   { label: string; short: string; color: string; dash?: string }
 > = {
-  cache: { label: 'Cache 缓存写驱逐', short: 'Cache写', color: '#2b4c7e' },
-  memory: { label: 'Memory 主存带宽流', short: 'Memory流', color: '#4a738c' },
-  row_buffer: { label: 'Row-Buffer 跨行冲突', short: 'DRAM跨行', color: '#876240' },
-  tlb: { label: 'TLB 跨百页驱逐', short: 'TLB页表', color: '#5e5c84' },
-  asm_micro: { label: 'ASM 内联汇编直驱', short: 'ASM直驱', color: '#6e4f58', dash: '4 2' },
-  ss_ptr_chase: { label: '反预取单环指针追踪', short: '指针追踪', color: '#75624a' },
-  bus_coherency: { label: '一致性原子总线锁', short: '总线锁', color: '#3f6b75' },
-  tim_duty_mixer: { label: '占空比多通道混合器', short: '占空比混合', color: '#3d6b66' },
+  cache: { label: '共享缓存写入干扰', short: '缓存写入', color: '#2b4c7e' },
+  memory: { label: '主存连续带宽干扰', short: '内存带宽', color: '#4a738c' },
+  row_buffer: { label: 'DRAM 跨行访问冲突', short: 'DRAM跨行', color: '#876240' },
+  tlb: { label: 'TLB 跨页表访问', short: 'TLB跨页', color: '#5e5c84' },
+  asm_micro: { label: '缓存行强制刷回 (ARM64)', short: '缓存刷回', color: '#6e4f58', dash: '4 2' },
+  ss_ptr_chase: { label: '随机链表指针访存', short: '随机指针', color: '#75624a' },
+  bus_coherency: { label: '多核原子锁总线争用', short: '原子锁争用', color: '#3f6b75' },
+  tim_duty_mixer: { label: '占空比可调混合访存', short: '占空比访存', color: '#3d6b66' },
 }
 
 const primSelectorList: Array<{ key: FocusPrimKey; label: string }> = [
-  { key: 'compare_multi', label: '五类典型库同图对比' },
-  { key: 'cache', label: 'Cache 写驱逐' },
-  { key: 'memory', label: 'Memory 带宽流' },
-  { key: 'row_buffer', label: 'Row-Buffer 跨行' },
-  { key: 'tlb', label: 'TLB 页表驱逐' },
-  { key: 'ss_ptr_chase', label: '反预取指针追踪' },
-  { key: 'bus_coherency', label: '一致性总线锁' },
-  { key: 'tim_duty_mixer', label: '占空比混合器' },
-  { key: 'asm_micro', label: 'ASM 内联汇编' },
+  { key: 'compare_multi', label: '五类典型干扰同图对比' },
+  { key: 'cache', label: '共享缓存写入干扰' },
+  { key: 'memory', label: '主存连续带宽干扰' },
+  { key: 'row_buffer', label: 'DRAM 跨行访问冲突' },
+  { key: 'tlb', label: 'TLB 跨页表访问' },
+  { key: 'ss_ptr_chase', label: '随机链表指针访存' },
+  { key: 'bus_coherency', label: '多核原子锁总线争用' },
+  { key: 'tim_duty_mixer', label: '占空比可调混合访存' },
+  { key: 'asm_micro', label: '缓存行强制刷回' },
 ]
 
 const visiblePrims = computed<Array<Exclude<FocusPrimKey, 'compare_multi'>>>(() => {
