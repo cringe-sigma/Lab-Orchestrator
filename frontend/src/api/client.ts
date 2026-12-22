@@ -107,11 +107,42 @@ export interface LanDeviceCandidate {
   port: number
   mac: string
   interface: string
+  channel?: string
+  hostname?: string
   vendor: string
   ssh_banner: string
   suggested_user: string
   has_local_key: boolean
   already_managed: boolean
+}
+
+export interface LocalSerialCandidate {
+  device: string
+  description: string
+  hwid: string
+  vid_pid: string
+  chip_vendor: string
+  board_hint: string
+  category: 'usb_board' | 'system_or_bt'
+  suggested_baud: number
+  suggested_name: string
+  already_managed: boolean
+}
+
+export interface LocalBoardDiscoveryResult {
+  sync: { added: number; updated: number; total_config_hosts: number }
+  boards: BoardData[]
+  ssh_devices: LanDeviceCandidate[]
+  serial_ports: LocalSerialCandidate[]
+  summary: {
+    ssh_found: number
+    ssh_unmanaged: number
+    usb_serial_found: number
+    usb_serial_unmanaged: number
+    other_serial_found: number
+    ssh_config_hosts: number
+    scanned_interfaces: string[]
+  }
 }
 
 export interface BoardUpdatePayload extends BoardCreatePayload {
@@ -177,6 +208,10 @@ export const boardApi = {
       boards: BoardData[]
     }>('/boards/sync-ssh', null, { params: { probe } }),
   scanLan: () => api.post<{ devices: LanDeviceCandidate[] }>('/boards/scan-lan'),
+  discoverLocal: (autoSyncSsh = true, deepSubnet = true) =>
+    api.post<LocalBoardDiscoveryResult>('/boards/discover-local', null, {
+      params: { auto_sync_ssh: autoSyncSsh, deep_subnet: deepSubnet },
+    }),
   adoptLan: (data: {
     ip: string
     port?: number
@@ -184,6 +219,13 @@ export const boardApi = {
     ssh_password?: string
     name?: string
   }) => api.post<BoardData>('/boards/adopt-lan', data),
+  adoptSerial: (data: {
+    serial_port: string
+    serial_baud?: number
+    board_type?: string
+    name?: string
+    description?: string
+  }) => api.post<BoardData>('/boards/adopt-serial', data),
   toggleAutoMaintain: (id: number, autoMaintain: boolean) =>
     api.patch<BoardData>(`/boards/${id}/auto-maintain`, { auto_maintain: autoMaintain }),
   lock: (id: number) => api.post<BoardData>(`/boards/${id}/lock`),

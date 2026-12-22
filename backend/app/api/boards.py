@@ -23,6 +23,7 @@ from app.services.board_discovery import (
     sync_ssh_config_boards,
     probe_single_ssh_board,
     scan_lan_ssh_devices,
+    discover_local_boards,
 )
 from app.services.scheduler import (
     Scheduler,
@@ -83,6 +84,14 @@ class LanAdoptRequest(BaseModel):
     username: str = "pi"
     ssh_password: str = ""
     name: str = ""
+
+
+class SerialAdoptRequest(BaseModel):
+    serial_port: str
+    serial_baud: int = 115200
+    board_type: str = "mcu"
+    name: str = ""
+    description: str = ""
 
 
 class AutoMaintainToggle(BaseModel):
@@ -223,9 +232,39 @@ async def trigger_scan_lan(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("boards:read")),
 ):
-    """扫描服务器直连网卡 ARP 邻居表中开放 22 端口的嵌入式 SSH 设备"""
-    devices = await scan_lan_ssh_devices(db)
+    """扫描服务器直连网段、ARP 邻居、mDNS 与本机端口转发中开放 SSH 的嵌入式设备"""
+    devices = await scan_lan_ssh_devices(db, deep_subnet=True)
     return {"devices": devices}
+
+
+@router.post("/discover-local")
+async def trigger_discover_local_boards(
+    auto_sync_ssh: bool = Query(default=True),
+    deep_subnet: bool = Query(default=True),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:read")),
+):
+    """全通道自动搜索本机开发板：
+    1) 自动同步本机 ~/.ssh/config 主机；
+    2) 主动扫描直连网卡 /24 子网、ARP 邻居表、mDNS (.local) 与本机转发端口 (127.0.0.1:2222 等)；
+    3) 自动枚举本机 USB 串口 / 板载调试器 (CH340 / CP210x / FTDI / ST-Link / ESP32 / J-Link / Pico)。
+    """
+    sync_stats = {"added": 0, "updated": 0, "total_config_hosts": 0}
+    if auto_sync_ssh:
+        sync_stats = await sync_ssh_config_boards(db, restore_deleted=True)
+
+    discovery = await discover_local_boards(db, deep_subnet=deep_subnet)
+
+    result = await db.execute(select(Board).where(Board.is_active == True).order_by(Board.id.asc()))
+    all_boards = list(result.scalars().all())
+    perms = await get_effective_permissions(user, db)
+    resp_boards = await _build_board_responses(all_boards, db, show_token=("boards:create" in perms))
+
+    return {
+        "sync": sync_stats,
+        "boards": resp_boards,
+        **discovery,
+    }
 
 
 @router.post("/adopt-lan", response_model=BoardResponse)
@@ -234,8 +273,9 @@ async def adopt_lan_device(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("boards:create")),
 ):
-    """将网段扫描发现的 SSH 设备一键纳管进自动维护池，并立即探测硬件画像"""
+    """将自动搜索发现的 SSH 设备一键纳管进自动维护池，并立即探测硬件画像"""
     ip = data.ip.strip()
+    port = int(data.port or 22)
     if not ip:
         raise HTTPException(status_code=400, detail="设备 IP 不能为空")
 
@@ -244,17 +284,19 @@ async def adopt_lan_device(
             Board.is_active == True,
             Board.conn_type == ConnType.SSH.value,
             Board.host == ip,
+            Board.port == port,
         )
     )
     board = existing.scalar_one_or_none()
     if not board:
+        suffix = f"{ip.split('.')[-1]}:{port}" if port != 22 else ip.split(".")[-1]
         board = Board(
-            name=data.name.strip() or f"SSH-Board-{ip.split('.')[-1]}",
+            name=data.name.strip() or f"SSH-Board-{suffix}",
             board_type=BoardType.LINUX.value,
             status=BoardStatus.OFFLINE.value,
             conn_type=ConnType.SSH.value,
             host=ip,
-            port=data.port or 22,
+            port=port,
             username=data.username.strip() or "pi",
             ssh_password=data.ssh_password or None,
             discovery_source=DiscoverySource.LAN_SCAN.value,
@@ -274,7 +316,59 @@ async def adopt_lan_device(
         "board:adopt_lan",
         board_id=board.id,
         board_name=board.name,
-        details=f"从直连网段扫描纳管 {board.username}@{board.host}:{board.port}",
+        details=f"从本机自动发现纳管 SSH 板卡 {board.username}@{board.host}:{board.port}",
+    )
+
+    perms = await get_effective_permissions(user, db)
+    return (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
+
+
+@router.post("/adopt-serial", response_model=BoardResponse)
+async def adopt_serial_device(
+    data: SerialAdoptRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:create")),
+):
+    """将本机自动发现的 USB 串口开发板一键纳管并执行串口可用性检查"""
+    dev = data.serial_port.strip()
+    if not dev:
+        raise HTTPException(status_code=400, detail="串口设备号不能为空")
+
+    existing = await db.execute(
+        select(Board).where(
+            Board.is_active == True,
+            Board.conn_type == ConnType.SERIAL.value,
+            Board.serial_port == dev,
+        )
+    )
+    board = existing.scalar_one_or_none()
+    if not board:
+        board = Board(
+            name=data.name.strip() or f"USB-Board-{dev.replace('/dev/', '')}",
+            board_type=data.board_type or BoardType.MCU.value,
+            status=BoardStatus.OFFLINE.value,
+            conn_type=ConnType.SERIAL.value,
+            serial_port=dev,
+            serial_baud=int(data.serial_baud or 115200),
+            discovery_source=DiscoverySource.USB_SERIAL.value,
+            auto_maintain=False,
+            hw_info="{}",
+            description=data.description.strip() or f"由本机串口自动搜索发现 ({dev})",
+            created_at=utc_now_naive(),
+        )
+        db.add(board)
+        await db.commit()
+        await db.refresh(board)
+
+    await probe_single_ssh_board(db, board, force_even_if_locked=False, manual_trigger=True)
+    await record_audit_log(
+        db,
+        user.id,
+        user.username,
+        "board:adopt_serial",
+        board_id=board.id,
+        board_name=board.name,
+        details=f"从本机 USB 串口自动搜索纳管 {board.serial_port} @ {board.serial_baud}bps",
     )
 
     perms = await get_effective_permissions(user, db)

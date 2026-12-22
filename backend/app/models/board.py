@@ -27,7 +27,8 @@ class ConnType(str, enum.Enum):
 
 class DiscoverySource(str, enum.Enum):
     SSH_CONFIG = "ssh_config"  # 从服务器 ~/.ssh/config 自动同步
-    LAN_SCAN = "lan_scan"      # 从服务器直连网段扫描纳管
+    LAN_SCAN = "lan_scan"      # 从服务器直连网段/mDNS/本机端口扫描纳管
+    USB_SERIAL = "usb_serial"  # 从本机 USB 串口自动发现纳管
     MANUAL = "manual"          # 人工录入
 
 

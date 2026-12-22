@@ -5,6 +5,8 @@ import {
   bookingApi,
   type BoardData,
   type LanDeviceCandidate,
+  type LocalSerialCandidate,
+  type LocalBoardDiscoveryResult,
 } from '../api/client'
 import { useUserStore } from '../store'
 
@@ -21,14 +23,37 @@ const showAddForm = ref(false)
 const showAdvancedConn = ref(false)
 const addError = ref('')
 
-// 直连网段扫描弹窗
+// 本机全通道开发板自动搜索弹窗 (SSH Config + 直连网段/mDNS/本机映射端口 + USB 串口)
 const showScanModal = ref(false)
 const scanningLan = ref(false)
+const scanTab = ref<'ssh' | 'serial'>('ssh')
+const showSystemSerialPorts = ref(false)
+const expandedScanKeys = ref<Record<string, boolean>>({})
+const discoverySummary = ref<LocalBoardDiscoveryResult['summary'] | null>(null)
+const discoverySyncStats = ref<{ added: number; updated: number; total_config_hosts: number } | null>(null)
 const lanCandidates = ref<LanDeviceCandidate[]>([])
+const serialCandidates = ref<LocalSerialCandidate[]>([])
 const adoptUserMap = ref<Record<string, string>>({})
 const adoptPassMap = ref<Record<string, string>>({})
 const adoptNameMap = ref<Record<string, string>>({})
+const adoptSerialNameMap = ref<Record<string, string>>({})
+const adoptSerialBaudMap = ref<Record<string, number>>({})
 const adoptingIp = ref<string | null>(null)
+const adoptingSerialPort = ref<string | null>(null)
+
+const usbSerialBoards = computed(() =>
+  serialCandidates.value.filter((p) => p.category === 'usb_board'),
+)
+const systemOrBtSerialPorts = computed(() =>
+  serialCandidates.value.filter((p) => p.category !== 'usb_board'),
+)
+
+function toggleScanDetail(key: string) {
+  expandedScanKeys.value = {
+    ...expandedScanKeys.value,
+    [key]: !expandedScanKeys.value[key],
+  }
+}
 
 // 删除确认弹窗
 const deleteTarget = ref<BoardData | null>(null)
@@ -188,41 +213,83 @@ async function handleSyncSsh() {
 async function openLanScanner() {
   showScanModal.value = true
   scanningLan.value = true
+  expandedScanKeys.value = {}
   lanCandidates.value = []
+  serialCandidates.value = []
   try {
-    const res = await boardApi.scanLan()
-    lanCandidates.value = res.data.devices
+    const res = await boardApi.discoverLocal(true, true)
+    boards.value = res.data.boards
+    discoverySyncStats.value = res.data.sync
+    discoverySummary.value = res.data.summary
+    lanCandidates.value = res.data.ssh_devices || []
+    serialCandidates.value = res.data.serial_ports || []
+
     for (const d of lanCandidates.value) {
-      adoptUserMap.value[d.ip] = d.suggested_user || 'pi'
-      adoptPassMap.value[d.ip] = ''
-      adoptNameMap.value[d.ip] =
-        d.vendor === 'Raspberry Pi'
+      const endpointKey = `${d.ip}:${d.port}`
+      adoptUserMap.value[endpointKey] = d.suggested_user || 'pi'
+      adoptPassMap.value[endpointKey] = ''
+      adoptNameMap.value[endpointKey] = d.hostname
+        ? d.hostname.replace('.local', '')
+        : d.vendor.includes('Raspberry')
           ? `RPi-${d.ip.split('.').pop()}`
-          : `SSH-Board-${d.ip.split('.').pop()}`
+          : d.port !== 22
+            ? `LocalBoard-${d.port}`
+            : `SSH-Board-${d.ip.split('.').pop()}`
+    }
+    for (const sp of serialCandidates.value) {
+      adoptSerialNameMap.value[sp.device] = sp.suggested_name
+      adoptSerialBaudMap.value[sp.device] = sp.suggested_baud || 115200
+    }
+
+    // 若未发现新网口设备但发现了 USB 串口开发板，自动切到 USB 串口页签
+    if (lanCandidates.value.length === 0 && usbSerialBoards.value.length > 0) {
+      scanTab.value = 'serial'
+    } else {
+      scanTab.value = 'ssh'
     }
   } catch (err: any) {
-    alert(err.response?.data?.detail || '扫描直连网段失败')
+    apiErrorBanner.value = err.response?.data?.detail || '自动搜索本机开发板失败'
   } finally {
     scanningLan.value = false
   }
 }
 
 async function handleAdoptDevice(dev: LanDeviceCandidate) {
-  adoptingIp.value = dev.ip
+  const endpointKey = `${dev.ip}:${dev.port}`
+  adoptingIp.value = endpointKey
   try {
     const res = await boardApi.adoptLan({
       ip: dev.ip,
       port: dev.port,
-      username: adoptUserMap.value[dev.ip] || dev.suggested_user,
-      ssh_password: adoptPassMap.value[dev.ip] || '',
-      name: adoptNameMap.value[dev.ip] || '',
+      username: adoptUserMap.value[endpointKey] || dev.suggested_user,
+      ssh_password: adoptPassMap.value[endpointKey] || '',
+      name: adoptNameMap.value[endpointKey] || '',
     })
     replaceBoard(res.data)
     dev.already_managed = true
   } catch (err: any) {
-    alert(err.response?.data?.detail || '纳管设备失败（需要添加板子权限）')
+    alert(err.response?.data?.detail || '纳管 SSH 设备失败（需要添加板子权限）')
   } finally {
     adoptingIp.value = null
+  }
+}
+
+async function handleAdoptSerialDevice(sp: LocalSerialCandidate) {
+  adoptingSerialPort.value = sp.device
+  try {
+    const res = await boardApi.adoptSerial({
+      serial_port: sp.device,
+      serial_baud: adoptSerialBaudMap.value[sp.device] || 115200,
+      board_type: 'mcu',
+      name: adoptSerialNameMap.value[sp.device] || sp.suggested_name,
+      description: `${sp.chip_vendor} · ${sp.description}${sp.vid_pid ? ' (' + sp.vid_pid + ')' : ''}`,
+    })
+    replaceBoard(res.data)
+    sp.already_managed = true
+  } catch (err: any) {
+    alert(err.response?.data?.detail || '纳管串口开发板失败（需要添加板子权限）')
+  } finally {
+    adoptingSerialPort.value = null
   }
 }
 
@@ -416,7 +483,8 @@ function getStatusClass(status: string) {
 
 function sourceBadgeText(src: string): string {
   if (src === 'ssh_config') return 'SSH Config'
-  if (src === 'lan_scan') return '网段发现'
+  if (src === 'lan_scan') return '自动发现(SSH)'
+  if (src === 'usb_serial') return '自动发现(USB串口)'
   return '手动录入'
 }
 
@@ -458,10 +526,17 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             <input type="checkbox" v-model="liveRefresh" />
             实时刷新
           </label>
-          <button class="btn-sync" :disabled="syncingSsh" @click="handleSyncSsh">
+          <button
+            class="btn-sync"
+            :disabled="scanningLan"
+            title="一键自动搜索本机直连网口(/24主动扫描)、ARP邻居、.local域名、本机映射端口、~/.ssh/config 及本机 USB 串口开发板"
+            @click="openLanScanner"
+          >
+            {{ scanningLan ? '正在搜索本机板卡...' : '自动搜索本机板卡' }}
+          </button>
+          <button class="btn-scan" :disabled="syncingSsh" @click="handleSyncSsh">
             {{ syncingSsh ? '同步中...' : '同步 SSH Config' }}
           </button>
-          <button class="btn-scan" @click="openLanScanner">网段扫描</button>
           <button class="btn-outline" @click="showAddForm = !showAddForm">
             {{ showAddForm ? '收起表单' : '+ 手动接入' }}
           </button>
@@ -601,8 +676,8 @@ function formatHeartbeatAgo(isoStr: string | null): string {
     <div v-else-if="boards.length === 0" class="empty card">
       <p>当前暂未发现已纳管的开发板</p>
       <div class="empty-actions">
-        <button class="btn-sync" @click="handleSyncSsh">同步 ~/.ssh/config</button>
-        <button class="btn-scan" @click="openLanScanner">扫描直连网段 22 端口</button>
+        <button class="btn-sync" @click="openLanScanner">自动搜索本机板卡 (网口 / SSH / USB串口)</button>
+        <button class="btn-scan" @click="handleSyncSsh">仅同步 ~/.ssh/config</button>
       </div>
     </div>
 
@@ -855,58 +930,209 @@ function formatHeartbeatAgo(isoStr: string | null): string {
       </div>
     </div>
 
-    <!-- ===== 直连网段 22 端口扫描发现弹窗 ===== -->
+    <!-- ===== 全通道自动搜索本机开发板弹窗 (SSH Config + 直连网口/mDNS/本机映射 + USB 串口) ===== -->
     <div v-if="showScanModal" class="modal-overlay" @click.self="showScanModal = false">
       <div class="scan-modal">
         <div class="scan-head">
           <div>
-            <h3>直连网段 SSH 开发板扫描</h3>
-            <p>自动扫描服务器各网卡 ARP 邻居表中开放 TCP 22 端口的设备</p>
+            <h3>自动搜索本机开发板</h3>
+            <p>同时检索本机 <code>~/.ssh/config</code>、直连网卡 <code>/24</code> 子网、<code>.local</code> mDNS、本机端口转发及 USB 串口设备</p>
           </div>
           <button class="btn-sm" :disabled="scanningLan" @click="openLanScanner">
-            {{ scanningLan ? '扫描中...' : '重新扫描' }}
+            {{ scanningLan ? '搜索中...' : '↻ 重新搜索' }}
           </button>
         </div>
 
-        <div v-if="scanningLan" class="loading">正在并发探测直连网段邻居 22 端口与 SSH Banner...</div>
-        <div v-else-if="lanCandidates.length === 0" class="empty">
-          未在当前网卡邻居表中发现开放 22 端口的设备（请确认板卡已上电并插好网线）
+        <div v-if="scanningLan" class="loading">
+          正在并发探测本机直连网卡子网、mDNS 域名、SSH 握手与 USB 串口硬件...
         </div>
-        <div v-else class="scan-list">
-          <div v-for="dev in lanCandidates" :key="dev.ip" class="scan-item">
-            <div class="scan-info">
-              <div class="scan-top">
-                <strong class="scan-ip">{{ dev.ip }}:{{ dev.port }}</strong>
-                <span class="vendor-tag" :class="{ rpi: dev.vendor.includes('Raspberry') }">
-                  {{ dev.vendor }}
-                </span>
-                <span class="iface-tag">网卡: {{ dev.interface }}</span>
-                <span class="mac-tag">MAC: {{ dev.mac }}</span>
-                <span v-if="dev.has_local_key" class="key-tag">本机已配密钥</span>
-              </div>
-              <div class="scan-banner">{{ dev.ssh_banner }}</div>
-            </div>
 
-            <div v-if="dev.already_managed" class="scan-managed">已在维护池中</div>
-            <div v-else class="scan-adopt-form">
-              <input v-model="adoptNameMap[dev.ip]" placeholder="板卡名称" class="inp-sm" />
-              <input v-model="adoptUserMap[dev.ip]" placeholder="SSH用户" class="inp-xs" />
-              <input
-                v-model="adoptPassMap[dev.ip]"
-                type="password"
-                placeholder="密码(免密留空)"
-                class="inp-sm"
-              />
-              <button
-                class="btn-adopt"
-                :disabled="adoptingIp === dev.ip"
-                @click="handleAdoptDevice(dev)"
+        <template v-else>
+          <!-- 搜索结果摘要条 -->
+          <div v-if="discoverySummary" class="disc-summary-bar">
+            <span>
+              SSH Config 已同步 <strong>{{ discoverySyncStats?.total_config_hosts || 0 }}</strong> 台
+              <template v-if="discoverySyncStats?.added">（新增 {{ discoverySyncStats.added }} 台）</template>
+            </span>
+            <span>·</span>
+            <span>网口/SSH 在线 <strong>{{ discoverySummary.ssh_found }}</strong> 台</span>
+            <span>·</span>
+            <span>USB 串口开发板 <strong>{{ discoverySummary.usb_serial_found }}</strong> 台</span>
+            <span
+              v-if="discoverySummary.scanned_interfaces.length > 0"
+              class="disc-ifaces-tip"
+              :data-hover-tip="`已主动扫描本机网卡:\n${discoverySummary.scanned_interfaces.join('\n')}`"
+              data-hover-pos="right"
+            >
+              查看已扫网卡 ({{ discoverySummary.scanned_interfaces.length }})
+            </span>
+          </div>
+
+          <!-- 两级通道切换页签 -->
+          <div class="disc-tabs">
+            <button
+              type="button"
+              :class="{ active: scanTab === 'ssh' }"
+              @click="scanTab = 'ssh'"
+            >
+              网口 / SSH / 端口映射 ({{ lanCandidates.length }})
+            </button>
+            <button
+              type="button"
+              :class="{ active: scanTab === 'serial' }"
+              @click="scanTab = 'serial'"
+            >
+              本机 USB 串口 / 调试器 ({{ usbSerialBoards.length }})
+            </button>
+          </div>
+
+          <!-- 通道 A：网口 / SSH / mDNS / 本机映射端口 -->
+          <div v-if="scanTab === 'ssh'">
+            <div v-if="lanCandidates.length === 0" class="empty compact-empty">
+              当前未在本机直连网段、mDNS 或映射端口上探测到开机在线的 SSH 开发板（已配置在 <code>~/.ssh/config</code> 的板卡已同步至主列表；请确认板卡已上电并连好网线）。
+            </div>
+            <div v-else class="scan-list">
+              <div
+                v-for="dev in lanCandidates"
+                :key="`${dev.ip}:${dev.port}`"
+                class="scan-item"
               >
-                {{ adoptingIp === dev.ip ? '接入中...' : '一键纳管' }}
-              </button>
+                <div
+                  class="scan-info"
+                  :data-hover-tip="`网卡通道: ${dev.interface}\nMAC: ${dev.mac}\nSSH 标识: ${dev.ssh_banner}`"
+                  data-hover-pos="left"
+                >
+                  <div class="scan-top">
+                    <strong class="scan-ip">{{ dev.hostname ? `${dev.hostname} (${dev.ip})` : `${dev.ip}:${dev.port}` }}</strong>
+                    <span class="vendor-tag" :class="{ rpi: dev.vendor.includes('Raspberry') }">
+                      {{ dev.vendor }}
+                    </span>
+                    <span v-if="dev.has_local_key" class="key-tag">已配免密密钥</span>
+                    <button
+                      type="button"
+                      class="scan-exp-btn"
+                      @click="toggleScanDetail(`ssh:${dev.ip}:${dev.port}`)"
+                    >
+                      {{ expandedScanKeys[`ssh:${dev.ip}:${dev.port}`] ? '▾' : '▸' }}
+                    </button>
+                  </div>
+                  <div v-if="expandedScanKeys[`ssh:${dev.ip}:${dev.port}`]" class="scan-detail-line">
+                    <span class="iface-tag">{{ dev.interface }}</span>
+                    <span class="mac-tag">MAC: {{ dev.mac }}</span>
+                    <code class="scan-banner">{{ dev.ssh_banner }}</code>
+                  </div>
+                </div>
+
+                <div v-if="dev.already_managed" class="scan-managed">✓ 已纳管</div>
+                <div v-else class="scan-adopt-form">
+                  <input v-model="adoptNameMap[`${dev.ip}:${dev.port}`]" placeholder="板卡名称" class="inp-sm" />
+                  <input v-model="adoptUserMap[`${dev.ip}:${dev.port}`]" placeholder="SSH用户" class="inp-xs" />
+                  <input
+                    v-model="adoptPassMap[`${dev.ip}:${dev.port}`]"
+                    type="password"
+                    placeholder="密码(免密留空)"
+                    class="inp-sm"
+                  />
+                  <button
+                    class="btn-adopt"
+                    :disabled="adoptingIp === `${dev.ip}:${dev.port}`"
+                    @click="handleAdoptDevice(dev)"
+                  >
+                    {{ adoptingIp === `${dev.ip}:${dev.port}` ? '接入中...' : '一键纳管' }}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
+
+          <!-- 通道 B：本机 USB 串口 / 板载调试器 (CH340 / CP210x / ST-Link / ESP32 / J-Link / Pico) -->
+          <div v-else>
+            <div v-if="usbSerialBoards.length === 0" class="empty compact-empty">
+              未检测到外接 USB 转串口或板载调试器（如 CH340、CP2102、FTDI、ST-Link、ESP32、RP2040、J-Link）。请确认 USB 数据线已插入本机。
+            </div>
+            <div v-else class="scan-list">
+              <div v-for="sp in usbSerialBoards" :key="sp.device" class="scan-item">
+                <div
+                  class="scan-info"
+                  :data-hover-tip="`设备描述: ${sp.description}\n芯片厂商: ${sp.chip_vendor}${sp.vid_pid ? ' (VID:PID ' + sp.vid_pid + ')' : ''}\n硬件ID: ${sp.hwid}`"
+                  data-hover-pos="left"
+                >
+                  <div class="scan-top">
+                    <strong class="scan-ip">{{ sp.device }}</strong>
+                    <span class="vendor-tag">{{ sp.chip_vendor }}</span>
+                    <span class="key-tag">{{ sp.board_hint }}</span>
+                    <button
+                      type="button"
+                      class="scan-exp-btn"
+                      @click="toggleScanDetail(`ser:${sp.device}`)"
+                    >
+                      {{ expandedScanKeys[`ser:${sp.device}`] ? '▾' : '▸' }}
+                    </button>
+                  </div>
+                  <div v-if="expandedScanKeys[`ser:${sp.device}`]" class="scan-detail-line">
+                    <span>{{ sp.description }}</span>
+                    <span v-if="sp.vid_pid" class="mac-tag">USB {{ sp.vid_pid }}</span>
+                    <code class="scan-banner">{{ sp.hwid }}</code>
+                  </div>
+                </div>
+
+                <div v-if="sp.already_managed" class="scan-managed">✓ 已纳管</div>
+                <div v-else class="scan-adopt-form">
+                  <input v-model="adoptSerialNameMap[sp.device]" placeholder="板卡名称" class="inp-sm" />
+                  <select v-model.number="adoptSerialBaudMap[sp.device]" class="inp-xs">
+                    <option :value="115200">115200</option>
+                    <option :value="921600">921600</option>
+                    <option :value="57600">57600</option>
+                    <option :value="9600">9600</option>
+                  </select>
+                  <button
+                    class="btn-adopt"
+                    :disabled="adoptingSerialPort === sp.device"
+                    @click="handleAdoptSerialDevice(sp)"
+                  >
+                    {{ adoptingSerialPort === sp.device ? '接入中...' : '一键纳管' }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 默认折叠系统蓝牙/主板传统 COM 口，避免干扰开发板列表 -->
+            <div v-if="systemOrBtSerialPorts.length > 0" class="sys-serial-fold">
+              <button
+                type="button"
+                class="drawer-toggle"
+                @click="showSystemSerialPorts = !showSystemSerialPorts"
+              >
+                {{ showSystemSerialPorts ? '▾ 收起' : '▸ 显示' }}本机蓝牙与主板传统串口 ({{ systemOrBtSerialPorts.length }})
+              </button>
+              <div v-if="showSystemSerialPorts" class="scan-list" style="margin-top: 8px">
+                <div v-for="sp in systemOrBtSerialPorts" :key="sp.device" class="scan-item">
+                  <div class="scan-info" :title="sp.hwid">
+                    <div class="scan-top">
+                      <strong class="scan-ip">{{ sp.device }}</strong>
+                      <span class="iface-tag">{{ sp.description }}</span>
+                    </div>
+                  </div>
+                  <div v-if="sp.already_managed" class="scan-managed">✓ 已纳管</div>
+                  <div v-else class="scan-adopt-form">
+                    <input v-model="adoptSerialNameMap[sp.device]" placeholder="名称" class="inp-sm" />
+                    <select v-model.number="adoptSerialBaudMap[sp.device]" class="inp-xs">
+                      <option :value="115200">115200</option>
+                      <option :value="9600">9600</option>
+                    </select>
+                    <button
+                      class="btn-adopt"
+                      :disabled="adoptingSerialPort === sp.device"
+                      @click="handleAdoptSerialDevice(sp)"
+                    >
+                      接入
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
 
         <div class="delete-buttons">
           <button class="btn-cancel" @click="showScanModal = false">关闭</button>
@@ -1050,23 +1276,23 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 <style scoped>
 .card { background: #fff; border-radius: 4px; padding: 16px 18px; box-shadow: none; margin-bottom: 14px; border: 1px solid #cfd7e3; }
 
-/* 顶部自动维护控制台 */
-.top-hero { background: #ffffff; border-top: 3px solid #1e3a5f; }
+/* 顶部自动维护控制台（同步主题变量） */
+.top-hero { background: #ffffff; border-top: 3px solid var(--rvs-accent); }
 .hero-main { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
-.hero-main h2 { font-size: 17px; color: #0f172a; margin-bottom: 5px; font-weight: 700; }
+.hero-main h2 { font-size: 17px; color: var(--rvs-text-main, #0f172a); margin-bottom: 5px; font-weight: 700; }
 .hero-sub { font-size: 12.5px; color: #475569; display: flex; align-items: center; gap: 8px; }
 .hero-sub code { background: #f1f5f9; border: 1px solid #cbd5e1; padding: 1px 5px; border-radius: 2px; font-size: 11.5px; color: #0f172a; font-family: 'Consolas', monospace; }
 
-.pulse-dot { width: 8px; height: 8px; border-radius: 2px; background: #15803d; flex-shrink: 0; }
+.pulse-dot { width: 8px; height: 8px; border-radius: 2px; background: var(--rvs-accent); flex-shrink: 0; }
 .pulse-dot.paused { background: #94a3b8; }
 
 .header-buttons { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .auto-refresh-toggle { font-size: 12px; color: #334155; display: flex; align-items: center; gap: 5px; cursor: pointer; margin-right: 4px; user-select: none; }
-.btn-sync { background: #1e3a5f; color: #fff; border: 1px solid #1e3a5f; padding: 6px 13px; border-radius: 3px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
-.btn-sync:hover:not(:disabled) { background: #162c49; }
+.btn-sync { background: var(--rvs-accent); color: #fff; border: 1px solid var(--rvs-accent); padding: 6px 13px; border-radius: 3px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.btn-sync:hover:not(:disabled) { background: var(--rvs-accent-hover); }
 .btn-sync:disabled { opacity: 0.65; cursor: wait; }
-.btn-scan { background: #f8fafc; color: #1e3a5f; border: 1px solid #94a3b8; padding: 6px 12px; border-radius: 3px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
-.btn-scan:hover { background: #eef2f6; }
+.btn-scan { background: var(--rvs-bg-sub, #f8fafc); color: var(--rvs-accent); border: 1px solid var(--rvs-border, #94a3b8); padding: 6px 12px; border-radius: 3px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.btn-scan:hover { background: var(--rvs-accent-soft, #eaf7f4); }
 .btn-outline { background: #fff; color: #334155; border: 1px solid #cbd5e1; padding: 6px 12px; border-radius: 3px; font-size: 12.5px; cursor: pointer; }
 .link-btn { text-decoration: none; display: inline-flex; align-items: center; }
 
@@ -1118,8 +1344,9 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 .board-name { font-size: 16px; font-weight: 700; color: var(--rvs-text-main); }
 .board-id { font-size: 12px; color: #999; }
 .src-badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #f0f2f5; color: #555; }
-.src-badge.ssh_config { background: #e8f0fe; color: #1967d2; font-weight: 500; }
-.src-badge.lan_scan { background: #e0f2f1; color: #00695c; font-weight: 500; }
+.src-badge.ssh_config { background: var(--rvs-accent-soft, #eaf7f4); color: var(--rvs-accent); font-weight: 600; }
+.src-badge.lan_scan,
+.src-badge.usb_serial { background: #e0f2f1; color: #00695c; font-weight: 600; }
 
 .status-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .hb-time { font-size: 11px; color: #8c959f; }
@@ -1223,7 +1450,79 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 .scan-adopt-form { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .inp-sm { width: 120px; padding: 5px 8px; border: 1px solid #ccc; border-radius: 5px; font-size: 12px; }
 .inp-xs { width: 76px; padding: 5px 8px; border: 1px solid #ccc; border-radius: 5px; font-size: 12px; }
-.btn-adopt { background: #1565c0; color: #fff; border: none; padding: 6px 12px; border-radius: 5px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.btn-adopt { background: var(--rvs-accent); color: #fff; border: none; padding: 6px 12px; border-radius: 5px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.btn-adopt:hover:not(:disabled) { background: var(--rvs-accent-hover); }
+
+.disc-summary-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: var(--rvs-bg-sub, #f5f8f6);
+  border: 1px solid var(--rvs-border, #cfd9d5);
+  border-radius: 5px;
+  font-size: 12px;
+  color: #334155;
+  margin-bottom: 10px;
+}
+.disc-ifaces-tip {
+  margin-left: auto;
+  color: var(--rvs-accent);
+  font-weight: 600;
+  cursor: help;
+}
+.disc-tabs {
+  display: flex;
+  gap: 16px;
+  border-bottom: 1px solid var(--rvs-border, #cfd9d5);
+  margin-bottom: 12px;
+}
+.disc-tabs button {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 7px 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+}
+.disc-tabs button.active {
+  color: var(--rvs-accent);
+  border-bottom-color: var(--rvs-accent);
+}
+.compact-empty {
+  padding: 24px 14px;
+  font-size: 12.5px;
+}
+.scan-exp-btn {
+  background: none;
+  border: none;
+  color: #64748b;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+.scan-exp-btn:hover {
+  background: var(--rvs-accent-soft, #eaf7f4);
+  color: var(--rvs-accent);
+}
+.scan-detail-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: #526660;
+}
+.sys-serial-fold {
+  border-top: 1px dashed var(--rvs-border, #cfd9d5);
+  padding-top: 8px;
+  margin-bottom: 8px;
+}
 
 .delete-modal { background: #fff; padding: 26px; border-radius: 12px; width: 420px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2); }
 .delete-modal h3 { margin-bottom: 10px; color: #c0392b; }

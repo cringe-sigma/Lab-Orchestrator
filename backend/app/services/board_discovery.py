@@ -40,7 +40,43 @@ EMBEDDED_OUI_VENDORS: dict[str, str] = {
     "48-B0-2D": "NVIDIA Jetson",
     "00-04-4B": "NVIDIA Jetson",
     "3C-6D-66": "NVIDIA Jetson",
+    "02-42-AC": "Container / Virtual Board",
+    "12-81-3E": "Allwinner / Orange Pi",
+    "6E-C8-73": "Rockchip / Radxa",
 }
+
+# 常见嵌入式 USB 转串口 / 板载调试器 VID 厂商映射表
+USB_SERIAL_VID_VENDORS: dict[str, tuple[str, str]] = {
+    "1A86": ("WCH CH340/CH343", "USB-UART 开发板"),
+    "10C4": ("Silicon Labs CP210x", "ESP32 / 嵌入式串口板"),
+    "0403": ("FTDI FT232/FT2232", "ARM / FPGA 调试串口"),
+    "067B": ("Prolific PL2303", "USB 转串口板卡"),
+    "0483": ("STMicroelectronics", "STM32 ST-Link / VCP"),
+    "303A": ("Espressif", "ESP32-S3/C3 原生 USB"),
+    "2E8A": ("Raspberry Pi", "RP2040 Pico / Debug Probe"),
+    "1366": ("SEGGER J-Link", "J-Link CDC 调试串口"),
+    "0D28": ("ARM DAPLink", "CMSIS-DAP 调试串口"),
+    "2341": ("Arduino", "Arduino 开发板"),
+    "2A03": ("Arduino", "Arduino 开发板"),
+    "0955": ("NVIDIA", "Jetson Micro-USB 串口"),
+    "1D6B": ("Linux USB Gadget", "USB CDC ACM 开发板"),
+    "0525": ("Netchip Gadget", "Linux USB Gadget 串口"),
+}
+
+# 常见嵌入式开发板 mDNS (.local) 主机名列表
+COMMON_MDNS_BOARD_HOSTS: tuple[tuple[str, str, str], ...] = (
+    ("raspberrypi.local", "Raspberry Pi", "pi"),
+    ("orangepi.local", "Orange Pi", "orangepi"),
+    ("jetson.local", "NVIDIA Jetson", "nvidia"),
+    ("ubuntu.local", "Ubuntu Embedded", "ubuntu"),
+    ("radxa.local", "Radxa / Rockchip", "radxa"),
+    ("beaglebone.local", "BeagleBone", "debian"),
+    ("licheepi.local", "LicheePi RISC-V", "sipeed"),
+    ("milkv.local", "Milk-V RISC-V", "root"),
+)
+
+# 本机常见 QEMU / WSL / SSH 隧道映射端口
+LOCAL_FORWARDED_SSH_PORTS: tuple[int, ...] = (2222, 2200, 2223, 22022, 10022)
 
 # 单次只读 SSH 复合遥测脚本（零副作用、免 PMU、免 root，< 150ms 返回）
 TELEMETRY_PROBE_SCRIPT = (
@@ -589,37 +625,353 @@ async def _probe_tcp_ssh_banner(ip: str, port: int = 22, timeout: float = 1.0) -
     return detail if ok else None
 
 
-async def scan_lan_ssh_devices(db: AsyncSession) -> list[dict[str, Any]]:
-    """扫描服务器直连网卡邻居表中所有开放 22 端口的 SSH 设备"""
+async def scan_lan_ssh_devices(db: AsyncSession, deep_subnet: bool = True) -> list[dict[str, Any]]:
+    """多通道扫描本机可达的 SSH 开发板：
+    1) 本机各网卡 ARP 邻居表；
+    2) 本机直连物理网卡 / ICS 热点 / 虚拟机桥接 /24 子网并发主动探测（解决刚插网线尚未进 ARP 表的问题）；
+    3) 常见开发板 mDNS (.local) 零配置域名与 USB Gadget 网卡 (192.168.55.1 / 192.168.7.2)；
+    4) 本机端口映射 / QEMU 虚拟板 (127.0.0.1:2222 / 2200 / 22022 等)。
+    """
     neighbors = await asyncio.to_thread(_read_os_arp_neighbors)
-    if not neighbors:
-        return []
+    arp_by_ip: dict[str, dict[str, str]] = {n["ip"]: n for n in neighbors}
 
     res = await db.execute(select(Board).where(Board.is_active == True))
-    managed_hosts = {b.host for b in res.scalars().all() if b.host}
+    active_boards = list(res.scalars().all())
+    managed_endpoints = {
+        (b.host, int(b.port or 22))
+        for b in active_boards
+        if b.conn_type == ConnType.SSH.value and b.host
+    }
+    managed_hosts = {b.host for b in active_boards if b.conn_type == ConnType.SSH.value and b.host}
 
-    async def _check_one(n: dict[str, str]) -> dict[str, Any] | None:
-        banner = await _probe_tcp_ssh_banner(n["ip"], 22)
-        if banner is None:
-            return None
-        oui = n["mac"][:8].upper()
-        vendor = EMBEDDED_OUI_VENDORS.get(oui, "Linux / SSH 设备")
-        # 也通过 ssh -G 看看 ~/.ssh/config 是否为该 IP 配置过默认用户
-        _, resolved_user, _, keys = await asyncio.to_thread(_resolve_openssh_params, n["ip"], None, 22)
-        return {
+    # 构建候选目标列表: (ip_or_host, port, source_channel, iface_hint, vendor_hint, user_hint)
+    targets: dict[tuple[str, int], dict[str, Any]] = {}
+
+    for n in neighbors:
+        targets[(n["ip"], 22)] = {
             "ip": n["ip"],
             "port": 22,
             "mac": n["mac"],
             "interface": n["interface"],
-            "vendor": vendor,
-            "ssh_banner": banner[:80],
-            "suggested_user": resolved_user if resolved_user != "root" else ("pi" if "Raspberry" in vendor else "root"),
-            "has_local_key": len(keys) > 0,
-            "already_managed": n["ip"] in managed_hosts,
+            "channel": "arp_neighbor",
+            "vendor_hint": "",
+            "user_hint": "",
         }
 
-    tasks = [_check_one(n) for n in neighbors]
-    results = await asyncio.gather(*tasks)
+    # 读取本机直连 IPv4 网卡并生成 /24 主动探测候选
+    local_ifaces = await asyncio.to_thread(_list_local_ipv4_subnets)
+    if deep_subnet:
+        budget_left = 520
+        for if_info in local_ifaces:
+            iface_name = if_info["interface"]
+            self_ip = if_info["ip"]
+            prefix_len = if_info["prefix_len"]
+            octets = self_ip.split(".")
+            if len(octets) != 4:
+                continue
+            # 跳过大型校园公共 WLAN 的全网段广播，仅对以太网/热点/直连网口或当预算充裕时扫描当前 /24
+            is_large_wlan = prefix_len < 24 and any(
+                k in iface_name.lower() for k in ("wlan", "wi-fi", "wifi", "无线")
+            )
+            if is_large_wlan:
+                continue
+            base = ".".join(octets[:3])
+            for host_id in range(1, 255):
+                if budget_left <= 0:
+                    break
+                cand_ip = f"{base}.{host_id}"
+                if cand_ip == self_ip:
+                    continue
+                if (cand_ip, 22) not in targets:
+                    targets[(cand_ip, 22)] = {
+                        "ip": cand_ip,
+                        "port": 22,
+                        "mac": "",
+                        "interface": iface_name,
+                        "channel": "active_subnet",
+                        "vendor_hint": "",
+                        "user_hint": "",
+                    }
+                    budget_left -= 1
+
+    # mDNS (.local) 嵌入式主机名解析
+    mdns_hits = await _resolve_mdns_board_hosts()
+    for mh in mdns_hits:
+        key = (mh["ip"], 22)
+        existing = targets.get(key)
+        targets[key] = {
+            "ip": mh["ip"],
+            "port": 22,
+            "mac": existing["mac"] if existing else "",
+            "interface": f"mDNS ({mh['hostname']})",
+            "channel": "mdns",
+            "vendor_hint": mh["vendor"],
+            "user_hint": mh["user"],
+            "hostname": mh["hostname"],
+        }
+
+    # 本机端口映射 / QEMU / WSL2 转发端口 (127.0.0.1:2222 等)
+    for lport in LOCAL_FORWARDED_SSH_PORTS:
+        targets[("127.0.0.1", lport)] = {
+            "ip": "127.0.0.1",
+            "port": lport,
+            "mac": "LOCAL-LOOPBACK",
+            "interface": f"本机端口映射 (:{lport})",
+            "channel": "local_forward",
+            "vendor_hint": "本机转发 / QEMU虚拟板",
+            "user_hint": "root",
+        }
+
+    sem = asyncio.Semaphore(88)
+
+    async def _check_target(t: dict[str, Any]) -> dict[str, Any] | None:
+        ip = t["ip"]
+        port = int(t["port"])
+        # 主动子网探测采用 0.38s 快速超时，已知 ARP / mDNS 采用 0.9s 超时
+        tout = 0.38 if t["channel"] == "active_subnet" else 0.9
+        async with sem:
+            banner = await _probe_tcp_ssh_banner(ip, port=port, timeout=tout)
+        if banner is None:
+            return None
+
+        mac = t.get("mac") or arp_by_ip.get(ip, {}).get("mac", "")
+        oui = mac[:8].upper() if mac and mac != "LOCAL-LOOPBACK" else ""
+        vendor = (
+            t.get("vendor_hint")
+            or EMBEDDED_OUI_VENDORS.get(oui, "")
+            or ("Raspberry Pi" if "raspbian" in banner.lower() else "")
+            or ("Ubuntu / Linux 开发板" if "ubuntu" in banner.lower() else "Linux / SSH 开发板")
+        )
+        _, resolved_user, _, keys = await asyncio.to_thread(_resolve_openssh_params, ip, None, port)
+        suggested_user = (
+            resolved_user
+            if resolved_user and resolved_user != "root"
+            else (t.get("user_hint") or ("pi" if "Raspberry" in vendor else "root"))
+        )
+        is_managed = (ip, port) in managed_endpoints or (port == 22 and ip in managed_hosts)
+        if t.get("hostname") and t["hostname"] in managed_hosts:
+            is_managed = True
+        return {
+            "ip": ip,
+            "port": port,
+            "mac": mac or "已连通 (跨层/直连)",
+            "interface": t["interface"],
+            "channel": t["channel"],
+            "hostname": t.get("hostname", ""),
+            "vendor": vendor,
+            "ssh_banner": banner[:80],
+            "suggested_user": suggested_user,
+            "has_local_key": len(keys) > 0,
+            "already_managed": is_managed,
+        }
+
+    results = await asyncio.gather(*[_check_target(t) for t in targets.values()])
     found = [r for r in results if r is not None]
-    found.sort(key=lambda x: (x["already_managed"], x["ip"]))
+
+    # 若主动扫描新唤醒了邻居，回填最新 ARP MAC 与厂商信息
+    if any(r["mac"].startswith("已连通") for r in found):
+        refreshed_arp = {n["ip"]: n for n in await asyncio.to_thread(_read_os_arp_neighbors)}
+        for r in found:
+            if r["ip"] in refreshed_arp and r["mac"].startswith("已连通"):
+                r["mac"] = refreshed_arp[r["ip"]]["mac"]
+                oui = r["mac"][:8].upper()
+                if oui in EMBEDDED_OUI_VENDORS:
+                    r["vendor"] = EMBEDDED_OUI_VENDORS[oui]
+
+    found.sort(key=lambda x: (x["already_managed"], x["ip"], x["port"]))
     return found
+
+
+def _list_local_ipv4_subnets() -> list[dict[str, Any]]:
+    """列出宿主机当前活跃的直连 IPv4 网卡及前缀长度（自动排除代理 TUN 虚拟网卡与回环）"""
+    items: list[dict[str, Any]] = []
+    sys_name = platform.system().lower()
+    excluded_if_keywords = ("meta", "clash", "sing-box", "tun", "wintun", "loopback", "tailscale")
+
+    if sys_name == "windows":
+        ps_cmd = (
+            "Get-NetIPAddress -AddressFamily IPv4 | "
+            "Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | "
+            "ForEach-Object { \"$($_.InterfaceAlias)|$($_.IPAddress)|$($_.PrefixLength)\" }"
+        )
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            for line in proc.stdout.splitlines():
+                parts = line.strip().split("|")
+                if len(parts) != 3:
+                    continue
+                iface, ip, plen = parts
+                if ip.startswith("198.18.") or any(k in iface.lower() for k in excluded_if_keywords):
+                    continue
+                try:
+                    items.append({"interface": iface, "ip": ip, "prefix_len": int(plen)})
+                except ValueError:
+                    pass
+        except Exception:
+            pass
+    else:
+        try:
+            proc = subprocess.run(
+                ["ip", "-4", "-o", "addr", "show"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=False,
+            )
+            for line in proc.stdout.splitlines():
+                # 2: eth0    inet 192.168.138.1/24 brd ...
+                m = re.search(r"^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)", line.strip())
+                if m:
+                    iface, ip, plen = m.groups()
+                    if ip.startswith(("127.", "169.254.", "198.18.")):
+                        continue
+                    if any(k in iface.lower() for k in excluded_if_keywords):
+                        continue
+                    items.append({"interface": iface, "ip": ip, "prefix_len": int(plen)})
+        except Exception:
+            pass
+    return items
+
+
+async def _resolve_mdns_board_hosts() -> list[dict[str, str]]:
+    """并发解析常见嵌入式开发板的 .local mDNS 域名"""
+    import socket
+
+    loop = asyncio.get_running_loop()
+
+    async def _lookup_one(hostname: str, vendor: str, default_user: str) -> dict[str, str] | None:
+        try:
+            infos = await asyncio.wait_for(
+                loop.getaddrinfo(hostname, 22, family=socket.AF_INET, type=socket.SOCK_STREAM),
+                timeout=0.45,
+            )
+            for info in infos:
+                ip = info[4][0]
+                if ip and not ip.startswith(("127.", "198.18.")):
+                    return {"hostname": hostname, "ip": ip, "vendor": vendor, "user": default_user}
+        except Exception:
+            return None
+        return None
+
+    res = await asyncio.gather(
+        *[_lookup_one(h, v, u) for h, v, u in COMMON_MDNS_BOARD_HOSTS]
+    )
+    return [r for r in res if r is not None]
+
+
+# ================================================================
+#  4. 本机 USB 串口 / 板载调试器 (COM / ttyUSB / ttyACM) 自动枚举识别
+# ================================================================
+
+
+def _scan_local_serial_ports_sync(managed_ports: set[str]) -> list[dict[str, Any]]:
+    """扫描宿主机所有物理串口与 USB 转串口 / ST-Link / J-Link / ESP32 / Pico 开发板"""
+    try:
+        import serial.tools.list_ports as list_ports
+    except ImportError:
+        return []
+
+    ports_out: list[dict[str, Any]] = []
+    for p in list_ports.comports():
+        dev = (p.device or "").strip()
+        if not dev:
+            continue
+        desc = (p.description or "").strip()
+        hwid = (p.hwid or "").strip()
+        hwid_upper = hwid.upper()
+        mfg = (getattr(p, "manufacturer", None) or "").strip()
+
+        # 提取 VID:PID
+        m_vid = re.search(r"VID[_:]([0-9A-F]{4})", hwid_upper)
+        m_pid = re.search(r"PID[_:]([0-9A-F]{4})", hwid_upper)
+        vid = m_vid.group(1) if m_vid else (f"{p.vid:04X}" if getattr(p, "vid", None) else "")
+        pid = m_pid.group(1) if m_pid else (f"{p.pid:04X}" if getattr(p, "pid", None) else "")
+
+        is_bluetooth = "BTHENUM" in hwid_upper or "蓝牙" in desc or "BLUETOOTH" in desc.upper()
+        is_legacy_acpi = hwid_upper.startswith("ACPI\\") and not vid
+        is_usb = ("USB" in hwid_upper) or bool(vid) or dev.startswith(("/dev/ttyUSB", "/dev/ttyACM"))
+
+        chip_vendor, board_hint = USB_SERIAL_VID_VENDORS.get(
+            vid,
+            (
+                mfg or ("蓝牙虚拟串口" if is_bluetooth else "主板原生串口" if is_legacy_acpi else "串口设备"),
+                "蓝牙 SPP 串口" if is_bluetooth else "RS232/UART 端口" if is_legacy_acpi else "嵌入式 UART 板卡",
+            ),
+        )
+
+        category = "usb_board" if (is_usb and not is_bluetooth) else "system_or_bt"
+        clean_suffix = dev.replace("/dev/", "")
+        suggested_name = (
+            f"{board_hint.split(' ')[0]}-{clean_suffix}"
+            if category == "usb_board"
+            else f"UART-{clean_suffix}"
+        )
+
+        ports_out.append(
+            {
+                "device": dev,
+                "description": desc or dev,
+                "hwid": hwid,
+                "vid_pid": f"{vid}:{pid}" if vid and pid else "",
+                "chip_vendor": chip_vendor,
+                "board_hint": board_hint,
+                "category": category,  # 'usb_board' (推荐开发板) | 'system_or_bt' (蓝牙/主板传统口，默认折叠)
+                "suggested_baud": 115200,
+                "suggested_name": suggested_name,
+                "already_managed": dev.upper() in managed_ports,
+            }
+        )
+
+    ports_out.sort(
+        key=lambda x: (
+            0 if x["category"] == "usb_board" else 1,
+            x["already_managed"],
+            x["device"],
+        )
+    )
+    return ports_out
+
+
+async def discover_local_boards(db: AsyncSession, deep_subnet: bool = True) -> dict[str, Any]:
+    """一键全通道自动搜索本机上连接的或可达的开发板：
+    - 通道 A: 本机 ~/.ssh/config 主机同步与连通探测
+    - 通道 B: 直连网卡 /24 主动扫描 + ARP 邻居 + mDNS (.local) + 本机端口转发 (127.0.0.1:2222 等)
+    - 通道 C: 本机 USB 串口 / 板载调试器 (CH340 / CP210x / FTDI / ST-Link / ESP32 / RP2040 / J-Link)
+    """
+    ssh_cfg_candidates = await asyncio.to_thread(_collect_ssh_config_candidates)
+    local_ifaces = await asyncio.to_thread(_list_local_ipv4_subnets)
+
+    res = await db.execute(select(Board).where(Board.is_active == True))
+    active_boards = list(res.scalars().all())
+    managed_serials = {
+        (b.serial_port or "").strip().upper()
+        for b in active_boards
+        if b.conn_type == ConnType.SERIAL.value and b.serial_port
+    }
+
+    lan_task = asyncio.create_task(scan_lan_ssh_devices(db, deep_subnet=deep_subnet))
+    serial_task = asyncio.create_task(asyncio.to_thread(_scan_local_serial_ports_sync, managed_serials))
+    ssh_devices, serial_ports = await asyncio.gather(lan_task, serial_task)
+
+    usb_boards = [p for p in serial_ports if p["category"] == "usb_board"]
+    other_serials = [p for p in serial_ports if p["category"] != "usb_board"]
+
+    return {
+        "ssh_devices": ssh_devices,
+        "serial_ports": serial_ports,
+        "summary": {
+            "ssh_found": len(ssh_devices),
+            "ssh_unmanaged": sum(1 for d in ssh_devices if not d["already_managed"]),
+            "usb_serial_found": len(usb_boards),
+            "usb_serial_unmanaged": sum(1 for p in usb_boards if not p["already_managed"]),
+            "other_serial_found": len(other_serials),
+            "ssh_config_hosts": len(ssh_cfg_candidates),
+            "scanned_interfaces": [f"{i['interface']} ({i['ip']}/{i['prefix_len']})" for i in local_ifaces],
+        },
+    }
