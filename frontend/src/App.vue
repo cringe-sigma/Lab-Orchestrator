@@ -169,20 +169,20 @@ const navGroups = computed<NavTreeGroup[]>(() => [
   {
     id: 'infra',
     code: '01',
-    title: '设备与排期',
+    title: '设备与预约',
     items: [
       {
         id: 'dashboard',
-        label: '实验总控台',
+        label: '设备概览',
         to: '/dashboard',
-        summary: '查看在线板卡遥测、排他锁与最近实测概况',
+        summary: '查看在线开发板状态、独占锁与最近测试记录',
         match: () => route.path === '/dashboard',
       },
       {
         id: 'boards_root',
         label: '开发板管理',
         to: '/boards',
-        summary: 'SSH 自动发现、局域网扫描、五步接线向导与终端连接',
+        summary: '自动搜索本机开发板、SSH/串口接入与终端连接',
         match: () =>
           route.path === '/boards' ||
           route.path === '/board-setup' ||
@@ -192,7 +192,7 @@ const navGroups = computed<NavTreeGroup[]>(() => [
         children: [
           {
             id: 'boards_list',
-            label: '板卡列表与巡检',
+            label: '板卡列表',
             to: '/boards',
             match: () =>
               route.path === '/boards' ||
@@ -202,7 +202,7 @@ const navGroups = computed<NavTreeGroup[]>(() => [
           },
           {
             id: 'board_wizard',
-            label: '五步接入向导',
+            label: '接入指南',
             to: '/board-setup',
             match: () => route.path === '/board-setup',
           },
@@ -210,20 +210,20 @@ const navGroups = computed<NavTreeGroup[]>(() => [
       },
       {
         id: 'schedule_root',
-        label: '预约与排期',
+        label: '板卡预约',
         to: '/calendar',
-        summary: '24h 跨天防冲突排期日历与个人预约管理',
+        summary: '24h 预约日历与个人预约记录',
         match: () => route.path === '/calendar' || route.path === '/bookings',
         children: [
           {
             id: 'calendar_view',
-            label: '排期日历视图',
+            label: '预约日历',
             to: '/calendar',
             match: () => route.path === '/calendar',
           },
           {
             id: 'booking_list',
-            label: '时段预约列表',
+            label: '我的预约',
             to: '/bookings',
             match: () => route.path === '/bookings',
           },
@@ -234,13 +234,13 @@ const navGroups = computed<NavTreeGroup[]>(() => [
   {
     id: 'inject',
     code: '02',
-    title: '多核争用实验',
+    title: '多核干扰测试',
     items: [
       {
         id: 'manual_contention',
-        label: '逐核争用实测',
+        label: '单次干扰测试',
         to: { path: '/contention', query: { step: '1' } },
-        summary: '单板按步骤配置受测核与并发干扰核，开展三相同步配对实测',
+        summary: '按核分配被测程序与干扰程序，开展单次配对计时测试',
         match: () =>
           route.path === '/contention' &&
           (!route.query.tab || route.query.tab === 'manual') &&
@@ -248,7 +248,7 @@ const navGroups = computed<NavTreeGroup[]>(() => [
         children: [
           {
             id: 'mc_s1',
-            label: '1. 框架与板卡环境',
+            label: '1. 测试方法与环境',
             to: { path: '/contention', query: { step: '1' } },
             match: () =>
               route.path === '/contention' &&
@@ -258,7 +258,7 @@ const navGroups = computed<NavTreeGroup[]>(() => [
           },
           {
             id: 'mc_s2',
-            label: '2. 核心角色与受测',
+            label: '2. 被测程序配置',
             to: { path: '/contention', query: { step: '4' } },
             match: () =>
               route.path === '/contention' &&
@@ -268,7 +268,7 @@ const navGroups = computed<NavTreeGroup[]>(() => [
           },
           {
             id: 'mc_s3',
-            label: '3. 干扰注入与方案',
+            label: '3. 干扰负载配置',
             to: { path: '/contention', query: { step: '5' } },
             match: () =>
               route.path === '/contention' &&
@@ -278,7 +278,7 @@ const navGroups = computed<NavTreeGroup[]>(() => [
           },
           {
             id: 'mc_s4',
-            label: '4. 配对实测与结果',
+            label: '4. 运行与测试结果',
             to: { path: '/contention', query: { step: '7', view: 'timing' } },
             match: () =>
               route.path === '/contention' &&
@@ -290,23 +290,23 @@ const navGroups = computed<NavTreeGroup[]>(() => [
       },
       {
         id: 'batch_sweep',
-        label: '批量矩阵扫描',
+        label: '批量干扰测试',
         to: { path: '/contention', query: { tab: 'batch' } },
-        summary: 'M 款基准程序 × N 组干扰参数梯度自动批跑热力矩阵',
+        summary: '多个被测程序 × 多组干扰配置自动依次运行并对比减速比',
         match: () => route.path === '/contention' && route.query.tab === 'batch',
       },
       {
         id: 'autotune_suite',
-        label: '异构套件调参',
+        label: '最坏干扰搜索',
         to: { path: '/contention', query: { tab: 'autotune' } },
-        summary: '小预算自动搜索最坏争用包络 Top-K 干扰套件',
+        summary: '管理测试程序库，并自动搜索产生最大延时的多核干扰组合',
         match: () => route.path === '/contention' && route.query.tab === 'autotune',
       },
       {
         id: 'multiboard_hil',
-        label: '多板协同编排',
+        label: '多板协同测试',
         to: { path: '/contention', query: { tab: 'multiboard' } },
-        summary: 'SLAM / 智能座舱多节点 DAG 端到端截止期评估',
+        summary: '多开发板流水线任务的端到端响应时间与截止期测试',
         match: () => route.path === '/contention' && route.query.tab === 'multiboard',
       },
     ],
@@ -314,13 +314,13 @@ const navGroups = computed<NavTreeGroup[]>(() => [
   {
     id: 'arch',
     code: '03',
-    title: '架构与编译机理',
+    title: '程序与硬件分析',
     items: [
       {
         id: 'code_cfg_root',
-        label: '程序源码与汇编 CFG',
+        label: '代码与控制流图',
         to: { path: '/contention', query: { view: 'code_cfg', inspect: 'core' } },
-        summary: '受测与干扰程序 C 源码、@param 标签、GCC 不同优化等级目标码与汇编控制流图 (CFG)',
+        summary: '查看被测与干扰程序 C 源码、GCC 编译优化差异与汇编控制流图 (CFG)',
         match: () =>
           route.path === '/contention' &&
           (!route.query.tab || route.query.tab === 'manual') &&
@@ -328,7 +328,7 @@ const navGroups = computed<NavTreeGroup[]>(() => [
         children: [
           {
             id: 'cfg_core',
-            label: '核上源码与原语图解',
+            label: '各核代码结构',
             to: { path: '/contention', query: { view: 'code_cfg', inspect: 'core' } },
             match: () =>
               route.path === '/contention' &&
@@ -337,7 +337,7 @@ const navGroups = computed<NavTreeGroup[]>(() => [
           },
           {
             id: 'cfg_gcc_opt',
-            label: 'GCC 优化与目标码 CFG',
+            label: '编译优化对比',
             to: { path: '/contention', query: { view: 'code_cfg', inspect: 'gcc_opt' } },
             match: () =>
               route.path === '/contention' &&
@@ -346,7 +346,7 @@ const navGroups = computed<NavTreeGroup[]>(() => [
           },
           {
             id: 'cfg_full_asm',
-            label: '完整 C11 与板端反汇编',
+            label: '源码与反汇编',
             to: { path: '/contention', query: { view: 'code_cfg', inspect: 'full_asm' } },
             match: () =>
               route.path === '/contention' &&
@@ -357,9 +357,9 @@ const navGroups = computed<NavTreeGroup[]>(() => [
       },
       {
         id: 'mem_topology',
-        label: '共享存储拓扑与 PMU',
+        label: '共享存储拓扑',
         to: { path: '/contention', query: { view: 'topology' } },
-        summary: '多核共享存储层次 (dTLB / 一致性总线 / Shared LLC / DRAM Bank) 交互拓扑与硬件计数器归因',
+        summary: '多核共享缓存 (LLC)、TLB、总线与内存控制器的争用路径及 PMU 计数',
         match: () =>
           route.path === '/contention' &&
           (!route.query.tab || route.query.tab === 'manual') &&
@@ -367,9 +367,9 @@ const navGroups = computed<NavTreeGroup[]>(() => [
       },
       {
         id: 'param_laws',
-        label: '参数敏感度与通道规律',
+        label: '参数影响分析',
         to: { path: '/contention', query: { view: 'charts' } },
-        summary: '工作集容量、访问步长与占空比跨越 C_LLC / 行缓冲边界的实时减速规律',
+        summary: '工作集大小、访问步长与占空比变化对任务执行时间的影响曲线',
         match: () =>
           route.path === '/contention' &&
           (!route.query.tab || route.query.tab === 'manual') &&
@@ -380,20 +380,20 @@ const navGroups = computed<NavTreeGroup[]>(() => [
   {
     id: 'timing',
     code: '04',
-    title: '时序与科研分析',
+    title: '时序与测试数据',
     items: [
       {
         id: 'wcet_analytics',
-        label: 'WCET 分布与归因',
+        label: '耗时分布与 WCET',
         to: { path: '/contention', query: { tab: 'analytics' } },
-        summary: 'ECDF 尾延迟分布、PMU 瓶颈归因与 LaTeX 三线表导出',
+        summary: '执行时间分布曲线、最坏执行时间 (WCET)、截止期余量与表格导出',
         match: () => route.path === '/contention' && route.query.tab === 'analytics',
       },
       {
         id: 'data_workbook',
-        label: '实验数据与图表',
+        label: '历史数据与图表',
         to: { path: '/contention', query: { tab: 'workbook' } },
-        summary: '全库实验台账多维筛选与 10 类科研矢量图绘制',
+        summary: '全部历史测试数据检索、对比与多种图表导出',
         match: () => route.path === '/contention' && route.query.tab === 'workbook',
       },
     ],
@@ -401,45 +401,45 @@ const navGroups = computed<NavTreeGroup[]>(() => [
   {
     id: 'ops',
     code: '05',
-    title: '工具与系统管理',
+    title: '终端与系统',
     items: [
       {
         id: 'cli_asm',
-        label: '命令行与汇编',
+        label: '板端命令行',
         to: { path: '/contention', query: { tab: 'cli' } },
-        summary: 'lab-ctl 等价 CLI 命令与板端编译反汇编终端',
+        summary: '在开发板上直接运行命令行测试与反汇编检查',
         match: () => route.path === '/contention' && route.query.tab === 'cli',
       },
       {
         id: 'script_exp',
-        label: '通用脚本实验',
+        label: '自动化脚本',
         to: '/experiments',
-        summary: '多步自动化 Shell 实验编排与风险拦截',
+        summary: '多步 Shell 测试脚本执行',
         match: () => route.path === '/experiments',
       },
       {
         id: 'ai_diag',
-        label: '节点负载诊断',
+        label: '板卡负载排查',
         to: '/ai-agent',
-        summary: 'AI 辅助排查开发板后台异常负载与系统参数',
+        summary: '排查开发板后台干扰进程与系统配置',
         match: () => route.path === '/ai-agent',
       },
       {
         id: 'rbac_root',
-        label: '权限与成员',
+        label: '权限与账号',
         to: '/permissions',
-        summary: 'RBAC 角色权限矩阵申请与管理员成员审计',
+        summary: '操作权限申请与用户账号管理',
         match: () => route.path === '/permissions' || route.path === '/admin',
         children: [
           {
             id: 'perm_matrix',
-            label: '权限矩阵',
+            label: '权限申请',
             to: '/permissions',
             match: () => route.path === '/permissions',
           },
           {
             id: 'admin_users',
-            label: '成员管理',
+            label: '用户管理',
             to: '/admin',
             adminOnly: true,
             match: () => route.path === '/admin',
@@ -448,9 +448,9 @@ const navGroups = computed<NavTreeGroup[]>(() => [
       },
       {
         id: 'user_manual',
-        label: '操作使用手册',
+        label: '使用手册',
         to: '/manual',
-        summary: '30 模块控件字典与 16 章节全流程实测演示视频',
+        summary: '平台功能说明与实板测试演示视频',
         match: () => route.path === '/manual',
       },
     ],

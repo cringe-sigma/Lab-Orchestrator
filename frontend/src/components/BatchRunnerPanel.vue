@@ -285,10 +285,10 @@ const autoBatchName = computed(() => {
   const names = selectedProgShortNames.value
   const pCnt = names.length
   const cCnt = totalConfigCount.value
-  if (pCnt === 0 && cCnt === 0) return '待配置批量矩阵实验'
-  if (pCnt === 0) return `待选受测程序 × ${cCnt}组干扰方案`
-  if (pCnt === 1) return `${names[0]} × ${cCnt}组干扰批量扫描`
-  return `${names[0]}等${pCnt}程序 × ${cCnt}组干扰(${pCnt * cCnt}对)`
+  if (pCnt === 0 && cCnt === 0) return '待配置批量干扰测试'
+  if (pCnt === 0) return `待选被测程序 × ${cCnt}组干扰`
+  if (pCnt === 1) return `${names[0]} × ${cCnt}组干扰批量测试`
+  return `${names[0]}等${pCnt}程序 × ${cCnt}组干扰(${pCnt * cCnt}次)`
 })
 
 watch(
@@ -1343,7 +1343,7 @@ onUnmounted(() => {
     <div class="batch-overview-bar card">
       <div class="bob-left">
         <span class="bob-formula">
-          矩阵：<strong>{{ totalTargetCount }}</strong> 程序 × <strong>{{ totalConfigCount }}</strong> 干扰 = <strong>{{ totalPairsPlanned }}</strong> 组
+          批量组合：<strong>{{ totalTargetCount }}</strong> 程序 × <strong>{{ totalConfigCount }}</strong> 干扰 = <strong>{{ totalPairsPlanned }}</strong> 次测试
         </span>
         <label class="bob-inline-inp" :title="`当前批次名：${batchName}\n自动意图名：${autoBatchName}`">
           <span>实验名</span>
@@ -1413,7 +1413,7 @@ onUnmounted(() => {
           :disabled="starting || !boardId || totalPairsPlanned === 0"
           @click="handleStartBatch"
         >
-          {{ starting ? '编译下发中...' : `▶ 启动批跑 (${totalPairsPlanned}组)` }}
+          {{ starting ? '编译运行中...' : `▶ 开始批量测试 (${totalPairsPlanned}次)` }}
         </button>
       </div>
     </div>

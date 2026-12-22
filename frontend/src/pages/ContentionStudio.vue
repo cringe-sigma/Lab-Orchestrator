@@ -4329,11 +4329,11 @@ const currentDirectorySteps = computed<GuideStepItem[]>(() => {
     const realIfCnt = activeIfs.filter((c) => isInterfererRealMode(c)).length
     const synIfCnt = activeIfs.length - realIfCnt
     const fwLabels: Record<string, string> = {
-      mucotest: 'MuCoTest 异构',
-      tim: 'TIM 通道解耦',
-      polyrhythm: 'PolyRhythm 极限',
-      slow_steady: 'Slow&Steady 稳态',
-      real_corun: '真实多任务混部',
+      mucotest: '多通道混合',
+      tim: '单通道与占空比',
+      polyrhythm: '全核峰值压力',
+      slow_steady: '随机访存稳态',
+      real_corun: '真实程序共跑',
     }
     const firstIf = activeIfs[0]
     const hasResult = allDisplayRuns.value.length > 0
@@ -4341,94 +4341,94 @@ const currentDirectorySteps = computed<GuideStepItem[]>(() => {
       {
         num: 1,
         key: 'm_fw',
-        title: '框架范式',
-        liveMeta: fwLabels[frameworkProfile.value] || 'MuCoTest',
+        title: '测试方法',
+        liveMeta: fwLabels[frameworkProfile.value] || '多通道混合',
         state: 'done',
-        brief: '对比并选择常用多核干扰测试框架（MuCoTest / TIM / PolyRhythm / Slow&Steady / 真实混部）',
+        brief: '选择本次多核干扰测试方法（多通道混合 / 单通道隔离 / 全核峰值 / 随机访存 / 真实程序共跑）',
         actions: [
-          { id: 'fw_mucotest', label: 'MuCoTest 异构' },
-          { id: 'fw_tim', label: 'TIM 占空比' },
-          { id: 'fw_polyrhythm', label: 'PolyRhythm 峰值' },
-          { id: 'fw_real', label: '全核真实混部' },
+          { id: 'fw_mucotest', label: '多通道混合' },
+          { id: 'fw_tim', label: '占空比调节' },
+          { id: 'fw_polyrhythm', label: '全核峰值' },
+          { id: 'fw_real', label: '真实程序共跑' },
         ],
       },
       {
         num: 2,
         key: 'm_env',
-        title: '板卡标尺',
+        title: '板卡环境',
         liveMeta: boardMeta,
         state: !boardReady ? 'warn' : highExternalLoad.value ? 'warn' : 'done',
-        brief: '核验板卡 SSH、定频、结温与物理存储层次标尺 (CacheLine 64B / 4K页 / C_LLC)',
+        brief: '确认开发板连通状态、CPU 定频模式、温度与末级缓存容量',
         actions: [
-          { id: 'probe_board', label: '↻ 刷新遥测' },
+          { id: 'probe_board', label: '↻ 刷新状态' },
           { id: 'open_cli_view', label: '板端命令行' },
         ],
       },
       {
         num: 3,
         key: 'm_roles',
-        title: '核心角色',
+        title: '核心分配',
         liveMeta: `★C${victimCoreId.value}被测+${activeIfs.length}干扰`,
         state: 'done',
-        brief: '逐核不是固定的：任意 CPU 均可设为★被测核或⚡干扰核，并在真实程序与合成原语间切换',
+        brief: '指定哪颗 CPU 运行被测程序、哪些 CPU 运行并发干扰负载',
         actions: [
           { id: 'role_cpu0', label: 'CPU0被测+3干扰' },
           { id: 'role_cpu2', label: '迁至CPU2被测' },
-          { id: 'role_swap', label: '⇄ 角色+负载互换' },
+          { id: 'role_swap', label: '⇄ 角色互换' },
         ],
       },
       {
         num: 4,
         key: 'm_victim',
-        title: '被测选型',
-        liveMeta: `${victimIsSyntheticMode.value ? '合成' : '真实'}:${victimShortDisplay.value.slice(0, 8)}`,
+        title: '被测程序',
+        liveMeta: `${victimIsSyntheticMode.value ? '探针' : '真实'}:${victimShortDisplay.value.slice(0, 8)}`,
         state: 'done',
-        brief: `为 ★CPU ${victimCoreId.value} 选择本板已验证真实基准程序，或切换为合成硬件通道探针`,
+        brief: `为被测核 ★CPU ${victimCoreId.value} 选择真实测试程序或访存探针`,
         actions: [
-          { id: 'toggle_cpu0_lib', label: '选真实程序库 ▾' },
-          { id: 'vic_to_syn', label: '切为合成探针' },
-          { id: 'open_gcc_opt', label: 'GCC 目标码对比' },
+          { id: 'toggle_cpu0_lib', label: '选测试程序 ▾' },
+          { id: 'vic_to_syn', label: '切为访存探针' },
+          { id: 'open_gcc_opt', label: '编译优化对比' },
         ],
       },
       {
         num: 5,
         key: 'm_lib',
-        title: '干扰选库',
+        title: '干扰负载',
         liveMeta: activeIfs.length === 0 ? '0核启用' : `${synIfCnt}合成+${realIfCnt}真实`,
         state: activeIfs.length > 0 ? 'done' : 'idle',
-        brief: '干扰库选哪个：按目标共享硬件瓶颈 (LLC/带宽/DRAM行/dTLB/一致性) 注入合成原语或真实共跑程序',
+        brief: '为干扰核选择目标共享资源（LLC缓存 / 内存带宽 / DRAM行 / TLB / 总线）的干扰程序',
         actions: [
-          { id: 'apply_hetero_preset', label: '★三通道正交异构' },
+          { id: 'apply_hetero_preset', label: '★三核混合干扰' },
           { id: 'open_topo_view', label: '查看共享存储拓扑' },
         ],
       },
       {
         num: 6,
         key: 'm_range',
-        title: '参数范围',
+        title: '干扰参数',
         liveMeta: firstIf ? `${firstIf.working_set_kb}K/+${firstIf.stride_bytes}B/${firstIf.duty_pct || 100}%` : '待设参数',
         state: activeIfs.length > 0 ? 'done' : 'idle',
-        brief: `参数范围选多大：按 C_LLC=${boardLlcKb.value}K 标尺设定工作集、步长与占空比，避开总线饱和掩蔽区`,
+        brief: `结合板卡 LLC=${boardLlcKb.value}K 设置干扰工作集大小、访问步长与占空比`,
         actions: [
-          { id: 'apply_all_rec', label: '套用 ★推荐甜点值' },
+          { id: 'apply_all_rec', label: '恢复推荐参数' },
           { id: 'open_charts_view', label: '查看参数影响曲线' },
         ],
       },
       {
         num: 7,
         key: 'm_launch',
-        title: '配对实测',
+        title: '运行测试',
         liveMeta: launching.value
-          ? '● 实测中...'
+          ? '● 测试中...'
           : runs.value.length > 0
             ? `✓ 已测 ${runs.value.length} 组`
-            : `${rounds.value}轮待下发`,
+            : `${rounds.value}轮待运行`,
         state: hasResult ? 'done' : 'idle',
-        brief: '执行 Solo / Idle-BG / Co-Run 三相屏障同步采样，检视 WCET / CDF 并支持送入批量扫描',
+        brief: '运行单核基线与多核并发对比测试，查看执行时间与 WCET 变化',
         actions: [
-          { id: 'open_timing_cdf', label: '时序与 CDF 面板' },
-          { id: 'enqueue_to_batch', label: '+送入批量扫描' },
-          { id: 'launch_now', label: `▶ 下发实板测量 (${rounds.value}轮)`, primary: true },
+          { id: 'open_timing_cdf', label: '查看测试结果' },
+          { id: 'enqueue_to_batch', label: '+加入批量测试' },
+          { id: 'launch_now', label: `▶ 开始测试 (${rounds.value}轮)`, primary: true },
         ],
       },
     ]
@@ -4439,40 +4439,40 @@ const currentDirectorySteps = computed<GuideStepItem[]>(() => {
       {
         num: 1,
         key: 'at_1',
-        title: '本板预检与选程序',
-        liveMeta: `${cLibraryPrograms.value.length} 款基准库`,
+        title: '选择被测程序',
+        liveMeta: `${cLibraryPrograms.value.length} 款程序库`,
         state: boardReady ? 'done' : 'warn',
-        brief: '通过「一键本板适配预检」与「帮我选」挑选当前板卡零隐患代表基准程序',
-        actions: [{ id: 'scroll_top', label: '定位至程序库引导栏' }],
+        brief: '勾选需要评估最坏多核干扰延时的被测 C 程序（也可在此新增或编辑测试程序）',
+        actions: [{ id: 'scroll_top', label: '定位至测试程序库' }],
       },
       {
         num: 2,
         key: 'at_2',
-        title: '策略与预算 (B, K)',
-        liveMeta: '演化策略 · B/K 配额',
+        title: '设置搜索参数',
+        liveMeta: '搜索目标 · 测试次数',
         state: 'done',
-        brief: '选定分组并行演化/通道混合/同构寻优策略，设定评估总预算 B 与输出套件规模 K',
-        actions: [{ id: 'scroll_top', label: '定位至顶部策略栏' }],
+        brief: '选择干扰搜索方式，设定自动测试总次数与保留前 K 组最坏干扰配置',
+        actions: [{ id: 'scroll_top', label: '定位至搜索设置栏' }],
       },
       {
         num: 3,
         key: 'at_3',
-        title: '启动多核搜索',
-        liveMeta: boardReady ? '板卡就绪' : '可跑样本回放',
+        title: '运行干扰搜索',
+        liveMeta: boardReady ? '板卡就绪' : '可看参考样本',
         state: 'idle',
-        brief: '点击右上角「▶ 启动自动调参」在实板迭代寻优，或点击「调参样本」预览完整过程',
-        actions: [{ id: 'scroll_top', label: '回到启动控制条' }],
+        brief: '在开发板上自动迭代测试不同多核干扰参数组合，寻找最坏减速情况',
+        actions: [{ id: 'scroll_top', label: '回到启动栏' }],
       },
       {
         num: 4,
         key: 'at_4',
-        title: '优选套件复用',
-        liveMeta: '收敛曲线 · 覆盖矩阵',
+        title: '查看最坏干扰组合',
+        liveMeta: '收敛过程 · 减速对比',
         state: 'idle',
-        brief: '查看收敛轨迹与跨程序减速热力矩阵，将 Top-K 优选套件一键送入批量扫描或保存分享',
+        brief: '查看搜索到的前 K 组高干扰配置，支持一键载入单次测试或送入批量测试',
         actions: [
-          { id: 'scroll_results', label: '滚动至调参结果区' },
-          { id: 'go_batch_tab', label: '前往批量矩阵扫描 →' },
+          { id: 'scroll_results', label: '查看搜索结果' },
+          { id: 'go_batch_tab', label: '前往批量干扰测试 →' },
         ],
       },
     ]
@@ -4483,40 +4483,40 @@ const currentDirectorySteps = computed<GuideStepItem[]>(() => {
       {
         num: 1,
         key: 'bt_1',
-        title: '选配 M 款受测程序',
-        liveMeta: '适配筛选与多选',
+        title: '选择被测程序',
+        liveMeta: '支持多选',
         state: 'done',
-        brief: '在左栏按本板已跑/适配风险勾选 M 款受测程序，或追加板端可执行程序路径',
-        actions: [{ id: 'scroll_top', label: '定位至 STEP 01 程序表' }],
+        brief: '勾选多个需要批量测试的 C 程序，或添加开发板上的可执行程序路径',
+        actions: [{ id: 'scroll_top', label: '定位至步骤 1' }],
       },
       {
         num: 2,
         key: 'bt_2',
-        title: '组装 N 组干扰队列',
-        liveMeta: `当前队列 ${batchQueue.value.length} 组`,
+        title: '配置干扰列表',
+        liveMeta: `已排 ${batchQueue.value.length} 组`,
         state: batchQueue.value.length > 0 ? 'done' : 'idle',
-        brief: '一键注入正交通道、核数/工作集/步长/占空比扫描，或导入已保存争用方案/调参套件',
+        brief: '向队列添加不同核数、工作集、步长、占空比的干扰配置，或从方案库导入',
         actions: [{ id: 'open_scheme_drawer', label: `从方案库导入 (${schemeCounts.value.all})` }],
       },
       {
         num: 3,
         key: 'bt_3',
-        title: '下发无人值守批跑',
-        liveMeta: boardReady ? `${b!.name} 就绪` : '可载入矩阵样本',
+        title: '开始批量测试',
+        liveMeta: boardReady ? `${b!.name} 就绪` : '可看参考样本',
         state: boardReady ? 'done' : 'warn',
-        brief: '确认采样轮次与散热冷却间隔，启动板端 M×N 正交配对批跑（或载入 6×12 实测样本）',
-        actions: [{ id: 'scroll_top', label: '定位至顶部下发栏' }],
+        brief: '设置每组采样轮次与组间散热间隔，自动依次完成所有组合测试',
+        actions: [{ id: 'scroll_top', label: '定位至启动栏' }],
       },
       {
         num: 4,
         key: 'bt_4',
-        title: 'M×N 矩阵与箱线分析',
-        liveMeta: '热力矩阵 · 分位数导出',
+        title: '对比测试结果',
+        liveMeta: '减速对比表 · 箱线图',
         state: 'idle',
-        brief: '对比跨程序减速比、WCET 箱线余量与显著性，支持一键导出 CSV / JSON 与归档工作簿',
+        brief: '对比各被测程序在不同干扰下的平均减速比、最大耗时与截止期余量，并支持导出 CSV',
         actions: [
-          { id: 'scroll_results', label: '滚动至矩阵图表区' },
-          { id: 'go_workbook_tab', label: '打开实验数据工作簿 →' },
+          { id: 'scroll_results', label: '查看结果图表' },
+          { id: 'go_workbook_tab', label: '打开历史数据与图表 →' },
         ],
       },
     ]
@@ -4767,7 +4767,7 @@ function exportSelectedCsv() {
             :disabled="launching || !selectedBoardId"
             @click="launchOnBoard"
           >
-            {{ launching ? '测量中...' : '▶ 下发实测' }}
+            {{ launching ? '测试中...' : '▶ 开始测试' }}
           </button>
         </div>
 
@@ -4815,7 +4815,7 @@ function exportSelectedCsv() {
           批跑队列({{ batchQueue.length }})
         </button>
         <button type="button" class="sl-ghost-btn" @click="studioTab = 'manual'">
-          ← 返回逐核实测台
+          ← 返回单次测试
         </button>
       </div>
     </header>
@@ -4861,7 +4861,7 @@ function exportSelectedCsv() {
       <aside class="sl-channel-pane">
         <div class="slc-head">
           <span class="slc-title" title="按当前步骤自动收起非焦点核心；悬停查看概况，点击 ▸ 或按 Alt+E 展开详细参数">
-            逐核部署 (CPU 0~{{ boardCores - 1 }})
+            各核负载 (CPU 0~{{ boardCores - 1 }})
           </span>
           <div class="slc-head-tools">
             <select
@@ -5600,21 +5600,21 @@ function exportSelectedCsv() {
             :class="{ active: stageView === 'env_proto' }"
             @click="switchStageView('env_proto')"
           >
-            实验决策引导台
+            测试配置
           </button>
           <button
             type="button"
             :class="{ active: stageView === 'timing' }"
             @click="manualStep = 7; switchStageView('timing', { step: '7' })"
           >
-            时序与数据
+            测试结果
           </button>
           <button
             type="button"
             :class="{ active: stageView === 'code_cfg' }"
             @click="openCodeStageForCore(inspectedCoreId); switchStageView('code_cfg', { inspect: typeof inspectedCoreId === 'string' ? inspectedCoreId : 'core' })"
           >
-            源码与 CFG 图解
+            代码与控制流图
           </button>
           <button
             type="button"
@@ -5628,7 +5628,7 @@ function exportSelectedCsv() {
             :class="{ active: stageView === 'charts' }"
             @click="switchStageView('charts')"
           >
-            参数规律与论文图
+            参数影响分析
           </button>
           <button
             type="button"

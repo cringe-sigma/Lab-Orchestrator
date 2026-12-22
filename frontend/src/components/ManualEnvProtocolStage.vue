@@ -103,47 +103,47 @@ function handleHeaderToggle(num: number) {
 const FRAMEWORKS = [
   {
     key: 'mucotest' as const,
-    name: 'MuCoTest 跨通道异构高覆盖',
-    venue: 'ISSTA 范式',
+    name: '多通道混合干扰 (MuCoTest)',
+    venue: 'ISSTA 参考方法',
     metric: 'ΔT = T_corun − O − T_solo',
-    coresTag: '1 被测核 + 3 异构干扰核 (LLC + DRAM行 + TLB)',
-    tags: ['跨通道异构防坍缩', '避开总线饱和掩蔽', '6 轮去极值配对检验'],
+    coresTag: '1 被测核 + 3 核不同资源干扰 (LLC + DRAM行 + TLB)',
+    tags: ['多通道组合干扰', '避免总线堵死失真', '6 轮配对去极值'],
     tuneMode: 'mucotest_suite',
   },
   {
     key: 'tim' as const,
-    name: 'TIM 单通道隔离与占空比耦合',
-    venue: 'RTAS / DASC 范式',
+    name: '单通道隔离与占空比调节 (TIM)',
+    venue: 'RTAS 参考方法',
     metric: 'η = ΔT_comb / ΣΔT_single',
-    coresTag: '单通道解耦 → 75% 占空比多核耦合',
-    tags: ['单通道成立性核验', '占空比调制防堵死', '超线性耦合诊断'],
+    coresTag: '单通道逐一测试 → 75% 占空比多核叠加',
+    tags: ['单资源独立影响测试', '占空比控制带宽比例', '多通道叠加对比'],
     tuneMode: 'tim_channel_mixer',
   },
   {
     key: 'polyrhythm' as const,
-    name: 'PolyRhythm 全核满载峰值压测',
-    venue: 'RTSS 范式',
+    name: '全核满载峰值压力 (PolyRhythm)',
+    venue: 'RTSS 参考方法',
     metric: 'IF_max = max(T_corun) / T_solo',
-    coresTag: '1 被测核 + 3 核 100% 同构冲击',
-    tags: ['同构满载冲刺峰值', '探测经验 WCET 上界', '100% 占空比'],
+    coresTag: '1 被测核 + 3 核 100% 满载同构压力',
+    tags: ['后台核满载施压', '观测实测最坏耗时上界', '100% 占空比'],
     tuneMode: 'polyrhythm_ga',
   },
   {
     key: 'slow_steady' as const,
-    name: 'Slow & Steady 反预取分位数稳态',
-    venue: 'RTAS 范式',
-    metric: 'P95 IF · 95% CI 半宽 ≤ 5%',
-    coresTag: '随机单环指针追逐 + 10 轮采样',
-    tags: ['抑制硬件预取器', '分布无关分位数置信区间', '10 轮稳态采样'],
+    name: '随机访存与尾延迟稳定性 (Slow & Steady)',
+    venue: 'RTAS 参考方法',
+    metric: 'P95 减速比 · 95% 置信区间 ≤ 5%',
+    coresTag: '随机链表指针访存 + 10 轮采样',
+    tags: ['绕过硬件顺序预取', '检验 P95 尾延迟稳定性', '10 轮采样'],
     tuneMode: 'slow_steady_sa',
   },
   {
     key: 'real_corun' as const,
-    name: '真实业务多任务混部共运行',
-    venue: '多进程真实混部',
+    name: '多任务真实程序共跑',
+    venue: '真实应用共运行',
     metric: 'Slack = D_max − WCET',
-    coresTag: '全核运行真实 C 基准程序共跑',
-    tags: ['全核真实业务程序', '任意核可设为被测核', '评估真实混部退化'],
+    coresTag: '各核均运行真实 C 测试程序并发执行',
+    tags: ['全核真实应用程序', '任意核可设为被测核', '评估真实共跑减速'],
     tuneMode: '',
   },
 ]
@@ -339,7 +339,7 @@ const stepSummaries = computed<Record<number, string>>(() => {
     <section class="step-acc" :class="{ open: isStepOpen(1) }">
       <header class="sa-header" @click="handleHeaderToggle(1)">
         <span class="sa-num">1</span>
-        <strong class="sa-title">测试框架范式</strong>
+        <strong class="sa-title">测试方法选择</strong>
         <span class="sa-summary">{{ stepSummaries[1] }}</span>
         <span class="sa-chev">{{ isStepOpen(1) ? '▾' : '▸' }}</span>
       </header>
@@ -397,7 +397,7 @@ const stepSummaries = computed<Record<number, string>>(() => {
 
         <div class="sa-foot">
           <button type="button" class="mc-btn next" @click="emit('select-step', 2)">
-            下一步：板卡环境与标尺 →
+            下一步：板卡状态与缓存容量 →
           </button>
         </div>
       </div>
@@ -407,7 +407,7 @@ const stepSummaries = computed<Record<number, string>>(() => {
     <section class="step-acc" :class="{ open: isStepOpen(2) }">
       <header class="sa-header" @click="handleHeaderToggle(2)">
         <span class="sa-num">2</span>
-        <strong class="sa-title">板卡环境与存储标尺</strong>
+        <strong class="sa-title">板卡状态与缓存容量</strong>
         <span class="sa-summary">{{ stepSummaries[2] }}</span>
         <span class="sa-chev">{{ isStepOpen(2) ? '▾' : '▸' }}</span>
       </header>
@@ -460,7 +460,7 @@ const stepSummaries = computed<Record<number, string>>(() => {
     <section class="step-acc" :class="{ open: isStepOpen(3) }">
       <header class="sa-header" @click="handleHeaderToggle(3)">
         <span class="sa-num">3</span>
-        <strong class="sa-title">逐核角色分配</strong>
+        <strong class="sa-title">各核角色分配</strong>
         <span class="sa-summary">{{ stepSummaries[3] }}</span>
         <span class="sa-chev">{{ isStepOpen(3) ? '▾' : '▸' }}</span>
       </header>
@@ -542,7 +542,7 @@ const stepSummaries = computed<Record<number, string>>(() => {
     <section class="step-acc" :class="{ open: isStepOpen(4) }">
       <header class="sa-header" @click="handleHeaderToggle(4)">
         <span class="sa-num">4</span>
-        <strong class="sa-title">被测核 (★CPU {{ victimCid }}) 程序选型</strong>
+        <strong class="sa-title">被测核 (★CPU {{ victimCid }}) 程序选择</strong>
         <span class="sa-summary">{{ stepSummaries[4] }}</span>
         <span class="sa-chev">{{ isStepOpen(4) ? '▾' : '▸' }}</span>
       </header>
@@ -670,7 +670,7 @@ const stepSummaries = computed<Record<number, string>>(() => {
     <section class="step-acc" :class="{ open: isStepOpen(5) }">
       <header class="sa-header" @click="handleHeaderToggle(5)">
         <span class="sa-num">5</span>
-        <strong class="sa-title">后台干扰源选配</strong>
+        <strong class="sa-title">干扰核程序选择</strong>
         <span class="sa-summary">{{ stepSummaries[5] }}</span>
         <span class="sa-chev">{{ isStepOpen(5) ? '▾' : '▸' }}</span>
       </header>
@@ -778,7 +778,7 @@ const stepSummaries = computed<Record<number, string>>(() => {
     <section class="step-acc" :class="{ open: isStepOpen(6) }">
       <header class="sa-header" @click="handleHeaderToggle(6)">
         <span class="sa-num">6</span>
-        <strong class="sa-title">干扰参数甜点标尺</strong>
+        <strong class="sa-title">干扰强度与访存参数</strong>
         <span class="sa-summary">{{ stepSummaries[6] }}</span>
         <span class="sa-chev">{{ isStepOpen(6) ? '▾' : '▸' }}</span>
       </header>
@@ -894,7 +894,7 @@ const stepSummaries = computed<Record<number, string>>(() => {
     <section class="step-acc" :class="{ open: isStepOpen(7) }">
       <header class="sa-header" @click="handleHeaderToggle(7)">
         <span class="sa-num">7</span>
-        <strong class="sa-title">配对协议与下发实测</strong>
+        <strong class="sa-title">采样轮次与开始测试</strong>
         <span class="sa-summary">{{ stepSummaries[7] }}</span>
         <span class="sa-chev">{{ isStepOpen(7) ? '▾' : '▸' }}</span>
       </header>
@@ -910,7 +910,7 @@ const stepSummaries = computed<Record<number, string>>(() => {
 
           <div class="s7-cta-row">
             <button type="button" class="mc-btn" @click="emit('preview-full-c')">检视生成 C11 源码</button>
-            <button type="button" class="mc-btn" @click="emit('enqueue-batch')">+ 加入批量矩阵队列</button>
+            <button type="button" class="mc-btn" @click="emit('enqueue-batch')">+ 加入批量测试队列</button>
             <button type="button" class="mc-btn" @click="emit('load-demo')">查看参考样本</button>
             <button
               type="button"
@@ -918,7 +918,7 @@ const stepSummaries = computed<Record<number, string>>(() => {
               :disabled="launching || !board"
               @click="emit('launch-run')"
             >
-              {{ launching ? '正在板端执行测量...' : `▶ 立即下发实板测量 (${rounds}轮)` }}
+              {{ launching ? '正在开发板执行测试...' : `▶ 开始测试 (${rounds}轮)` }}
             </button>
           </div>
         </div>

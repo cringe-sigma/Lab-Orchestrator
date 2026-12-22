@@ -293,11 +293,11 @@ const suiteSizeK = ref<number>(6)
 const roundsPerEval = ref<number>(2)
 
 const TUNE_MODE_INTENT_SHORT: Record<string, string> = {
-  mucotest_suite: '异构套件调参',
-  tim_channel_mixer: '通道解耦调参',
-  polyrhythm_ga: '同构峰值寻优',
-  slow_steady_sa: '稳态分位数调参',
-  peak_slowdown: '极限减速搜索',
+  mucotest_suite: '最坏干扰搜索',
+  tim_channel_mixer: '通道干扰对比',
+  polyrhythm_ga: '满载峰值干扰搜索',
+  slow_steady_sa: '尾延迟干扰搜索',
+  peak_slowdown: '最大减速搜索',
 }
 
 const selectedTuneProgShortNames = computed(() =>
@@ -308,11 +308,11 @@ const selectedTuneProgShortNames = computed(() =>
 
 const autoTuneJobName = computed(() => {
   const names = selectedTuneProgShortNames.value
-  const modeTxt = TUNE_MODE_INTENT_SHORT[tuneMode.value] || '自动调参'
+  const modeTxt = TUNE_MODE_INTENT_SHORT[tuneMode.value] || '最坏干扰搜索'
   const k = Math.min(suiteSizeK.value || 6, budget.value || 12)
-  if (names.length === 0) return `待选程序 · Top-${k}${modeTxt}`
-  if (names.length === 1) return `${names[0]} · Top-${k}${modeTxt}`
-  return `${names[0]}等${names.length}程序 · Top-${k}${modeTxt}`
+  if (names.length === 0) return `待选程序 · ${modeTxt}(前${k}组)`
+  if (names.length === 1) return `${names[0]} · ${modeTxt}(前${k}组)`
+  return `${names[0]}等${names.length}程序 · ${modeTxt}(前${k}组)`
 })
 
 watch(
@@ -1165,36 +1165,36 @@ function exportSuiteJson() {
           </button>
         </label>
         <label class="atb-field">
-          <span>策略</span>
+          <span>搜索目标</span>
           <select v-model="tuneMode" class="atb-mode-sel">
-            <option value="mucotest_suite">高覆盖异构套件优选</option>
-            <option value="tim_channel_mixer">通道隔离与耦合扫描</option>
-            <option value="polyrhythm_ga">同构遗传峰值寻优</option>
-            <option value="slow_steady_sa">稳态分位数退火寻优</option>
-            <option value="peak_slowdown">跨核异构极限搜索</option>
+            <option value="mucotest_suite">多通道最坏干扰组合</option>
+            <option value="tim_channel_mixer">单通道与多通道叠加对比</option>
+            <option value="polyrhythm_ga">全核满载峰值干扰</option>
+            <option value="slow_steady_sa">随机访存尾延迟干扰</option>
+            <option value="peak_slowdown">最大减速比搜索</option>
           </select>
         </label>
-        <label class="atb-field" title="评估候选总预算 B (6~80 次)">
-          <span>预算 B</span>
+        <label class="atb-field" title="自动在开发板上测试的候选干扰配置总次数 (6~80 次)">
+          <span>测试次数</span>
           <input v-model.number="budget" type="number" min="6" max="80" step="1" class="atb-num" @blur="clampTuneParams" />
         </label>
-        <label class="atb-field" title="输出优选套件规模 K (2~20 组)">
-          <span>套件 K</span>
+        <label class="atb-field" title="搜索完成后保留前多少组高干扰配置 (2~20 组)">
+          <span>保留前 K 组</span>
           <input v-model.number="suiteSizeK" type="number" min="2" :max="Math.min(20, budget)" step="1" class="atb-num" @blur="clampTuneParams" />
         </label>
-        <label class="atb-field" title="每候选配置配对采样轮数 (1~6 轮)">
+        <label class="atb-field" title="每组候选配置重复采样轮数 (1~6 轮)">
           <span>轮次</span>
           <input v-model.number="roundsPerEval" type="number" min="1" max="6" step="1" class="atb-num" @blur="clampTuneParams" />
         </label>
       </div>
       <div class="atb-right">
-        <button class="btn-pill" @click="loadAutoTuneShowcaseDemo">调参样本</button>
+        <button class="btn-pill" @click="loadAutoTuneShowcaseDemo">参考样本</button>
         <button
           class="btn-start"
           :disabled="starting || !boardId || selectedKeys.length === 0"
           @click="handleStartAutoTune"
         >
-          {{ starting ? '编译调参中...' : `▶ 启动调参 (${selectedKeys.length}款)` }}
+          {{ starting ? '搜索测试中...' : `▶ 开始搜索 (${selectedKeys.length}款)` }}
         </button>
       </div>
     </div>

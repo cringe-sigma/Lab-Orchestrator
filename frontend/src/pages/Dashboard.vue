@@ -23,23 +23,23 @@ const totalRuns = computed(() => contentionCount.value + batchCount.value + tune
 
 const quickModules = [
   {
-    title: '逐核存储层次争用实测',
-    desc: '按 L1/LLC/TLB/AXI总线/DRAM行缓冲配置各核原语，实测实时任务 WCET 与净阻塞 ΔT',
+    title: '单次干扰测试',
+    desc: '按 CPU 核分配被测程序与并发干扰程序，实测单核基线与多核并发下的执行时间及 WCET',
     to: '/contention',
   },
   {
-    title: '微架构参数矩阵扫描',
-    desc: '多基准任务 × 步长/工作集/占空比/核数梯度批跑，量化体系结构响应与时限余量',
+    title: '批量干扰测试',
+    desc: '选择多个被测程序与多组干扰参数自动依次运行，批量对比减速比与截止期余量',
     to: { path: '/contention', query: { tab: 'batch' } },
   },
   {
-    title: '多通道异构争用调参',
-    desc: '针对嵌入式 C 基准库自动搜索跨微架构通道最坏实时减速包络套件',
+    title: '最坏干扰搜索',
+    desc: '管理 C 测试程序库，并自动搜索对被测程序造成最大延时的多核干扰配置组合',
     to: { path: '/contention', query: { tab: 'autotune' } },
   },
   {
-    title: 'WCET 时序分布与 PMU 归因',
-    desc: '联合检验 ETP/ECDF 累积分布、实时截止时限余量 (Slack)、多核泳道与 PMU 硬件事件',
+    title: '耗时分布与 WCET',
+    desc: '查看执行时间分布曲线、最坏执行时间 (WCET)、截止期余量与共享硬件 PMU 计数',
     to: { path: '/contention', query: { tab: 'analytics' } },
   },
 ]
@@ -77,7 +77,7 @@ onMounted(fetchOverview)
     <!-- 顶部简洁标题与主操作 -->
     <header class="dash-header">
       <div>
-        <h1>嵌入式实时性与多核体系结构实验总控台</h1>
+        <h1>设备与多核干扰测试概览</h1>
         <p class="dash-subtitle">管理 ARM 多核开发板锁频/绑核环境，开展片上共享存储层次（LLC / TLB / 总线 / DRAM 行缓冲）争用测量与实时任务 WCET 时限分析</p>
       </div>
       <div class="dash-header-actions">
