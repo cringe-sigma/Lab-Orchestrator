@@ -8523,7 +8523,7 @@ function exportSelectedCsv() {
   border-color: #9cb3c5;
 }
 .sl-top-inp.name {
-  width: 152px;
+  width: 268px;
 }
 .sl-name-sync-wrap {
   position: relative;

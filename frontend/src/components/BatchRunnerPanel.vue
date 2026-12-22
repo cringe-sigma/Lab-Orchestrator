@@ -2481,7 +2481,7 @@ onUnmounted(() => {
   border-color: var(--rvs-accent);
   outline: none;
 }
-.bob-name { width: 156px; }
+.bob-name { width: 252px; }
 .sweep-inline-pills { display: inline-flex; gap: 2px; flex-wrap: wrap; }
 .compact-sweep { padding: 4px 0 10px; margin-bottom: 6px; gap: 8px; }
 .bob-eyebrow { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; color: #526071; letter-spacing: 0.6px; margin-bottom: 2px; }
