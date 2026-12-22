@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
 import { useUserStore } from './store'
 import { useRouter, useRoute } from 'vue-router'
 import GlossaryDrawer from './components/GlossaryDrawer.vue'
 import PublicAccessModal from './components/PublicAccessModal.vue'
+
+const MobilePocketConsole = defineAsyncComponent(
+  () => import('./components/MobilePocketConsole.vue'),
+)
 
 const user = useUserStore()
 const router = useRouter()
@@ -12,6 +16,50 @@ const sidebarCollapsed = ref(false)
 const opsExpanded = ref(false)
 const glossaryOpen = ref(false)
 const accessModalOpen = ref(false)
+
+// 移动端自动适配 + 手动桌面/移动模式切换
+const isMobileViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 820 : false)
+const savedViewMode =
+  typeof sessionStorage !== 'undefined'
+    ? (sessionStorage.getItem('lo_view_mode') as 'auto' | 'mobile' | 'desktop' | null)
+    : null
+const viewModeOverride = ref<'auto' | 'mobile' | 'desktop'>(savedViewMode || 'auto')
+
+function updateViewportFlag() {
+  if (typeof window !== 'undefined') {
+    isMobileViewport.value = window.innerWidth <= 820
+  }
+}
+
+function setViewMode(mode: 'auto' | 'mobile' | 'desktop') {
+  viewModeOverride.value = mode
+  if (typeof sessionStorage !== 'undefined') {
+    sessionStorage.setItem('lo_view_mode', mode)
+  }
+  if (mode === 'mobile' && route.path === '/manual') {
+    router.push('/dashboard')
+  }
+}
+
+const useMobileConsole = computed(() => {
+  if (!user.isLoggedIn) return false
+  if (route.path === '/manual' || route.path === '/login') return false
+  if (viewModeOverride.value === 'mobile') return true
+  if (viewModeOverride.value === 'desktop') return false
+  return isMobileViewport.value
+})
+
+onMounted(() => {
+  updateViewportFlag()
+  if (isMobileViewport.value) {
+    sidebarCollapsed.value = true
+  }
+  window.addEventListener('resize', updateViewportFlag)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('resize', updateViewportFlag)
+})
 
 function handleLogout() {
   user.logout()
@@ -166,6 +214,14 @@ const activeBreadcrumb = computed(() => {
 
 <template>
   <div class="rvs-app-shell">
+    <!-- 移动端专属极简巡检与按钮选方案控制台（手机窄屏自动启用，也可一键切桌面完整版） -->
+    <MobilePocketConsole
+      v-if="useMobileConsole"
+      @switch-desktop="setViewMode('desktop')"
+      @open-access="accessModalOpen = true"
+    />
+
+    <template v-else>
     <!-- 顶部低对比柔和石板灰工具栏（对标桌面实时性验证工程软件标题栏） -->
     <header v-if="user.isLoggedIn" class="rvs-topbar">
       <div class="tb-left">
@@ -188,6 +244,14 @@ const activeBreadcrumb = computed(() => {
       <div class="tb-right">
         <button
           type="button"
+          class="tb-mobile-btn"
+          title="切换至专为手机设计的按钮式巡检与方案执行视图（隐藏代码编辑与微调参数）"
+          @click="setViewMode('mobile')"
+        >
+          {{ isMobileViewport ? '返回手机简版' : '手机简版' }}
+        </button>
+        <button
+          type="button"
           class="tb-access-btn"
           title="查看本机双栈直连地址（教育网公网 IPv6 / 局域网 IPv4）、手机扫码与免 ZeroTier 校外公网穿透配置"
           @click="accessModalOpen = true"
@@ -196,15 +260,15 @@ const activeBreadcrumb = computed(() => {
         </button>
         <button
           type="button"
-          class="tb-dict-btn"
+          class="tb-dict-btn hide-on-narrow"
           title="快捷键 Alt+D / Ctrl+/ / ?：自动识别并弹出当前界面出现的实时性与体系结构术语词典"
           @click="glossaryOpen = !glossaryOpen"
         >
           <span>实时/体系结构词典</span>
           <kbd class="tb-kbd">Alt+D</kbd>
         </button>
-        <router-link to="/manual" class="tb-help-link">使用手册</router-link>
-        <span class="tb-user">{{ user.userInfo?.display_name || user.userInfo?.username }}</span>
+        <router-link to="/manual" class="tb-help-link hide-on-narrow">使用手册</router-link>
+        <span class="tb-user hide-on-narrow">{{ user.userInfo?.display_name || user.userInfo?.username }}</span>
         <button class="tb-logout" @click="handleLogout">退出</button>
       </div>
     </header>
@@ -271,6 +335,7 @@ const activeBreadcrumb = computed(() => {
         </div>
       </main>
     </div>
+    </template>
 
     <!-- 全局右侧滑出式计算机专业术语词典（支持双击/划词即时查词） -->
     <GlossaryDrawer v-model:open="glossaryOpen" />
@@ -402,6 +467,21 @@ body {
   align-items: center;
   gap: 9px;
   flex-shrink: 0;
+}
+
+.tb-mobile-btn {
+  background: rgba(218, 165, 96, 0.22);
+  border: 1px solid rgba(226, 180, 118, 0.55);
+  color: #f9eedc;
+  padding: 3px 9px;
+  border-radius: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tb-mobile-btn:hover {
+  background: rgba(218, 165, 96, 0.36);
+  color: #ffffff;
 }
 
 .tb-access-btn {
@@ -573,6 +653,33 @@ body {
   max-width: 1420px;
   margin: 0 auto;
   padding: 20px 24px 36px 24px;
+}
+
+@media (max-width: 820px) {
+  .rvs-topbar {
+    height: auto;
+    min-height: 44px;
+    padding: 6px 10px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .tb-sep,
+  .tb-crumb,
+  .hide-on-narrow {
+    display: none !important;
+  }
+  .rvs-body {
+    grid-template-columns: 1fr;
+  }
+  .rvs-sidebar {
+    position: static;
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid #cfd8e1;
+  }
+  .rvs-content-inner {
+    padding: 12px 12px 28px 12px;
+  }
 }
 
 .rvs-content-inner.is-fullbleed {

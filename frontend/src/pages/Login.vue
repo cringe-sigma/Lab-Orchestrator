@@ -81,73 +81,93 @@ async function handleSubmit() {
   display: flex;
   justify-content: center;
   align-items: center;
-  min-height: 80vh;
+  min-height: 82vh;
+  padding: 14px;
 }
 
 .login-card {
-  background: #fff;
-  padding: 40px;
-  border-radius: 12px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
-  width: 400px;
+  background: #fcfdfd;
+  border: 1px solid #cfd8e1;
+  border-top: 3px solid #2f5568;
+  padding: 36px 34px;
+  border-radius: 8px;
+  box-shadow: 0 2px 10px rgba(31, 42, 54, 0.06);
+  width: min(400px, 100%);
 }
 
 h2 {
   text-align: center;
   margin-bottom: 4px;
-  font-size: 24px;
+  font-size: 22px;
+  color: #1f2a36;
 }
 
 .subtitle {
   text-align: center;
-  color: #888;
-  font-size: 14px;
-  margin-bottom: 24px;
+  color: #566473;
+  font-size: 13.5px;
+  line-height: 1.45;
+  margin-bottom: 22px;
 }
 
 .login-form {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 15px;
 }
 
 .form-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .form-group label {
-  font-size: 14px;
-  color: #555;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #334354;
 }
 
 .form-group input {
-  padding: 10px 12px;
-  border: 1px solid #ddd;
-  border-radius: 6px;
-  font-size: 14px;
+  padding: 11px 12px;
+  border: 1px solid #c5d1dc;
+  border-radius: 5px;
+  font-size: 16px;
   outline: none;
-  transition: border-color 0.2s;
+  background: #ffffff;
+  color: #1f2a36;
+  transition: border-color 0.15s;
 }
 
 .form-group input:focus {
-  border-color: #1a1a2e;
+  border-color: #2f5568;
 }
 
 .btn-primary {
-  background: #1a1a2e;
+  background: #2f5568;
   color: #fff;
   border: none;
-  padding: 12px;
-  border-radius: 6px;
+  min-height: 46px;
+  padding: 11px;
+  border-radius: 5px;
   font-size: 15px;
+  font-weight: 700;
   cursor: pointer;
-  transition: background 0.2s;
+  transition: background 0.15s;
 }
 
 .btn-primary:hover {
-  background: #16213e;
+  background: #234150;
+}
+
+@media (max-width: 600px) {
+  .login-page {
+    min-height: 76vh;
+    padding: 8px 4px;
+  }
+  .login-card {
+    padding: 24px 18px;
+  }
 }
 
 .btn-primary:disabled {
