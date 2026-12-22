@@ -281,12 +281,77 @@ const scanning = ref(false)
 const scannedFiles = ref<Array<{ name: string; path: string; source_type: string; label: string }>>([])
 const scanErr = ref('')
 
-// 自动调参配置
-const jobName = ref('多程序异构干扰套件自动调参')
+// 自动调参配置与动态意图命名
+const jobName = ref('待配置自动调参实验')
+const tuneNameManuallyEdited = ref(false)
+const tuneFilterOpen = ref(false)
+const expandedTuneProgKeys = ref<Record<string, boolean>>({})
+const hoveredTuneTarget = ref<string | null>(null)
 const tuneMode = ref<string>(props.initialMode || 'mucotest_suite')
 const budget = ref<number>(12)
 const suiteSizeK = ref<number>(6)
 const roundsPerEval = ref<number>(2)
+
+const TUNE_MODE_INTENT_SHORT: Record<string, string> = {
+  mucotest_suite: '异构套件调参',
+  tim_channel_mixer: '通道解耦调参',
+  polyrhythm_ga: '同构峰值寻优',
+  slow_steady_sa: '稳态分位数调参',
+  peak_slowdown: '极限减速搜索',
+}
+
+const selectedTuneProgShortNames = computed(() =>
+  library.value
+    .filter((p) => selectedKeys.value.includes(p.key))
+    .map((p) => p.name.split(' ')[0]),
+)
+
+const autoTuneJobName = computed(() => {
+  const names = selectedTuneProgShortNames.value
+  const modeTxt = TUNE_MODE_INTENT_SHORT[tuneMode.value] || '自动调参'
+  const k = Math.min(suiteSizeK.value || 6, budget.value || 12)
+  if (names.length === 0) return `待选程序 · Top-${k}${modeTxt}`
+  if (names.length === 1) return `${names[0]} · Top-${k}${modeTxt}`
+  return `${names[0]}等${names.length}程序 · Top-${k}${modeTxt}`
+})
+
+watch(
+  autoTuneJobName,
+  (nextName) => {
+    if (!tuneNameManuallyEdited.value) {
+      jobName.value = nextName
+    }
+  },
+  { immediate: true },
+)
+
+function resyncTuneJobName() {
+  tuneNameManuallyEdited.value = false
+  jobName.value = autoTuneJobName.value
+}
+
+function toggleTuneProgDetail(progKey: string) {
+  expandedTuneProgKeys.value = {
+    ...expandedTuneProgKeys.value,
+    [progKey]: !expandedTuneProgKeys.value[progKey],
+  }
+}
+
+function onTuneKeydown(ev: KeyboardEvent) {
+  const tag = (ev.target as HTMLElement | null)?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+  if (ev.altKey && ev.code === 'KeyE' && hoveredTuneTarget.value) {
+    ev.preventDefault()
+    const tgt = hoveredTuneTarget.value
+    if (tgt.startsWith('prog:')) {
+      toggleTuneProgDetail(tgt.slice(5))
+    } else if (tgt.startsWith('suite:')) {
+      const sig = tgt.slice(6)
+      const cfg = activeJob.value?.result?.top_suite?.find((c: any) => c.sig === sig)
+      if (cfg) toggleSuiteDiagram(cfg.sig, cfg.interferers)
+    }
+  }
+}
 
 watch(
   () => props.initialMode,
@@ -617,11 +682,15 @@ watch(
 )
 
 onMounted(async () => {
+  window.addEventListener('keydown', onTuneKeydown)
   await loadLibrary()
   await loadJobs()
 })
 
-onUnmounted(stopPolling)
+onUnmounted(() => {
+  window.removeEventListener('keydown', onTuneKeydown)
+  stopPolling()
+})
 
 function toggleProgram(key: string) {
   const idx = selectedKeys.value.indexOf(key)
@@ -886,6 +955,7 @@ async function handleStartAutoTune() {
     })
     jobs.value.unshift(res.data)
     activeJob.value = res.data
+    benchPickerCollapsed.value = true
     ensurePolling()
   } catch (err: any) {
     bannerError.value = `启动自动调参失败：${err.response?.data?.detail || err.message}`
@@ -1073,17 +1143,35 @@ function exportSuiteJson() {
 
 <template>
   <div class="autotune-wrap">
-    <!-- 顶部单行自动调参策略与执行工具栏（合并原底部独立调参大框） -->
+    <!-- 顶部单行自动调参策略与执行工具栏 -->
     <div class="at-top-bar card">
       <div class="atb-left">
+        <label class="atb-field" :title="`当前调参实验名：${jobName}\n自动意图命名：${autoTuneJobName}`">
+          <span>实验名</span>
+          <input
+            v-model="jobName"
+            class="atb-name-inp"
+            placeholder="自动跟随所选程序与策略"
+            @input="tuneNameManuallyEdited = true"
+          />
+          <button
+            v-if="tuneNameManuallyEdited || jobName !== autoTuneJobName"
+            type="button"
+            class="atb-resync-btn"
+            :title="`恢复自动意图命名：${autoTuneJobName}`"
+            @click="resyncTuneJobName"
+          >
+            ↻
+          </button>
+        </label>
         <label class="atb-field">
           <span>策略</span>
           <select v-model="tuneMode" class="atb-mode-sel">
-            <option value="mucotest_suite">分组并行演化 + 未饱和对比 + 贪心优选 (高覆盖异构套件)</option>
-            <option value="tim_channel_mixer">单通道隔离表征 + 多通道耦合矩阵扫描</option>
-            <option value="polyrhythm_ga">同构遗传算法峰值寻优 (GA 同构压测)</option>
-            <option value="slow_steady_sa">反预取指针追踪 + 模拟退火分位数寻优</option>
-            <option value="peak_slowdown">跨核自由异构极限减速搜索</option>
+            <option value="mucotest_suite">高覆盖异构套件优选</option>
+            <option value="tim_channel_mixer">通道隔离与耦合扫描</option>
+            <option value="polyrhythm_ga">同构遗传峰值寻优</option>
+            <option value="slow_steady_sa">稳态分位数退火寻优</option>
+            <option value="peak_slowdown">跨核异构极限搜索</option>
           </select>
         </label>
         <label class="atb-field" title="评估候选总预算 B (6~80 次)">
@@ -1106,7 +1194,7 @@ function exportSuiteJson() {
           :disabled="starting || !boardId || selectedKeys.length === 0"
           @click="handleStartAutoTune"
         >
-          {{ starting ? '编译调参中...' : `▶ 启动自动调参 (${selectedKeys.length}款)` }}
+          {{ starting ? '编译调参中...' : `▶ 启动调参 (${selectedKeys.length}款)` }}
         </button>
       </div>
     </div>
@@ -1116,11 +1204,14 @@ function exportSuiteJson() {
       <button @click="bannerError = ''">✕</button>
     </div>
 
-    <!-- 紧凑对齐的 C 基准程序库列表表（替代零散多排方框卡片） -->
-    <div class="lib-card card">
+    <!-- 步骤 1：受测程序选配（默认仅列程序名，指向显示概况，点击 ▸ 或按 Alt+E 展开详情；启动后自动折叠） -->
+    <div class="lib-card card" :class="{ collapsed: benchPickerCollapsed }">
       <div class="lib-head">
         <div class="lh-left">
-          <strong>受测 C 基准程序库（已选 {{ selectedKeys.length }} / {{ library.length }} 款）</strong>
+          <strong>步骤 1 · 选择受测程序（已选 {{ selectedKeys.length }} 款）</strong>
+          <span v-if="benchPickerCollapsed && selectedTuneProgShortNames.length > 0" class="at-collapsed-sum">
+            {{ selectedTuneProgShortNames.slice(0, 5).join('、') }}{{ selectedTuneProgShortNames.length > 5 ? '…' : '' }}
+          </span>
           <div v-if="!benchPickerCollapsed" class="cat-tabs inline-cats">
             <button
               type="button"
@@ -1135,7 +1226,7 @@ function exportSuiteJson() {
               :class="{ active: onlyFavorites }"
               @click="onlyFavorites = !onlyFavorites"
             >
-              ★ 已收藏 ({{ favoriteCount }})
+              ★ 收藏 ({{ favoriteCount }})
             </button>
             <button
               v-for="cat in categories.filter((c) => c !== '全部')"
@@ -1149,259 +1240,204 @@ function exportSuiteJson() {
           </div>
         </div>
         <div class="lib-btns">
-          <button v-if="activeJob" type="button" class="btn-pill" @click="benchPickerCollapsed = !benchPickerCollapsed">
-            {{ benchPickerCollapsed ? '▸ 展开程序表' : '▾ 收起程序表' }}
+          <button type="button" class="btn-pill" @click="benchPickerCollapsed = !benchPickerCollapsed">
+            {{ benchPickerCollapsed ? '▸ 展开选配' : '▾ 收起选配' }}
           </button>
-          <button
-            v-if="favoriteCount > 0"
-            type="button"
-            class="btn-pill fav-act"
-            title="一键勾选全部已收藏的常用程序"
-            @click="benchPickerCollapsed = false; selectFavoritePrograms()"
-          >
-            ★ 选收藏({{ favoriteCount }})
-          </button>
-          <button class="btn-pill star" @click="benchPickerCollapsed = false; selectRecommendedSet()">代表集(4)</button>
-          <button class="btn-pill" @click="benchPickerCollapsed = false; selectAllVisible()">全选当前</button>
-          <button class="btn-pill" @click="selectedKeys = []">清空</button>
-          <button class="btn-pill blue" @click="showScanModal = true; scanErr = ''">板端扫描</button>
-          <button class="btn-pill dark" @click="openCreateProgModal">+ 新增基准</button>
+          <template v-if="!benchPickerCollapsed">
+            <button
+              v-if="favoriteCount > 0"
+              type="button"
+              class="btn-pill fav-act"
+              @click="selectFavoritePrograms()"
+            >
+              ★ 选收藏({{ favoriteCount }})
+            </button>
+            <button class="btn-pill star" @click="selectRecommendedSet()">代表集(4)</button>
+            <button class="btn-pill" @click="selectAllVisible()">全选</button>
+            <button class="btn-pill" @click="selectedKeys = []">清空</button>
+            <button
+              type="button"
+              class="btn-pill"
+              @click="tuneFilterOpen = !tuneFilterOpen"
+            >
+              {{ tuneFilterOpen || hasActiveFilters ? '▾ 收起筛选' : '▸ 筛选/预检' }}
+            </button>
+            <button class="btn-pill dark" @click="openCreateProgModal">+ 新增程序</button>
+          </template>
         </div>
       </div>
 
       <template v-if="!benchPickerCollapsed">
-        <!-- 目标板卡/OS 实测留痕、适配预检与智能引导选型助手（避免无差别罗列程序） -->
-        <BoardCompatGuideBar
-          v-model:active-preset="compatPreset"
-          :programs="library"
-          :board-id="boardId"
-          :board-name="boardName"
-          :llc-kb="llcKb"
-          :board-env="boardEnv"
-          :compat-summary="compatSummary"
-          :preflighting="preflighting"
-          @run-preflight="handleRunPreflight()"
-          @select-matching="applyGuidedSelection"
-        />
+        <template v-if="tuneFilterOpen || hasActiveFilters">
+          <BoardCompatGuideBar
+            v-model:active-preset="compatPreset"
+            compact
+            :programs="library"
+            :board-id="boardId"
+            :board-name="boardName"
+            :llc-kb="llcKb"
+            :board-env="boardEnv"
+            :compat-summary="compatSummary"
+            :preflighting="preflighting"
+            @run-preflight="handleRunPreflight()"
+            @select-matching="applyGuidedSelection"
+          />
 
-        <div v-if="preflightToast" class="compat-toast-line">
-          <span>{{ preflightToast }}</span>
-        </div>
-
-        <!-- 无框多维检索与标签筛选栏（支持按名称、作者、程序类型、参数个数、共享资源联合检索） -->
-        <div class="prog-filter-bar">
-          <div class="pfb-search">
-            <input
-              v-model="searchQuery"
-              type="text"
-              placeholder="搜索程序名称、作者、程序类型、参数个数(如 @3参)、影响共享资源(LLC / TLB / DRAM)..."
-            />
-            <button v-if="searchQuery" type="button" class="pfb-clear-x" title="清空关键词" @click="searchQuery = ''">✕</button>
+          <div v-if="preflightToast" class="compat-toast-line">
+            <span>{{ preflightToast }}</span>
           </div>
 
-          <div class="pfb-selects">
-            <select v-model="filterSharedRes" title="按影响共享硬件资源过滤">
-              <option value="">共享资源: 全部</option>
-              <option v-for="sr in SHARED_RESOURCE_OPTIONS" :key="sr" :value="sr">{{ sr }}</option>
-            </select>
+          <div class="prog-filter-bar">
+            <div class="pfb-search">
+              <input
+                v-model="searchQuery"
+                type="text"
+                placeholder="搜索程序名称、作者、类型、参数个数(@3参)、共享资源..."
+              />
+              <button v-if="searchQuery" type="button" class="pfb-clear-x" title="清空关键词" @click="searchQuery = ''">✕</button>
+            </div>
 
-            <select v-model="filterProgType" title="按程序类型过滤">
-              <option value="">程序类型: 全部</option>
-              <option v-for="pt in uniqueProgTypes" :key="pt" :value="pt">{{ pt }}</option>
-            </select>
+            <div class="pfb-selects">
+              <select v-model="filterSharedRes" title="按影响共享硬件资源过滤">
+                <option value="">共享资源: 全部</option>
+                <option v-for="sr in SHARED_RESOURCE_OPTIONS" :key="sr" :value="sr">{{ sr }}</option>
+              </select>
 
-            <select v-model="filterParamBucket" title="按 @param 参数个数过滤">
-              <option value="">参数个数: 全部</option>
-              <option value="3_plus">≥3 个参数</option>
-              <option value="1_2">1~2 个参数</option>
-              <option value="0">0 个参数 (固定)</option>
-            </select>
+              <select v-model="filterProgType" title="按程序类型过滤">
+                <option value="">程序类型: 全部</option>
+                <option v-for="pt in uniqueProgTypes" :key="pt" :value="pt">{{ pt }}</option>
+              </select>
 
-            <select v-model="filterAuthor" title="按作者/来源基准组过滤">
-              <option value="">作者: 全部</option>
-              <option v-for="au in uniqueAuthors" :key="au" :value="au">{{ au }}</option>
-            </select>
+              <select v-model="filterParamBucket" title="按 @param 参数个数过滤">
+                <option value="">参数: 全部</option>
+                <option value="3_plus">≥3 参</option>
+                <option value="1_2">1~2 参</option>
+                <option value="0">0 参</option>
+              </select>
 
-            <span v-if="hasActiveFilters" class="pfb-count">
-              匹配 {{ filteredPrograms.length }}/{{ library.length }}
-            </span>
-            <button v-if="hasActiveFilters" type="button" class="pfb-reset" @click="resetAllFilters">
-              重置筛选
-            </button>
+              <button type="button" class="btn-pill" @click="showScanModal = true; scanErr = ''">板端扫描</button>
+              <button v-if="hasActiveFilters" type="button" class="pfb-reset" @click="resetAllFilters">
+                重置筛选
+              </button>
+            </div>
           </div>
-        </div>
+        </template>
 
         <div v-if="libLoading" class="loading-sm">正在加载 C 基准程序库...</div>
         <div v-else-if="filteredPrograms.length === 0" class="empty-filter-state">
           <span>未找到符合当前检索或标签条件的受测程序</span>
           <button type="button" class="pfb-reset" @click="resetAllFilters">清除筛选条件</button>
         </div>
-        <div v-else class="at-table-wrap">
-          <table class="at-lib-table">
-            <thead>
-              <tr>
-                <th style="width: 32px">选</th>
-                <th style="width: 32px" title="收藏常用受测程序（自动置顶并持久化至数据库）">★</th>
-                <th>受测程序名称</th>
-                <th style="width: 128px">作者</th>
-                <th style="width: 132px">程序类型</th>
-                <th style="width: 74px">参数个数</th>
-                <th>影响共享资源</th>
-                <th style="width: 198px">本板实测 &amp; OS适配</th>
-                <th style="width: 82px">工作集</th>
-                <th style="width: 134px">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="p in filteredPrograms"
-                :key="p.key"
-                :class="{ checked: selectedKeys.includes(p.key), favorited: p.is_favorite }"
-                :title="p.description"
-                @click="toggleProgram(p.key)"
+        <div v-else class="at-clean-prog-list">
+          <div
+            v-for="p in filteredPrograms"
+            :key="p.key"
+            class="acpl-item"
+            :class="{
+              checked: selectedKeys.includes(p.key),
+              favorited: p.is_favorite,
+              expanded: expandedTuneProgKeys[p.key],
+            }"
+            :data-hover-tip="expandedTuneProgKeys[p.key] ? '' : formatCompatHoverTip(p)"
+            data-hover-pos="left"
+            @mouseenter="hoveredTuneTarget = 'prog:' + p.key"
+            @mouseleave="hoveredTuneTarget = null"
+            @click="toggleProgram(p.key)"
+          >
+            <div class="acpl-row">
+              <input
+                type="checkbox"
+                :checked="selectedKeys.includes(p.key)"
+                @click.stop="toggleProgram(p.key)"
+              />
+              <button
+                type="button"
+                class="btn-fav-star"
+                :class="{ active: p.is_favorite }"
+                :title="p.is_favorite ? '取消收藏' : '收藏常用程序'"
+                @click.stop="toggleProgramFavorite(p)"
               >
-                <td @click.stop>
-                  <input type="checkbox" :checked="selectedKeys.includes(p.key)" @change="toggleProgram(p.key)" />
-                </td>
-                <td @click.stop>
-                  <button
-                    type="button"
-                    class="btn-fav-star"
-                    :class="{ active: p.is_favorite }"
-                    :title="p.is_favorite ? '取消收藏' : '收藏为常用受测程序'"
-                    @click="toggleProgramFavorite(p)"
-                  >
-                    {{ p.is_favorite ? '★' : '☆' }}
-                  </button>
-                </td>
-                <td>
-                  <div class="prog-name-cell">
-                    <strong>{{ p.name }}</strong>
-                    <code
-                      v-if="p.compile_flags && p.compile_flags !== '-O2'"
-                      class="opt-flag-chip"
-                      :title="`自定义 GCC 编译优化等级: ${p.compile_flags}`"
-                    >
-                      {{ p.compile_flags }}
-                    </code>
-                    <span
-                      v-for="et in resolveProgramMeta(p).extraTags"
-                      :key="et"
-                      class="extra-micro-tag"
-                      @click.stop="searchQuery = searchQuery === et ? '' : et"
-                    >
-                      {{ et }}
-                    </span>
-                  </div>
-                </td>
-                <td @click.stop>
-                  <button
-                    type="button"
-                    class="tag-link author"
-                    :class="{ active: filterAuthor === resolveProgramMeta(p).author }"
-                    title="点击按该作者筛选"
-                    @click="toggleTagFilter('author', resolveProgramMeta(p).author)"
-                  >
-                    {{ resolveProgramMeta(p).author }}
-                  </button>
-                </td>
-                <td @click.stop>
-                  <button
-                    type="button"
-                    class="tag-link ptype"
-                    :class="{ active: filterProgType === resolveProgramMeta(p).progType }"
-                    :title="`领域: ${p.category} · 点击按该程序类型筛选`"
-                    @click="toggleTagFilter('type', resolveProgramMeta(p).progType)"
-                  >
-                    {{ resolveProgramMeta(p).progType }}
-                  </button>
-                </td>
-                <td @click.stop>
-                  <button
-                    type="button"
-                    class="tag-link param"
-                    :class="{ active: filterParamBucket === `exact:${resolveProgramMeta(p).paramCount}` }"
-                    title="点击按相同参数个数筛选"
-                    @click="toggleTagFilter('param', `exact:${resolveProgramMeta(p).paramCount}`)"
-                  >
-                    {{ resolveProgramMeta(p).paramLabel }}
-                  </button>
-                </td>
-                <td @click.stop>
-                  <div class="res-tag-group">
-                    <button
-                      v-for="sr in resolveProgramMeta(p).sharedResources"
-                      :key="sr"
-                      type="button"
-                      class="res-soft-tag"
-                      :class="[sharedResourceTone(sr), { active: filterSharedRes === sr }]"
-                      :title="`点击筛选影响「${sr}」的受测程序`"
-                      @click="toggleTagFilter('res', sr)"
-                    >
-                      {{ sr }}
-                    </button>
-                  </div>
-                </td>
-                <td :title="formatCompatHoverTip(p)" @click.stop>
-                  <div class="compat-cell">
-                    <div class="cc-top">
-                      <span
-                        class="run-status-pill"
-                        :class="p.compat?.run_status || 'unverified'"
-                      >
-                        {{ p.compat?.run_badge || '○ 本板未跑过' }}
-                      </span>
-                      <button
-                        v-if="boardId && p.compat?.run_status !== 'verified'"
-                        type="button"
-                        class="btn-mini-pf"
-                        :disabled="preflightingSingleKey === p.key || preflighting"
-                        title="在当前开发板上快速编译试跑该程序"
-                        @click="handleRunPreflight([p.key])"
-                      >
-                        {{ preflightingSingleKey === p.key ? '...' : '⚡预检' }}
-                      </button>
-                    </div>
-                    <div class="cc-sub">
-                      <span class="llc-fit-chip">{{ p.compat?.llc_fit_tag || `${p.working_set_kb}K` }}</span>
-                      <template v-if="p.compat && p.compat.issues.length > 0">
-                        <span
-                          v-for="iss in p.compat.issues.slice(0, 2)"
-                          :key="iss.code"
-                          class="issue-micro-pill"
-                          :class="iss.severity"
-                          :title="`[${iss.category}] ${iss.why}\n建议: ${iss.fix}`"
-                        >
-                          {{ iss.severity === 'info' ? '' : '⚠ ' }}{{ iss.short_tag }}
-                        </span>
-                      </template>
-                      <span v-else class="issue-micro-pill clean">✓ 零适配隐患</span>
-                    </div>
-                  </div>
-                </td>
-                <td class="mono-td">{{ p.working_set_kb }} KiB</td>
-                <td @click.stop>
-                  <div class="at-row-acts">
-                    <button
-                      class="btn-edit-prog vis"
-                      :class="{ active: inspectedLibProgKey === p.key }"
-                      @click="toggleInspectLibProg(p.key)"
-                    >
-                      {{ inspectedLibProgKey === p.key ? '收起' : '结构/调参' }}
-                    </button>
-                    <button
-                      class="btn-edit-prog"
-                      :title="p.is_builtin ? '基于该内置基准编辑源码与标签并另存' : '编辑该受测程序源码与标签'"
-                      @click="jumpedFromOtherTab = false; openEditProgModal(p)"
-                    >
-                      编辑
-                    </button>
-                    <button v-if="!p.is_builtin" class="btn-rm" title="移除" @click="handleRemoveCustomProg(p)">✕</button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+                {{ p.is_favorite ? '★' : '☆' }}
+              </button>
+              <strong class="acpl-name">{{ p.name.split(' ')[0] }}</strong>
+              <button
+                type="button"
+                class="acpl-exp-btn"
+                :title="expandedTuneProgKeys[p.key] ? '收起详情 (Alt+E)' : '展开详情与编辑 (快捷键 Alt+E)'"
+                @click.stop="toggleTuneProgDetail(p.key)"
+              >
+                {{ expandedTuneProgKeys[p.key] ? '▾ 详情' : '▸' }}
+              </button>
+            </div>
+
+            <div v-if="expandedTuneProgKeys[p.key]" class="acpl-detail" @click.stop>
+              <span class="acpl-desc">{{ p.name }} · {{ p.working_set_kb }} KiB</span>
+              <span class="run-status-pill" :class="p.compat?.run_status || 'unverified'">
+                {{ p.compat?.run_badge || '○ 本板未跑过' }}
+              </span>
+              <button
+                v-if="boardId && p.compat?.run_status !== 'verified'"
+                type="button"
+                class="btn-mini-pf"
+                :disabled="preflightingSingleKey === p.key || preflighting"
+                @click="handleRunPreflight([p.key])"
+              >
+                {{ preflightingSingleKey === p.key ? '...' : '⚡预检' }}
+              </button>
+              <button
+                type="button"
+                class="tag-link author"
+                :class="{ active: filterAuthor === resolveProgramMeta(p).author }"
+                @click="toggleTagFilter('author', resolveProgramMeta(p).author)"
+              >
+                {{ resolveProgramMeta(p).author }}
+              </button>
+              <button
+                type="button"
+                class="tag-link ptype"
+                :class="{ active: filterProgType === resolveProgramMeta(p).progType }"
+                @click="toggleTagFilter('type', resolveProgramMeta(p).progType)"
+              >
+                {{ resolveProgramMeta(p).progType }}
+              </button>
+              <button
+                type="button"
+                class="tag-link param"
+                :class="{ active: filterParamBucket === `exact:${resolveProgramMeta(p).paramCount}` }"
+                @click="toggleTagFilter('param', `exact:${resolveProgramMeta(p).paramCount}`)"
+              >
+                {{ resolveProgramMeta(p).paramLabel }}
+              </button>
+              <button
+                v-for="sr in resolveProgramMeta(p).sharedResources"
+                :key="sr"
+                type="button"
+                class="res-soft-tag"
+                :class="[sharedResourceTone(sr), { active: filterSharedRes === sr }]"
+                @click="toggleTagFilter('res', sr)"
+              >
+                {{ sr }}
+              </button>
+              <div class="acpl-acts">
+                <button
+                  type="button"
+                  class="btn-edit-prog vis"
+                  :class="{ active: inspectedLibProgKey === p.key }"
+                  @click="toggleInspectLibProg(p.key)"
+                >
+                  {{ inspectedLibProgKey === p.key ? '收起图解' : '结构/调参' }}
+                </button>
+                <button
+                  type="button"
+                  class="btn-edit-prog"
+                  @click="jumpedFromOtherTab = false; openEditProgModal(p)"
+                >
+                  编辑
+                </button>
+                <button v-if="!p.is_builtin" type="button" class="btn-rm" title="移除" @click="handleRemoveCustomProg(p)">✕</button>
+              </div>
+            </div>
+          </div>
         </div>
       </template>
 
@@ -1660,26 +1696,36 @@ function exportSuiteJson() {
           </div>
         </div>
         <div class="suite-list">
-          <div v-for="(cfg, idx) in activeJob.result.top_suite" :key="cfg.sig" class="suite-item-block">
-            <div class="suite-item" :data-hover-tip="`完整参数: ${cfg.label}\n合成阶段: ${cfg.stage}`">
+          <div
+            v-for="(cfg, idx) in activeJob.result.top_suite"
+            :key="cfg.sig"
+            class="suite-item-block"
+            @mouseenter="hoveredTuneTarget = 'suite:' + cfg.sig"
+            @mouseleave="hoveredTuneTarget = null"
+          >
+            <div
+              class="suite-item"
+              :data-hover-tip="expandedSuiteSig === cfg.sig ? '' : `参数概况: ${cfg.label}\n合成阶段: ${cfg.stage}\n点击 ▸ 或按 Alt+E 展开各核图解`"
+            >
               <div class="si-rank">#{{ idx + 1 }}</div>
               <div class="si-main">
-                <div class="si-label">{{ cfg.active_cores }}核干扰 · 几何减速 <strong>{{ cfg.geo_slowdown }}×</strong> (+{{ cfg.mean_net_pct }}%)</div>
-                <div class="si-sub">{{ cfg.label }}</div>
+                <div class="si-label">优选方案 #{{ idx + 1 }} · {{ cfg.active_cores }}核干扰 · 减速 <strong>{{ cfg.geo_slowdown }}×</strong></div>
+                <div v-if="expandedSuiteSig === cfg.sig" class="si-sub">{{ cfg.label }}</div>
               </div>
-              <button
-                type="button"
-                class="btn-suite-vis"
-                :class="{ open: expandedSuiteSig === cfg.sig }"
-                @click="toggleSuiteDiagram(cfg.sig, cfg.interferers)"
-              >
-                {{ expandedSuiteSig === cfg.sig ? '▾ 收起图解' : '▸ 各核图解' }}
-              </button>
               <button
                 class="btn-apply"
                 @click="emit('apply-config', { interferers: cfg.interferers, label: `${activeJob.name} · 优选#${idx + 1}` })"
               >
                 单测 →
+              </button>
+              <button
+                type="button"
+                class="btn-suite-vis"
+                :class="{ open: expandedSuiteSig === cfg.sig }"
+                title="展开或收起各核详情 (快捷键 Alt+E)"
+                @click="toggleSuiteDiagram(cfg.sig, cfg.interferers)"
+              >
+                {{ expandedSuiteSig === cfg.sig ? '▾' : '▸' }}
               </button>
             </div>
 
@@ -2677,6 +2723,99 @@ function exportSuiteJson() {
   padding: 1px 6px;
   border-radius: 3px;
   margin-left: 5px;
+}
+.atb-name-inp {
+  width: 215px;
+  padding: 4px 8px;
+  border: 1px solid var(--rvs-border, #cfd9d5);
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--rvs-text-main, #182622);
+}
+.atb-resync-btn {
+  background: none;
+  border: none;
+  color: var(--rvs-accent);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 3px;
+}
+.at-collapsed-sum {
+  font-size: 12px;
+  color: #526660;
+  margin-left: 8px;
+}
+.at-clean-prog-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 4px 12px;
+  padding: 6px 0 4px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+.acpl-item {
+  border-bottom: 1px solid #eef2f0;
+  padding: 5px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.acpl-item:hover {
+  background: var(--rvs-accent-soft, #eaf7f4);
+}
+.acpl-item.checked {
+  background: #f2f8f6;
+}
+.acpl-item.expanded {
+  grid-column: 1 / -1;
+  background: #f7faf9;
+  padding: 7px 10px;
+}
+.acpl-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.acpl-name {
+  flex: 1;
+  font-size: 12.5px;
+  color: var(--rvs-text-main, #182622);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acpl-exp-btn {
+  background: none;
+  border: none;
+  color: #64748b;
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.acpl-exp-btn:hover {
+  color: var(--rvs-accent);
+  background: var(--rvs-accent-soft, #eaf7f4);
+}
+.acpl-detail {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed #d5e0dc;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+.acpl-desc {
+  color: #475569;
+  font-weight: 600;
+}
+.acpl-acts {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .btn-apply { background: transparent; color: var(--rvs-accent); border: none; padding: 4px 8px; border-radius: 4px; font-size: 11.8px; font-weight: 700; cursor: pointer; }
 .btn-apply:hover { background: #eaf1f6; color: #1e293b; }

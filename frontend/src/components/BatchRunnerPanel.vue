@@ -136,8 +136,13 @@ const fileInputRef = ref<HTMLInputElement | null>(null)
 const expandedQueueIdx = ref<number>(-1)
 const expandedQueueCoreId = ref<number>(1)
 
-// ===== STEP 03: 批跑调度控制参数 =====
-const batchName = ref('RPi4 多通道正交矩阵批量实测')
+// ===== STEP 03: 批跑调度控制参数与动态意图命名 =====
+const batchName = ref('待配置批量矩阵实验')
+const batchNameManuallyEdited = ref(false)
+const batchActiveStep = ref<1 | 2>(1)
+const batchFilterExpanded = ref(false)
+const expandedBatchProgKeys = ref<Record<string, boolean>>({})
+const hoveredBatchTarget = ref<string | null>(null)
 const roundsPerPair = ref<number>(6)
 const cooldownMs = ref<number>(200)
 const stopOnError = ref<boolean>(false)
@@ -267,6 +272,62 @@ const inspectedProg = computed(
 const totalTargetCount = computed(() => selectedProgKeys.value.length + adhocTargets.value.length)
 const totalConfigCount = computed(() => props.queuedConfigs.length)
 const totalPairsPlanned = computed(() => totalTargetCount.value * totalConfigCount.value)
+
+const selectedProgShortNames = computed(() => {
+  const fromLib = library.value
+    .filter((p) => selectedProgKeys.value.includes(p.key))
+    .map((p) => p.name.split(' ')[0])
+  const fromAdhoc = adhocTargets.value.map((a) => a.name)
+  return [...fromLib, ...fromAdhoc]
+})
+
+const autoBatchName = computed(() => {
+  const names = selectedProgShortNames.value
+  const pCnt = names.length
+  const cCnt = totalConfigCount.value
+  if (pCnt === 0 && cCnt === 0) return '待配置批量矩阵实验'
+  if (pCnt === 0) return `待选受测程序 × ${cCnt}组干扰方案`
+  if (pCnt === 1) return `${names[0]} × ${cCnt}组干扰批量扫描`
+  return `${names[0]}等${pCnt}程序 × ${cCnt}组干扰(${pCnt * cCnt}对)`
+})
+
+watch(
+  autoBatchName,
+  (nextName) => {
+    if (!batchNameManuallyEdited.value) {
+      batchName.value = nextName
+    }
+  },
+  { immediate: true },
+)
+
+function resyncBatchName() {
+  batchNameManuallyEdited.value = false
+  batchName.value = autoBatchName.value
+}
+
+function toggleBatchProgDetail(progKey: string) {
+  expandedBatchProgKeys.value = {
+    ...expandedBatchProgKeys.value,
+    [progKey]: !expandedBatchProgKeys.value[progKey],
+  }
+}
+
+function onBatchKeydown(ev: KeyboardEvent) {
+  const tag = (ev.target as HTMLElement | null)?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+  if (ev.altKey && ev.code === 'KeyE' && hoveredBatchTarget.value) {
+    ev.preventDefault()
+    const tgt = hoveredBatchTarget.value
+    if (tgt.startsWith('prog:')) {
+      toggleBatchProgDetail(tgt.slice(5))
+    } else if (tgt.startsWith('q:')) {
+      const qIdx = Number(tgt.slice(2))
+      const cfg = props.queuedConfigs[qIdx]
+      if (cfg) toggleQueueDiagram(qIdx, cfg.interferers)
+    }
+  }
+}
 
 function summarizeInterferers(cores: CoreInterfererSpec[]): string {
   const active = (cores || []).filter((c) => c.enabled)
@@ -458,11 +519,10 @@ async function injectSweep(
 async function quickSetupFullPlan(kind: 'presets_28' | 'orthogonal_40') {
   selectRecommendedPrograms()
   appendMode.value = 'replace'
+  batchNameManuallyEdited.value = false
   if (kind === 'presets_28') {
-    batchName.value = `标准预设批量矩阵 (4款代表基准 × 7组预设)`
     await injectSweep('preset_pack')
   } else {
-    batchName.value = `单/多干扰通道正交耦合批量矩阵 (4款代表基准 × 10组核负载配置)`
     await injectSweep('orthogonal_channels')
   }
   appendMode.value = 'append'
@@ -1254,6 +1314,7 @@ watch(
 )
 
 onMounted(async () => {
+  window.addEventListener('keydown', onBatchKeydown)
   await loadLibrary()
   await loadTuneJobsForImport()
   await loadBatchJobs()
@@ -1271,6 +1332,7 @@ watch(
 )
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', onBatchKeydown)
   stopPolling()
 })
 </script>
@@ -1283,9 +1345,23 @@ onUnmounted(() => {
         <span class="bob-formula">
           矩阵：<strong>{{ totalTargetCount }}</strong> 程序 × <strong>{{ totalConfigCount }}</strong> 干扰 = <strong>{{ totalPairsPlanned }}</strong> 组
         </span>
-        <label class="bob-inline-inp" title="批次标识名称">
-          <span>标识</span>
-          <input v-model="batchName" class="bob-name" placeholder="批次名称" />
+        <label class="bob-inline-inp" :title="`当前批次名：${batchName}\n自动意图名：${autoBatchName}`">
+          <span>实验名</span>
+          <input
+            v-model="batchName"
+            class="bob-name"
+            placeholder="批次名称（自动跟随所选程序与队列）"
+            @input="batchNameManuallyEdited = true"
+          />
+          <button
+            v-if="batchNameManuallyEdited || batchName !== autoBatchName"
+            type="button"
+            class="bob-resync-btn"
+            :title="`恢复自动意图命名：${autoBatchName}`"
+            @click="resyncBatchName"
+          >
+            ↻
+          </button>
         </label>
         <label class="bob-inline-inp" title="每组配对采样轮次 (2~20 轮)">
           <span>轮次</span>
@@ -1351,435 +1427,495 @@ onUnmounted(() => {
       <button type="button" @click="infoToast = ''">✕</button>
     </div>
 
-    <!-- 双栏构建器（查看结果时自动折叠保持首屏清爽，点击可随时展开修改） -->
+    <!-- 分步折叠构建器（每步自动收起非当前步骤内容；条目默认仅显示名称，悬停看概况，点击 ▸ 或按 Alt+E 展开详情） -->
     <template v-if="!builderCollapsed">
-    <div class="builder-grid">
-      <!-- 左栏：受测程序集多选 -->
-      <div class="card builder-col">
-        <div class="col-head">
-          <div style="display: flex; align-items: center; gap: 8px">
-            <h3>受测程序选择（已选 {{ totalTargetCount }} 款）</h3>
-            <span class="rvs-info-dot" data-hover-tip="支持按名称、作者、程序类型、参数个数(@N参)、共享资源搜索或点击任意标签筛选；点击 ★ 可收藏常用受测程序并自动置顶。">说明</span>
-          </div>
-          <div class="mini-btns">
-            <button
-              v-if="favoriteProgCount > 0"
-              type="button"
-              class="btn-xs fav-btn"
-              title="一键勾选全部已收藏的常用程序"
-              @click="selectFavoriteBatchPrograms"
-            >
-              ★选收藏({{ favoriteProgCount }})
-            </button>
-            <button type="button" class="btn-xs primary" @click="selectRecommendedPrograms">代表集(4款)</button>
-            <button type="button" class="btn-xs" @click="selectAllCategory">全选当前</button>
-            <button type="button" class="btn-xs" @click="selectedProgKeys = []; adhocTargets = []">清空</button>
-            <button type="button" class="btn-xs" @click="showScanModal = true; scanErr = ''">板端扫描</button>
-          </div>
+    <div class="batch-step-stack">
+      <!-- ===== 步骤 1：选择受测程序 ===== -->
+      <div class="card batch-step-card" :class="{ collapsed: batchActiveStep !== 1 }">
+        <div
+          v-if="batchActiveStep !== 1"
+          class="bsc-collapsed-bar"
+          @click="batchActiveStep = 1"
+        >
+          <span class="bsc-step-tag done">✓ 步骤 1 · 受测程序</span>
+          <span class="bsc-step-sum">
+            已选 <strong>{{ totalTargetCount }}</strong> 款
+            <template v-if="selectedProgShortNames.length > 0">
+              （{{ selectedProgShortNames.slice(0, 4).join('、') }}{{ selectedProgShortNames.length > 4 ? '…' : '' }}）
+            </template>
+          </span>
+          <button type="button" class="btn-xs primary">▸ 展开修改</button>
         </div>
 
-        <div class="cat-strip">
-          <button
-            type="button"
-            :class="{ active: !batchOnlyFavorites && activeCategory === '全部' }"
-            @click="batchOnlyFavorites = false; activeCategory = '全部'"
-          >
-            全部 ({{ library.length }})
-          </button>
-          <button
-            type="button"
-            class="fav-tab"
-            :class="{ active: batchOnlyFavorites }"
-            @click="batchOnlyFavorites = !batchOnlyFavorites"
-          >
-            ★ 收藏 ({{ favoriteProgCount }})
-          </button>
-          <button
-            v-for="cat in categories.filter((c) => c !== '全部')"
-            :key="cat"
-            type="button"
-            :class="{ active: !batchOnlyFavorites && activeCategory === cat }"
-            @click="batchOnlyFavorites = false; activeCategory = cat"
-          >
-            {{ cat }}
-          </button>
-        </div>
-
-        <BoardCompatGuideBar
-          v-model:active-preset="batchCompatPreset"
-          compact
-          :programs="library"
-          :board-id="boardId"
-          :board-name="boardName"
-          :llc-kb="llcKb"
-          :board-env="batchBoardEnv"
-          :compat-summary="batchCompatSummary"
-          :preflighting="batchPreflighting"
-          @run-preflight="handleBatchPreflight"
-          @select-matching="applyBatchGuidedSelection"
-        />
-
-        <!-- 无框紧凑搜索与共享资源/参数个数快速过滤栏 -->
-        <div class="batch-prog-search-row">
-          <div class="bps-inp-wrap">
-            <input
-              v-model="progSearchQuery"
-              type="text"
-              placeholder="搜索程序名 / 作者 / 类型 / @N参 / 共享资源(LLC·TLB·DRAM)..."
-            />
-            <button v-if="progSearchQuery" type="button" class="bps-clear" @click="progSearchQuery = ''">✕</button>
-          </div>
-          <select v-model="batchFilterSharedRes" title="按影响共享资源过滤">
-            <option value="">共享资源: 全部</option>
-            <option v-for="sr in SHARED_RESOURCE_OPTIONS" :key="sr" :value="sr">{{ sr }}</option>
-          </select>
-          <select v-model="batchFilterParamBucket" title="按 @param 参数个数过滤">
-            <option value="">参数: 全部</option>
-            <option value="3_plus">≥3参</option>
-            <option value="1_2">1~2参</option>
-            <option value="0">0参</option>
-          </select>
-          <button v-if="batchHasProgFilters" type="button" class="bps-reset" @click="resetBatchProgFilters">
-            重置
-          </button>
-        </div>
-
-        <div v-if="libLoading" class="empty-hint">正在读取 C 基准程序库...</div>
-        <div v-else-if="filteredPrograms.length === 0" class="empty-hint">
-          未找到匹配的受测程序 ·
-          <button type="button" class="bps-reset" @click="resetBatchProgFilters">清除筛选</button>
-        </div>
-        <div v-else class="prog-checklist">
-          <div
-            v-for="p in filteredPrograms"
-            :key="p.key"
-            class="pchk-row"
-            :class="{ checked: selectedProgKeys.includes(p.key), favorited: p.is_favorite }"
-            :title="p.description"
-            @click="toggleProg(p.key)"
-          >
-            <input
-              type="checkbox"
-              :checked="selectedProgKeys.includes(p.key)"
-              @click.stop="toggleProg(p.key)"
-            />
-            <button
-              type="button"
-              class="btn-batch-fav"
-              :class="{ active: p.is_favorite }"
-              :title="p.is_favorite ? '取消收藏' : '收藏常用受测程序'"
-              @click.stop="toggleBatchProgFavorite(p)"
-            >
-              {{ p.is_favorite ? '★' : '☆' }}
-            </button>
-            <div class="pchk-main">
-              <div class="pchk-title" :title="formatCompatHoverTip(p)">
-                <strong>{{ p.name }}</strong>
-                <span class="chip mono">{{ p.working_set_kb }} KiB</span>
-                <span
-                  v-if="p.compat"
-                  class="bcompat-pill"
-                  :class="p.compat.run_status"
-                >
-                  {{ p.compat.run_status === 'verified' ? `✓本板已跑(${p.compat.run_count})` : p.compat.run_status === 'failed' ? '✗实测异常' : '○未跑' }}
-                </span>
-                <span
-                  v-for="iss in (p.compat?.issues || []).slice(0, 1)"
-                  :key="iss.code"
-                  class="bcompat-issue"
-                  :class="iss.severity"
-                >
-                  {{ iss.severity === 'info' ? '' : '⚠' }}{{ iss.short_tag }}
-                </span>
-              </div>
-              <div class="pchk-tags-row" @click.stop>
-                <button
-                  type="button"
-                  class="btag-txt"
-                  :class="{ active: batchFilterAuthor === resolveProgramMeta(p).author }"
-                  title="点击按作者筛选"
-                  @click="toggleBatchTagFilter('author', resolveProgramMeta(p).author)"
-                >
-                  {{ resolveProgramMeta(p).author }}
-                </button>
-                <span class="btag-sep">·</span>
-                <button
-                  type="button"
-                  class="btag-txt"
-                  :class="{ active: batchFilterProgType === resolveProgramMeta(p).progType }"
-                  title="点击按程序类型筛选"
-                  @click="toggleBatchTagFilter('type', resolveProgramMeta(p).progType)"
-                >
-                  {{ resolveProgramMeta(p).progType }}
-                </button>
-                <span class="btag-sep">·</span>
-                <button
-                  type="button"
-                  class="btag-txt param"
-                  :class="{ active: batchFilterParamBucket === `exact:${resolveProgramMeta(p).paramCount}` }"
-                  title="点击按参数个数筛选"
-                  @click="toggleBatchTagFilter('param', `exact:${resolveProgramMeta(p).paramCount}`)"
-                >
-                  {{ resolveProgramMeta(p).paramLabel }}
-                </button>
-                <button
-                  v-for="sr in resolveProgramMeta(p).sharedResources"
-                  :key="sr"
-                  type="button"
-                  class="btag-res"
-                  :class="[sharedResourceTone(sr), { active: batchFilterSharedRes === sr }]"
-                  :title="`点击筛选影响「${sr}」的程序`"
-                  @click="toggleBatchTagFilter('res', sr)"
-                >
-                  {{ sr }}
-                </button>
-              </div>
+        <template v-else>
+          <div class="col-head">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <h3>步骤 1 · 选择受测程序（已选 {{ totalTargetCount }} 款）</h3>
+              <span class="rvs-info-dot" data-hover-tip="条目仅保留程序名；鼠标指向可看概况，点击右侧 ▸ 或按快捷键 Alt+E 展开完整标签与调参项。">快捷键 Alt+E</span>
             </div>
-            <div class="pchk-acts" @click.stop>
+            <div class="mini-btns">
+              <button
+                v-if="favoriteProgCount > 0"
+                type="button"
+                class="btn-xs fav-btn"
+                title="一键勾选全部已收藏的常用程序"
+                @click="selectFavoriteBatchPrograms"
+              >
+                ★收藏({{ favoriteProgCount }})
+              </button>
+              <button type="button" class="btn-xs" @click="selectRecommendedPrograms">代表集(4)</button>
+              <button type="button" class="btn-xs" @click="selectAllCategory">全选</button>
+              <button type="button" class="btn-xs" @click="selectedProgKeys = []; adhocTargets = []">清空</button>
               <button
                 type="button"
                 class="btn-xs"
-                :class="{ active: inspectedProgKey === p.key }"
-                @click="inspectedProgKey = inspectedProgKey === p.key ? '' : p.key"
+                :class="{ active: batchFilterExpanded || batchHasProgFilters }"
+                @click="batchFilterExpanded = !batchFilterExpanded"
               >
-                {{ inspectedProgKey === p.key ? '收起' : '结构/调参' }}
+                {{ batchFilterExpanded || batchHasProgFilters ? '▾ 收起筛选' : '▸ 筛选/预检' }}
               </button>
-              <button
-                type="button"
-                class="btn-xs edit-jump"
-                title="跳转至程序库编辑该受测程序的 C 源码、@param 参数与标签"
-                @click="emit('edit-program', p.key)"
-              >
-                编辑 →
+              <button type="button" class="btn-xs primary" @click="batchActiveStep = 2">
+                下一步：配置干扰队列 ({{ totalConfigCount }}) →
               </button>
             </div>
           </div>
-        </div>
 
-        <div v-if="inspectedProg" class="inline-vis-box">
-          <div class="ivb-head">
-            <span>正在检视：<strong>{{ inspectedProg.name }}</strong></span>
-            <button type="button" class="btn-xs primary" @click="emit('edit-program', inspectedProg.key)">
-              跳转至编辑源码与标签 →
+          <!-- 分类层级导航 + 按需展开的高级筛选/适配预检栏 -->
+          <div class="cat-strip">
+            <button
+              type="button"
+              :class="{ active: !batchOnlyFavorites && activeCategory === '全部' }"
+              @click="batchOnlyFavorites = false; activeCategory = '全部'"
+            >
+              全部 ({{ library.length }})
+            </button>
+            <button
+              type="button"
+              class="fav-tab"
+              :class="{ active: batchOnlyFavorites }"
+              @click="batchOnlyFavorites = !batchOnlyFavorites"
+            >
+              ★ 收藏 ({{ favoriteProgCount }})
+            </button>
+            <button
+              v-for="cat in categories.filter((c) => c !== '全部')"
+              :key="cat"
+              type="button"
+              :class="{ active: !batchOnlyFavorites && activeCategory === cat }"
+              @click="batchOnlyFavorites = false; activeCategory = cat"
+            >
+              {{ cat }}
             </button>
           </div>
-          <CodeParamTagsBar
-            v-if="inspectedProg.c_code"
-            :c-code="inspectedProg.c_code"
-            :model-value="getBatchProgTagVals(inspectedProg)"
-            compact
-            :title="`${inspectedProg.name.split(' ')[0]} · 批跑 @param 参数定制`"
-            @update:model-value="(vals) => setBatchProgTagVals(inspectedProg!, vals)"
-          />
-          <InterferenceCodeVisualizer
-            primitive="victim_c"
-            :core-label="inspectedProg.category"
-            :program-title="inspectedProg.name"
-            :working-set-kb="inspectedProg.working_set_kb"
-            :iterations="inspectedProg.default_iters"
-            :llc-kb="llcKb"
-            :custom-c-code="inspectedProg.c_code || ''"
-            :tag-values="getBatchProgTagVals(inspectedProg)"
-          />
-        </div>
 
-        <!-- 点击展开：附加板端任意可执行二进制 / 命令行受测目标 -->
-        <details class="rvs-fold" style="margin-top: 10px">
-          <summary>
-            <span class="rvs-fold-title">追加板端可执行程序 / 命令行目标</span>
-            <span class="rvs-fold-meta" v-if="adhocTargets.length > 0">已添加 {{ adhocTargets.length }} 项</span>
-          </summary>
-          <div class="rvs-fold-body adhoc-box" style="margin-top: 0; border: none">
-            <div class="adhoc-form">
-              <input v-model="newAdhocName" placeholder="标识名 (如 disparity_O3)" class="w-name" />
-              <input v-model="newAdhocCmd" placeholder="板端路径与参数 (如 /home/pxy/bench/disparity 640)" class="w-cmd" />
-              <input
-                v-model.number="newAdhocWsKb"
-                type="number"
-                min="16"
-                max="65536"
-                step="64"
-                title="估计工作集容量: 16 ~ 65,536 KiB"
-                class="w-ws"
-                @blur="clampAdhocWs"
-              />
-              <button type="button" class="btn-xs primary" @click="addAdhocTarget">+ 加入</button>
+          <template v-if="batchFilterExpanded || batchHasProgFilters">
+            <BoardCompatGuideBar
+              v-model:active-preset="batchCompatPreset"
+              compact
+              :programs="library"
+              :board-id="boardId"
+              :board-name="boardName"
+              :llc-kb="llcKb"
+              :board-env="batchBoardEnv"
+              :compat-summary="batchCompatSummary"
+              :preflighting="batchPreflighting"
+              @run-preflight="handleBatchPreflight"
+              @select-matching="applyBatchGuidedSelection"
+            />
+
+            <div class="batch-prog-search-row">
+              <div class="bps-inp-wrap">
+                <input
+                  v-model="progSearchQuery"
+                  type="text"
+                  placeholder="搜索程序名 / 作者 / 类型 / 共享资源..."
+                />
+                <button v-if="progSearchQuery" type="button" class="bps-clear" @click="progSearchQuery = ''">✕</button>
+              </div>
+              <select v-model="batchFilterSharedRes" title="按影响共享资源过滤">
+                <option value="">共享资源: 全部</option>
+                <option v-for="sr in SHARED_RESOURCE_OPTIONS" :key="sr" :value="sr">{{ sr }}</option>
+              </select>
+              <select v-model="batchFilterParamBucket" title="按 @param 参数个数过滤">
+                <option value="">参数: 全部</option>
+                <option value="3_plus">≥3参</option>
+                <option value="1_2">1~2参</option>
+                <option value="0">0参</option>
+              </select>
+              <button type="button" class="btn-xs" @click="showScanModal = true; scanErr = ''">板端扫描</button>
+              <button v-if="batchHasProgFilters" type="button" class="bps-reset" @click="resetBatchProgFilters">
+                重置
+              </button>
             </div>
-            <div v-if="adhocTargets.length > 0" class="adhoc-list">
-              <div v-for="(at, idx) in adhocTargets" :key="idx" class="adhoc-pill">
-                <strong>{{ at.name }}</strong>
-                <code>{{ at.command }}</code>
-                <button type="button" @click="removeAdhocTarget(idx)">✕</button>
+          </template>
+
+          <div v-if="libLoading" class="empty-hint">正在读取 C 基准程序库...</div>
+          <div v-else-if="filteredPrograms.length === 0" class="empty-hint">
+            未找到匹配的受测程序 ·
+            <button type="button" class="bps-reset" @click="resetBatchProgFilters">清除筛选</button>
+          </div>
+          <div v-else class="prog-checklist">
+            <div
+              v-for="p in filteredPrograms"
+              :key="p.key"
+              class="pchk-row"
+              :class="{
+                checked: selectedProgKeys.includes(p.key),
+                favorited: p.is_favorite,
+                expanded: expandedBatchProgKeys[p.key],
+              }"
+              :data-hover-tip="expandedBatchProgKeys[p.key] ? '' : formatCompatHoverTip(p)"
+              data-hover-pos="left"
+              @mouseenter="hoveredBatchTarget = 'prog:' + p.key"
+              @mouseleave="hoveredBatchTarget = null"
+              @click="toggleProg(p.key)"
+            >
+              <input
+                type="checkbox"
+                :checked="selectedProgKeys.includes(p.key)"
+                @click.stop="toggleProg(p.key)"
+              />
+              <button
+                type="button"
+                class="btn-batch-fav"
+                :class="{ active: p.is_favorite }"
+                :title="p.is_favorite ? '取消收藏' : '收藏常用受测程序'"
+                @click.stop="toggleBatchProgFavorite(p)"
+              >
+                {{ p.is_favorite ? '★' : '☆' }}
+              </button>
+              <div class="pchk-main">
+                <div class="pchk-title">
+                  <strong>{{ p.name.split(' ')[0] }}</strong>
+                </div>
+                <div v-if="expandedBatchProgKeys[p.key]" class="pchk-tags-row" @click.stop>
+                  <span class="chip mono">{{ p.working_set_kb }} KiB</span>
+                  <span
+                    v-if="p.compat"
+                    class="bcompat-pill"
+                    :class="p.compat.run_status"
+                  >
+                    {{ p.compat.run_status === 'verified' ? `✓已跑(${p.compat.run_count})` : p.compat.run_status === 'failed' ? '✗实测异常' : '○未跑' }}
+                  </span>
+                  <button
+                    type="button"
+                    class="btag-txt"
+                    :class="{ active: batchFilterAuthor === resolveProgramMeta(p).author }"
+                    @click="toggleBatchTagFilter('author', resolveProgramMeta(p).author)"
+                  >
+                    {{ resolveProgramMeta(p).author }}
+                  </button>
+                  <span class="btag-sep">·</span>
+                  <button
+                    type="button"
+                    class="btag-txt"
+                    :class="{ active: batchFilterProgType === resolveProgramMeta(p).progType }"
+                    @click="toggleBatchTagFilter('type', resolveProgramMeta(p).progType)"
+                  >
+                    {{ resolveProgramMeta(p).progType }}
+                  </button>
+                  <span class="btag-sep">·</span>
+                  <button
+                    type="button"
+                    class="btag-txt param"
+                    :class="{ active: batchFilterParamBucket === `exact:${resolveProgramMeta(p).paramCount}` }"
+                    @click="toggleBatchTagFilter('param', `exact:${resolveProgramMeta(p).paramCount}`)"
+                  >
+                    {{ resolveProgramMeta(p).paramLabel }}
+                  </button>
+                  <button
+                    v-for="sr in resolveProgramMeta(p).sharedResources"
+                    :key="sr"
+                    type="button"
+                    class="btag-res"
+                    :class="[sharedResourceTone(sr), { active: batchFilterSharedRes === sr }]"
+                    @click="toggleBatchTagFilter('res', sr)"
+                  >
+                    {{ sr }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-xs"
+                    :class="{ active: inspectedProgKey === p.key }"
+                    @click="inspectedProgKey = inspectedProgKey === p.key ? '' : p.key"
+                  >
+                    {{ inspectedProgKey === p.key ? '收起图解' : '结构/调参' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-xs edit-jump"
+                    @click="emit('edit-program', p.key)"
+                  >
+                    编辑 →
+                  </button>
+                </div>
+              </div>
+              <div class="pchk-acts" @click.stop>
+                <button
+                  type="button"
+                  class="btn-xs"
+                  :class="{ active: expandedBatchProgKeys[p.key] }"
+                  :title="expandedBatchProgKeys[p.key] ? '收起详情 (Alt+E)' : '展开详情与调参 (快捷键 Alt+E)'"
+                  @click="toggleBatchProgDetail(p.key)"
+                >
+                  {{ expandedBatchProgKeys[p.key] ? '▾' : '▸' }}
+                </button>
               </div>
             </div>
           </div>
-        </details>
+
+          <div v-if="inspectedProg" class="inline-vis-box">
+            <div class="ivb-head">
+              <span>正在检视：<strong>{{ inspectedProg.name }}</strong></span>
+              <button type="button" class="btn-xs primary" @click="emit('edit-program', inspectedProg.key)">
+                跳转至编辑源码与标签 →
+              </button>
+            </div>
+            <CodeParamTagsBar
+              v-if="inspectedProg.c_code"
+              :c-code="inspectedProg.c_code"
+              :model-value="getBatchProgTagVals(inspectedProg)"
+              compact
+              :title="`${inspectedProg.name.split(' ')[0]} · 批跑 @param 参数定制`"
+              @update:model-value="(vals) => setBatchProgTagVals(inspectedProg!, vals)"
+            />
+            <InterferenceCodeVisualizer
+              primitive="victim_c"
+              :core-label="inspectedProg.category"
+              :program-title="inspectedProg.name"
+              :working-set-kb="inspectedProg.working_set_kb"
+              :iterations="inspectedProg.default_iters"
+              :llc-kb="llcKb"
+              :custom-c-code="inspectedProg.c_code || ''"
+              :tag-values="getBatchProgTagVals(inspectedProg)"
+            />
+          </div>
+
+          <!-- 点击展开：附加板端任意可执行二进制 / 命令行受测目标 -->
+          <details class="rvs-fold" style="margin-top: 8px">
+            <summary>
+              <span class="rvs-fold-title">追加板端命令行受测目标</span>
+              <span class="rvs-fold-meta" v-if="adhocTargets.length > 0">已添加 {{ adhocTargets.length }} 项</span>
+            </summary>
+            <div class="rvs-fold-body adhoc-box" style="margin-top: 0; border: none">
+              <div class="adhoc-form">
+                <input v-model="newAdhocName" placeholder="标识名 (如 disparity_O3)" class="w-name" />
+                <input v-model="newAdhocCmd" placeholder="板端路径与参数 (如 /home/pxy/bench/disparity 640)" class="w-cmd" />
+                <input
+                  v-model.number="newAdhocWsKb"
+                  type="number"
+                  min="16"
+                  max="65536"
+                  step="64"
+                  title="估计工作集容量: 16 ~ 65,536 KiB"
+                  class="w-ws"
+                  @blur="clampAdhocWs"
+                />
+                <button type="button" class="btn-xs primary" @click="addAdhocTarget">+ 加入</button>
+              </div>
+              <div v-if="adhocTargets.length > 0" class="adhoc-list">
+                <div v-for="(at, idx) in adhocTargets" :key="idx" class="adhoc-pill">
+                  <strong>{{ at.name }}</strong>
+                  <code>{{ at.command }}</code>
+                  <button type="button" @click="removeAdhocTarget(idx)">✕</button>
+                </div>
+              </div>
+            </div>
+          </details>
+        </template>
       </div>
 
-      <!-- 右栏：批量干扰配置队列构建器 -->
-      <div class="card builder-col">
-        <div class="col-head">
-          <div style="display: flex; align-items: center; gap: 8px">
-            <h3>干扰负载队列（已排 {{ totalConfigCount }} 组）</h3>
-            <span class="rvs-info-dot" :data-hover-tip="`按 C_LLC = ${llcKb} KiB 归一化生成核数、工作集、步长、占空比与读写模式梯度扫描，也可导入自动调参 Top-K 套件或 JSON。`">说明</span>
-          </div>
-          <div class="mini-btns">
-            <button
-              type="button"
-              class="btn-xs primary"
-              :disabled="queuedConfigs.length === 0"
-              title="将当前队列保存为可复用争用套件，支持分享给队友或发布到全平台"
-              @click="emit('save-queue-scheme')"
-            >
-              保存/分享至平台
-            </button>
-            <button type="button" class="btn-xs" @click="emit('open-scheme-library')">
-              方案库 ({{ savedSchemes?.length || 0 }})
-            </button>
-            <button type="button" class="btn-xs" :disabled="queuedConfigs.length === 0" @click="exportQueueJson">
-              导出 JSON
-            </button>
-            <button type="button" class="btn-xs" @click="triggerJsonImport">
-              导入 JSON
-            </button>
-            <input
-              ref="fileInputRef"
-              type="file"
-              accept=".json,application/json"
-              style="display: none"
-              @change="handleJsonFileSelected"
-            />
-            <button type="button" class="btn-xs danger" :disabled="queuedConfigs.length === 0" @click="setQueue([])">
-              清空
-            </button>
-          </div>
+      <!-- ===== 步骤 2：构建批量干扰方案队列 ===== -->
+      <div class="card batch-step-card" :class="{ collapsed: batchActiveStep !== 2 }">
+        <div
+          v-if="batchActiveStep !== 2"
+          class="bsc-collapsed-bar"
+          @click="batchActiveStep = 2"
+        >
+          <span class="bsc-step-tag">步骤 2 · 干扰方案队列</span>
+          <span class="bsc-step-sum">
+            已排 <strong>{{ totalConfigCount }}</strong> 组方案 · 共计划 <strong>{{ totalPairsPlanned }}</strong> 组配对实验
+          </span>
+          <button type="button" class="btn-xs primary">▸ 展开配置</button>
         </div>
 
-        <!-- 紧凑单行参数扫描注入条 -->
-        <div class="sweep-box compact-sweep">
-          <div class="sweep-params">
-            <label>
-              原语
-              <select v-model="sweepPrimitive">
-                <option value="cache">Cache 写驱逐</option>
-                <option value="memory">Memory 带宽流</option>
-                <option value="row_buffer">DRAM 跨行冲突</option>
-                <option value="tlb">TLB 页表驱逐</option>
-                <option value="ss_ptr_chase">反预取指针追踪</option>
-                <option value="bus_coherency">一致性总线锁</option>
-                <option value="tim_duty_mixer">占空比混合</option>
-                <option value="asm_micro">ARM64 汇编直驱</option>
-                <option value="all_basic">四通道全扫</option>
-              </select>
-            </label>
-            <label>
-              核数
-              <select v-model.number="sweepActiveCores">
-                <option v-for="n in bgCoreCount" :key="n" :value="n">{{ n }}核</option>
-              </select>
-            </label>
-            <label>
-              <select v-model="appendMode">
-                <option value="append">追加</option>
-                <option value="replace">替换</option>
-              </select>
-            </label>
-            <div class="sweep-inline-pills">
-              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('preset_pack')">+预设(7)</button>
-              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('orthogonal_channels')">+正交({{ bgCoreCount >= 3 ? 10 : 7 }})</button>
-              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('core_scaling')">+核数</button>
-              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('ws_llc_sweep')">+工作集</button>
-              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('stride_sweep')">+步长</button>
-              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('duty_sweep')">+占空比</button>
-              <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('mode_sweep')">+读写</button>
+        <template v-else>
+          <div class="col-head">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <button type="button" class="btn-xs" @click="batchActiveStep = 1">← 上一步</button>
+              <h3>步骤 2 · 干扰方案队列（已排 {{ totalConfigCount }} 组）</h3>
+              <span class="rvs-info-dot" :data-hover-tip="`队列仅展示方案名；悬停查看各核参数概况，点击 ▸ 或按 Alt+E 展开逐核图解。`">快捷键 Alt+E</span>
+            </div>
+            <div class="mini-btns">
+              <button
+                type="button"
+                class="btn-xs primary"
+                :disabled="queuedConfigs.length === 0"
+                @click="emit('save-queue-scheme')"
+              >
+                保存至方案库
+              </button>
+              <button type="button" class="btn-xs" @click="emit('open-scheme-library')">
+                方案库 ({{ savedSchemes?.length || 0 }})
+              </button>
+              <button type="button" class="btn-xs" :disabled="queuedConfigs.length === 0" @click="exportQueueJson">
+                导出
+              </button>
+              <button type="button" class="btn-xs" @click="triggerJsonImport">
+                导入
+              </button>
+              <input
+                ref="fileInputRef"
+                type="file"
+                accept=".json,application/json"
+                style="display: none"
+                @change="handleJsonFileSelected"
+              />
+              <button type="button" class="btn-xs danger" :disabled="queuedConfigs.length === 0" @click="setQueue([])">
+                清空
+              </button>
             </div>
           </div>
 
-          <div v-if="(savedSchemes && savedSchemes.length > 0) || completedTuneJobs.length > 0" class="autotune-import-row">
-            <template v-if="savedSchemes && savedSchemes.length > 0">
-              <span>导入方案：</span>
-              <select v-model.number="selectedSavedSchemeId">
-                <option v-for="sc in savedSchemes" :key="sc.id" :value="sc.id">
-                  {{ sc.name }} ({{ sc.scheme_type === 'suite' ? `${sc.config_count}组` : '单组' }})
-                </option>
-              </select>
-              <button type="button" class="btn-xs primary" @click="importFromSavedScheme">+导入</button>
-            </template>
-            <template v-if="completedTuneJobs.length > 0">
-              <span>调参套件：</span>
-              <select v-model.number="selectedTuneJobId">
-                <option v-for="tj in completedTuneJobs" :key="tj.id" :value="tj.id">
-                  #{{ tj.id }} {{ tj.name }}
-                </option>
-              </select>
-              <button type="button" class="btn-xs primary" @click="importFromAutoTuneJob">+导入</button>
-            </template>
-          </div>
-        </div>
-
-        <!-- 已排队干扰配置清单（悬停显示逐核参数摘要） -->
-        <div v-if="queuedConfigs.length === 0" class="empty-hint">
-          当前队列为空：请点击上方任一扫描按钮注入配置。
-        </div>
-        <div v-else class="queue-list">
-          <div v-for="(cfg, idx) in queuedConfigs" :key="cfg.id || idx" class="q-item-wrap">
-            <div class="q-item" :data-hover-tip="cfg.summary || summarizeInterferers(cfg.interferers)">
-              <span class="q-idx">#{{ idx + 1 }}</span>
-              <span class="q-tag">{{ cfg.source_tag || 'MANUAL' }}</span>
-              <div class="q-body">
-                <input v-model="cfg.label" class="q-label-input" />
+          <!-- 紧凑单行参数扫描注入条 -->
+          <div class="sweep-box compact-sweep">
+            <div class="sweep-params">
+              <label>
+                通道
+                <select v-model="sweepPrimitive">
+                  <option value="cache">Cache 写驱逐</option>
+                  <option value="memory">Memory 带宽流</option>
+                  <option value="row_buffer">DRAM 跨行冲突</option>
+                  <option value="tlb">TLB 页表驱逐</option>
+                  <option value="ss_ptr_chase">反预取指针追踪</option>
+                  <option value="bus_coherency">一致性总线锁</option>
+                  <option value="tim_duty_mixer">占空比混合</option>
+                  <option value="asm_micro">ARM64 汇编直驱</option>
+                  <option value="all_basic">四通道全扫</option>
+                </select>
+              </label>
+              <label>
+                核数
+                <select v-model.number="sweepActiveCores">
+                  <option v-for="n in bgCoreCount" :key="n" :value="n">{{ n }}核</option>
+                </select>
+              </label>
+              <label>
+                <select v-model="appendMode">
+                  <option value="append">追加</option>
+                  <option value="replace">替换</option>
+                </select>
+              </label>
+              <div class="sweep-inline-pills">
+                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('preset_pack')">+预设(7)</button>
+                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('orthogonal_channels')">+正交({{ bgCoreCount >= 3 ? 10 : 7 }})</button>
+                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('core_scaling')">+核数</button>
+                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('ws_llc_sweep')">+工作集</button>
+                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('stride_sweep')">+步长</button>
+                <button type="button" class="btn-xs" :disabled="generatingSweep" @click="injectSweep('duty_sweep')">+占空比</button>
               </div>
-              <button
-                type="button"
-                class="btn-xs"
-                :class="{ active: expandedQueueIdx === idx }"
-                @click="toggleQueueDiagram(idx, cfg.interferers)"
-              >
-                {{ expandedQueueIdx === idx ? '收起' : '图解' }}
-              </button>
-              <button
-                type="button"
-                class="btn-xs"
-                title="载入逐核实测页"
-                @click="emit('apply-config', { interferers: cfg.interferers, label: cfg.label })"
-              >
-                单测→
-              </button>
-              <button type="button" class="btn-rm-q" title="移出队列" @click="removeQueueItem(idx)">✕</button>
             </div>
 
-            <div v-if="expandedQueueIdx === idx" class="q-vis-drawer">
-              <div class="qvd-tabs">
-                <span>检视各核干扰机理：</span>
-                <button
-                  v-for="ic in cfg.interferers"
-                  :key="ic.core_id"
-                  type="button"
-                  :class="{ active: expandedQueueCoreId === ic.core_id }"
-                  @click="expandedQueueCoreId = ic.core_id"
-                >
-                  CPU {{ ic.core_id }} ({{ ic.enabled ? ic.primitive : 'IDLE' }})
-                </button>
-              </div>
-              <template v-for="ic in cfg.interferers" :key="'qv-' + ic.core_id">
-                <template v-if="ic.core_id === expandedQueueCoreId">
-                  <InterferenceCodeVisualizer
-                    v-if="ic.enabled"
-                    :primitive="ic.primitive"
-                    :core-label="`队列 #${idx + 1} · CPU ${ic.core_id}`"
-                    :working-set-kb="ic.working_set_kb"
-                    :llc-kb="llcKb"
-                    :stride-bytes="ic.stride_bytes"
-                    :access-mode="ic.access_mode"
-                    :duty-pct="ic.duty_pct || 100"
-                    :custom-c-code="ic.custom_c_code || ''"
-                  />
-                  <div v-else class="idle-core-msg">CPU {{ ic.core_id }} 在该组配置中保持静默 (IDLE)。</div>
-                </template>
+            <div v-if="(savedSchemes && savedSchemes.length > 0) || completedTuneJobs.length > 0" class="autotune-import-row">
+              <template v-if="savedSchemes && savedSchemes.length > 0">
+                <span>导入方案：</span>
+                <select v-model.number="selectedSavedSchemeId">
+                  <option v-for="sc in savedSchemes" :key="sc.id" :value="sc.id">
+                    {{ sc.name }}
+                  </option>
+                </select>
+                <button type="button" class="btn-xs primary" @click="importFromSavedScheme">+导入</button>
+              </template>
+              <template v-if="completedTuneJobs.length > 0">
+                <span>调参套件：</span>
+                <select v-model.number="selectedTuneJobId">
+                  <option v-for="tj in completedTuneJobs" :key="tj.id" :value="tj.id">
+                    {{ tj.name }}
+                  </option>
+                </select>
+                <button type="button" class="btn-xs primary" @click="importFromAutoTuneJob">+导入</button>
               </template>
             </div>
           </div>
-        </div>
+
+          <!-- 已排队干扰方案清单（默认仅显示方案名，悬停显示概况，点击 ▸ 或 Alt+E 展开详情） -->
+          <div v-if="queuedConfigs.length === 0" class="empty-hint">
+            当前队列为空：请点击上方任一扫描按钮注入方案。
+          </div>
+          <div v-else class="queue-list">
+            <div
+              v-for="(cfg, idx) in queuedConfigs"
+              :key="cfg.id || idx"
+              class="q-item-wrap"
+              @mouseenter="hoveredBatchTarget = 'q:' + idx"
+              @mouseleave="hoveredBatchTarget = null"
+            >
+              <div
+                class="q-item"
+                :data-hover-tip="expandedQueueIdx === idx ? '' : (cfg.summary || summarizeInterferers(cfg.interferers))"
+                data-hover-pos="left"
+              >
+                <span class="q-idx">#{{ idx + 1 }}</span>
+                <div class="q-body">
+                  <input v-model="cfg.label" class="q-label-input" />
+                </div>
+                <button
+                  type="button"
+                  class="btn-xs"
+                  :class="{ active: expandedQueueIdx === idx }"
+                  :title="expandedQueueIdx === idx ? '收起详情 (Alt+E)' : '展开各核详情与单测 (快捷键 Alt+E)'"
+                  @click="toggleQueueDiagram(idx, cfg.interferers)"
+                >
+                  {{ expandedQueueIdx === idx ? '▾' : '▸' }}
+                </button>
+                <button type="button" class="btn-rm-q" title="移出队列" @click="removeQueueItem(idx)">✕</button>
+              </div>
+
+              <div v-if="expandedQueueIdx === idx" class="q-vis-drawer">
+                <div class="qvd-tabs">
+                  <span class="q-tag">{{ cfg.source_tag || 'MANUAL' }}</span>
+                  <span>{{ cfg.summary || summarizeInterferers(cfg.interferers) }}</span>
+                  <button
+                    type="button"
+                    class="btn-xs primary"
+                    style="margin-left: auto"
+                    @click="emit('apply-config', { interferers: cfg.interferers, label: cfg.label })"
+                  >
+                    载入逐核实测台 →
+                  </button>
+                </div>
+                <div class="qvd-tabs" style="margin-top: 6px">
+                  <span>检视各核机理：</span>
+                  <button
+                    v-for="ic in cfg.interferers"
+                    :key="ic.core_id"
+                    type="button"
+                    :class="{ active: expandedQueueCoreId === ic.core_id }"
+                    @click="expandedQueueCoreId = ic.core_id"
+                  >
+                    CPU {{ ic.core_id }} ({{ ic.enabled ? ic.primitive : 'IDLE' }})
+                  </button>
+                </div>
+                <template v-for="ic in cfg.interferers" :key="'qv-' + ic.core_id">
+                  <template v-if="ic.core_id === expandedQueueCoreId">
+                    <InterferenceCodeVisualizer
+                      v-if="ic.enabled"
+                      :primitive="ic.primitive"
+                      :core-label="`队列 #${idx + 1} · CPU ${ic.core_id}`"
+                      :working-set-kb="ic.working_set_kb"
+                      :llc-kb="llcKb"
+                      :stride-bytes="ic.stride_bytes"
+                      :access-mode="ic.access_mode"
+                      :duty-pct="ic.duty_pct || 100"
+                      :custom-c-code="ic.custom_c_code || ''"
+                    />
+                    <div v-else class="idle-core-msg">CPU {{ ic.core_id }} 在该组方案中保持静默 (IDLE)。</div>
+                  </template>
+                </template>
+              </div>
+            </div>
+          </div>
+        </template>
       </div>
     </div>
     </template>
@@ -2866,6 +3002,42 @@ onUnmounted(() => {
 .scan-list { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; }
 .scan-item { display: flex; justify-content: space-between; align-items: center; padding: 7px 4px; border-bottom: 1px solid #eef2f7; font-size: 12px; }
 .scan-item code { display: block; font-size: 11px; color: #64748b; font-family: 'Consolas', monospace; }
+.bob-resync-btn {
+  background: none;
+  border: none;
+  color: var(--rvs-accent);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 3px;
+}
+.batch-step-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.batch-step-card.collapsed {
+  padding: 8px 14px;
+}
+.bsc-collapsed-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+.bsc-step-tag {
+  font-weight: 700;
+  color: var(--rvs-accent);
+}
+.bsc-step-tag.done {
+  color: var(--rvs-accent);
+}
+.bsc-step-sum {
+  color: #475569;
+  flex: 1;
+}
 .bcompat-pill {
   font-size: 10px;
   font-weight: 700;

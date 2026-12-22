@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useUserStore } from '../store'
 import {
   authApi,
@@ -55,11 +55,18 @@ const userStore = useUserStore()
 
 const loading = ref(false)
 const errMsg = ref('')
+// 两级层级分类菜单：一级可见范围 -> 二级方案形态
 const activeScope = ref<'all' | 'mine' | 'shared_to_me' | 'platform'>('all')
+const activeKindFilter = ref<'all' | 'single' | 'suite'>('all')
 const keyword = ref('')
 const counts = ref({ all: 0, mine: 0, shared_to_me: 0, platform: 0 })
 const allSchemes = ref<ContentionSchemeItem[]>([])
 const peers = ref<PeerUser[]>([])
+
+// 渐进披露状态：默认只显示方案名；悬停显示概括；点击 ▸ 或按 Alt+E 展开完整详情
+const expandedIds = ref<Record<number, boolean>>({})
+const hoveredSchemeId = ref<number | null>(null)
+const selectedSchemeId = ref<number | null>(null)
 
 // 保存 / 编辑 / 分享弹窗状态
 const modalOpen = ref(false)
@@ -85,17 +92,30 @@ const availableTeammates = computed(() => {
   return peers.value.filter((u) => u.id !== myId)
 })
 
-const filteredSchemes = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
-  return allSchemes.value.filter((sc) => {
+const scopeScopedSchemes = computed(() =>
+  allSchemes.value.filter((sc) => {
     if (activeScope.value === 'mine' && !sc.is_owner) return false
-    if (
-      activeScope.value === 'shared_to_me' &&
-      (sc.is_owner || sc.visibility !== 'shared')
-    ) {
+    if (activeScope.value === 'shared_to_me' && (sc.is_owner || sc.visibility !== 'shared')) {
       return false
     }
     if (activeScope.value === 'platform' && sc.visibility !== 'platform') return false
+    return true
+  }),
+)
+
+const kindCountsInScope = computed(() => {
+  const list = scopeScopedSchemes.value
+  return {
+    all: list.length,
+    single: list.filter((x) => x.scheme_type === 'single').length,
+    suite: list.filter((x) => x.scheme_type === 'suite').length,
+  }
+})
+
+const filteredSchemes = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  return scopeScopedSchemes.value.filter((sc) => {
+    if (activeKindFilter.value !== 'all' && sc.scheme_type !== activeKindFilter.value) return false
     if (!kw) return true
     const hay = [
       sc.name,
@@ -113,8 +133,53 @@ const filteredSchemes = computed(() => {
 
 function visibilityLabel(vis: SchemeVisibility): string {
   if (vis === 'platform') return '全平台公开'
-  if (vis === 'shared') return '定向分享'
-  return '仅自己可见'
+  if (vis === 'shared') return '团队定向共享'
+  return '个人私有'
+}
+
+function buildHoverBrief(sc: ContentionSchemeItem): string {
+  const kindTxt = sc.scheme_type === 'suite' ? `多组测试套件 (${sc.config_count}组)` : `单组逐核配置 (${sc.rounds}轮)`
+  const chTxt = sc.channels?.length ? `通道: ${sc.channels.join(' / ')}` : sc.summary_line
+  return `${kindTxt} · ${visibilityLabel(sc.visibility)}\n${chTxt}\n点击名称直接载入 · 点 ▸ 或按 Alt+E 展开详情`
+}
+
+function toggleDetail(id: number) {
+  expandedIds.value = {
+    ...expandedIds.value,
+    [id]: !expandedIds.value[id],
+  }
+}
+
+function toggleAllDetails() {
+  const list = filteredSchemes.value
+  if (!list.length) return
+  const anyClosed = list.some((s) => !expandedIds.value[s.id])
+  const next: Record<number, boolean> = { ...expandedIds.value }
+  for (const s of list) {
+    next[s.id] = anyClosed
+  }
+  expandedIds.value = next
+}
+
+function onKeydown(ev: KeyboardEvent) {
+  if (!props.expanded || modalOpen.value) return
+  const tag = (ev.target as HTMLElement | null)?.tagName
+  const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+  if (ev.altKey && ev.code === 'KeyE') {
+    ev.preventDefault()
+    if (ev.shiftKey) {
+      toggleAllDetails()
+      return
+    }
+    const targetId =
+      hoveredSchemeId.value ?? selectedSchemeId.value ?? filteredSchemes.value[0]?.id ?? null
+    if (targetId !== null) {
+      toggleDetail(targetId)
+    }
+  } else if (!inInput && hoveredSchemeId.value !== null && ev.key.toLowerCase() === 'd') {
+    ev.preventDefault()
+    toggleDetail(hoveredSchemeId.value)
+  }
 }
 
 async function loadPeersOnce() {
@@ -223,10 +288,7 @@ async function submitModal() {
         visibility: formVisibility.value,
         shared_user_ids: formVisibility.value === 'shared' ? formSharedUserIds.value : [],
       })
-      emit(
-        'toast',
-        `已更新方案「${res.data.name}」共享状态为：${visibilityLabel(res.data.visibility)}`,
-      )
+      emit('toast', `已更新方案「${res.data.name}」共享状态为：${visibilityLabel(res.data.visibility)}`)
     } else if (modalMode.value === 'edit' && editingSchemeId.value) {
       const res = await contentionApi.updateScheme(editingSchemeId.value, {
         name: formName.value.trim(),
@@ -241,7 +303,7 @@ async function submitModal() {
         visibility: formVisibility.value,
         shared_user_ids: formVisibility.value === 'shared' ? formSharedUserIds.value : [],
       })
-      emit('toast', `已保存争用方案「${res.data.name}」（${visibilityLabel(res.data.visibility)}）`)
+      emit('toast', `已保存争用方案「${res.data.name}」`)
     } else {
       const res = await contentionApi.createScheme({
         name: formName.value.trim(),
@@ -256,10 +318,7 @@ async function submitModal() {
         visibility: formVisibility.value,
         shared_user_ids: formVisibility.value === 'shared' ? formSharedUserIds.value : [],
       })
-      emit(
-        'toast',
-        `已将方案「${res.data.name}」保存至平台（${visibilityLabel(res.data.visibility)}）`,
-      )
+      emit('toast', `已将方案「${res.data.name}」保存至平台`)
     }
     modalOpen.value = false
     await refreshSchemes()
@@ -271,6 +330,7 @@ async function submitModal() {
 }
 
 async function handleApplyScheme(sc: ContentionSchemeItem) {
+  selectedSchemeId.value = sc.id
   contentionApi.markSchemeUsed(sc.id).catch(() => {})
   sc.use_count = (sc.use_count || 0) + 1
   if (sc.scheme_type === 'suite') {
@@ -289,6 +349,7 @@ async function handleApplyScheme(sc: ContentionSchemeItem) {
 }
 
 function handleEnqueueSuite(sc: ContentionSchemeItem) {
+  selectedSchemeId.value = sc.id
   contentionApi.markSchemeUsed(sc.id).catch(() => {})
   if (sc.scheme_type === 'suite') {
     const rawCfgs = sc.payload.configs || []
@@ -318,7 +379,7 @@ function handleEnqueueSuite(sc: ContentionSchemeItem) {
 async function handleCloneScheme(sc: ContentionSchemeItem) {
   try {
     const res = await contentionApi.cloneScheme(sc.id)
-    emit('toast', `已克隆为您的私有方案：「${res.data.name}」，可自由编辑或再次分享`)
+    emit('toast', `已克隆为您的私有方案：「${res.data.name}」`)
     await refreshSchemes()
   } catch (err: any) {
     errMsg.value = `克隆失败：${err.response?.data?.detail || err.message}`
@@ -351,6 +412,11 @@ async function handleDeleteScheme(sc: ContentionSchemeItem) {
 
 onMounted(() => {
   refreshSchemes()
+  window.addEventListener('keydown', onKeydown)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown)
 })
 
 defineExpose({
@@ -361,54 +427,28 @@ defineExpose({
 
 <template>
   <div>
-    <!-- 按需展开的平台与个人争用方案库抽屉（默认折叠，零首屏干扰） -->
-    <div v-if="expanded" class="scheme-drawer card">
+    <!-- 按需展开的层级化争用方案库（默认仅展示方案名；悬停看概括；点 ▸ 或按 Alt+E 展开完整详情） -->
+    <div v-if="expanded" class="scheme-drawer">
       <div class="sd-toolbar">
-        <div class="sd-scopes">
-          <button
-            type="button"
-            :class="{ active: activeScope === 'all' }"
-            @click="activeScope = 'all'"
-          >
-            全部可见 ({{ counts.all }})
-          </button>
-          <button
-            type="button"
-            :class="{ active: activeScope === 'platform' }"
-            @click="activeScope = 'platform'"
-          >
-            全平台共享 ({{ counts.platform }})
-          </button>
-          <button
-            type="button"
-            :class="{ active: activeScope === 'shared_to_me' }"
-            @click="activeScope = 'shared_to_me'"
-          >
-            队友分享给我 ({{ counts.shared_to_me }})
-          </button>
-          <button
-            type="button"
-            :class="{ active: activeScope === 'mine' }"
-            @click="activeScope = 'mine'"
-          >
-            我的方案 ({{ counts.mine }})
-          </button>
+        <div class="sd-title-area">
+          <strong>争用方案库</strong>
+          <span class="sd-hint">
+            指向悬停看概括 · 点击 <code>▸</code> 或按 <kbd>Alt+E</kbd> 展开详情（<kbd>Alt+Shift+E</kbd> 全部展开/收起）
+          </span>
         </div>
 
         <div class="sd-right">
           <input
             v-model="keyword"
             class="sd-search"
-            placeholder="搜索方案名 / 原语 / 标签 / 作者..."
+            placeholder="检索方案名..."
           />
-          <button type="button" class="sd-btn" @click="refreshSchemes">
-            {{ loading ? '同步中...' : '刷新' }}
-          </button>
+          <button type="button" class="sd-btn" @click="toggleAllDetails">展开/收起全部</button>
           <button type="button" class="sd-btn primary" @click="emit('request-save-current')">
-            + 保存当前配置为方案
+            + 保存当前为方案
           </button>
           <button type="button" class="sd-btn" @click="emit('update:expanded', false)">
-            收起
+            关闭
           </button>
         </div>
       </div>
@@ -418,133 +458,174 @@ defineExpose({
         <button type="button" @click="errMsg = ''">✕</button>
       </div>
 
-      <div v-if="filteredSchemes.length === 0" class="sd-empty">
-        当前分类下暂无争用方案，可点击右上角「+ 保存当前配置为方案」创建并分享给队友或全平台。
-      </div>
+      <!-- 左树右列：清晰两级分类菜单 + 极简纯方案名列表 -->
+      <div class="sd-body">
+        <aside class="sd-tree">
+          <div class="sdt-sec-lbl">一级 · 来源范围</div>
+          <button
+            type="button"
+            class="sdt-l1"
+            :class="{ active: activeScope === 'all' }"
+            @click="activeScope = 'all'"
+          >
+            <span>全部方案</span>
+            <small>{{ counts.all }}</small>
+          </button>
+          <button
+            type="button"
+            class="sdt-l1"
+            :class="{ active: activeScope === 'mine' }"
+            @click="activeScope = 'mine'"
+          >
+            <span>我的私有方案</span>
+            <small>{{ counts.mine }}</small>
+          </button>
+          <button
+            type="button"
+            class="sdt-l1"
+            :class="{ active: activeScope === 'shared_to_me' }"
+            @click="activeScope = 'shared_to_me'"
+          >
+            <span>团队共享给我</span>
+            <small>{{ counts.shared_to_me }}</small>
+          </button>
+          <button
+            type="button"
+            class="sdt-l1"
+            :class="{ active: activeScope === 'platform' }"
+            @click="activeScope = 'platform'"
+          >
+            <span>全平台公开库</span>
+            <small>{{ counts.platform }}</small>
+          </button>
 
-      <div v-else class="sd-grid">
-        <div
-          v-for="sc in filteredSchemes"
-          :key="sc.id"
-          class="sc-card rvs-tip-host"
-          :class="sc.visibility"
-        >
-          <div class="sc-top">
-            <span class="vis-pill" :class="sc.visibility">{{ visibilityLabel(sc.visibility) }}</span>
-            <span class="kind-pill">
-              {{ sc.scheme_type === 'suite' ? `${sc.config_count}组套件` : '单组配置' }}
-            </span>
-            <strong class="sc-name">{{ sc.name }}</strong>
-            <span class="rvs-info-dot">逐核详情</span>
+          <div class="sdt-sec-lbl sub">二级 · 方案形态</div>
+          <div class="sdt-l2-rail">
+            <button
+              type="button"
+              class="sdt-l2"
+              :class="{ active: activeKindFilter === 'all' }"
+              @click="activeKindFilter = 'all'"
+            >
+              全部形态 ({{ kindCountsInScope.all }})
+            </button>
+            <button
+              type="button"
+              class="sdt-l2"
+              :class="{ active: activeKindFilter === 'single' }"
+              @click="activeKindFilter = 'single'"
+            >
+              单组逐核配置 ({{ kindCountsInScope.single }})
+            </button>
+            <button
+              type="button"
+              class="sdt-l2"
+              :class="{ active: activeKindFilter === 'suite' }"
+              @click="activeKindFilter = 'suite'"
+            >
+              多组批量套件 ({{ kindCountsInScope.suite }})
+            </button>
+          </div>
+        </aside>
+
+        <div class="sd-list-wrap">
+          <div v-if="filteredSchemes.length === 0" class="sd-empty">
+            当前分类下暂无方案，可点击右上角「+ 保存当前为方案」创建。
           </div>
 
-          <div class="sc-meta-line">
-            <span class="sc-sum">{{ sc.summary_line }}</span>
-          </div>
-
-          <div class="sc-foot">
-            <span class="sc-author">
-              作者: {{ sc.owner_name }}
-              <template v-if="sc.visibility === 'shared' && sc.shared_users.length">
-                · 共享给 {{ sc.shared_users.length }} 人
-              </template>
-              <template v-if="sc.use_count > 0"> · 复用 {{ sc.use_count }} 次</template>
-            </span>
-
-            <div class="sc-actions">
-              <button
-                v-if="sc.scheme_type === 'single'"
-                type="button"
-                class="sc-act primary"
+          <div v-else class="sd-clean-list">
+            <div
+              v-for="sc in filteredSchemes"
+              :key="sc.id"
+              class="sc-row-card"
+              :class="{
+                selected: selectedSchemeId === sc.id,
+                open: !!expandedIds[sc.id],
+              }"
+              @mouseenter="hoveredSchemeId = sc.id"
+              @mouseleave="hoveredSchemeId = hoveredSchemeId === sc.id ? null : hoveredSchemeId"
+            >
+              <!-- 默认静止态：仅展示方案名 + 右侧展开键（悬停弹出精炼概括气泡） -->
+              <div
+                class="sc-name-bar"
+                :data-hover-tip="expandedIds[sc.id] ? undefined : buildHoverBrief(sc)"
+                data-hover-pos="left"
                 @click="handleApplyScheme(sc)"
               >
-                载入实验台
-              </button>
-              <button
-                type="button"
-                class="sc-act"
-                :class="{ primary: sc.scheme_type === 'suite' }"
-                @click="handleEnqueueSuite(sc)"
-              >
-                {{ sc.scheme_type === 'suite' ? `导入批跑 (${sc.config_count})` : '+批跑' }}
-              </button>
+                <span class="sc-dot" :class="sc.scheme_type"></span>
+                <span class="sc-only-name">{{ sc.name }}</span>
 
-              <template v-if="sc.can_manage">
-                <button
-                  type="button"
-                  class="sc-act"
-                  title="修改共享对象或发布到全平台"
-                  @click="openShareOrEditModal(sc, true)"
-                >
-                  分享/权限
-                </button>
-                <button
-                  v-if="sc.visibility !== 'platform'"
-                  type="button"
-                  class="sc-act pub"
-                  title="一键公开到全平台争用方案库"
-                  @click="handleQuickPublishPlatform(sc)"
-                >
-                  发至全平台
-                </button>
-                <button
-                  type="button"
-                  class="sc-act"
-                  title="修改方案名称、说明或标签"
-                  @click="openShareOrEditModal(sc, false)"
-                >
-                  编辑
-                </button>
-                <button
-                  type="button"
-                  class="sc-act danger"
-                  @click="handleDeleteScheme(sc)"
-                >
-                  删除
-                </button>
-              </template>
-              <button
-                v-else
-                type="button"
-                class="sc-act"
-                title="复制一份到我的方案以便二次修改"
-                @click="handleCloneScheme(sc)"
-              >
-                克隆副本
-              </button>
-            </div>
-          </div>
+                <div class="sc-bar-right" @click.stop>
+                  <button
+                    type="button"
+                    class="sc-apply-link"
+                    @click="handleApplyScheme(sc)"
+                  >
+                    {{ sc.scheme_type === 'suite' ? '导入批跑' : '载入' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="sc-expand-btn"
+                    :title="expandedIds[sc.id] ? '收起详情 (Alt+E)' : '展开方案详细信息 (Alt+E)'"
+                    @click="toggleDetail(sc.id)"
+                  >
+                    {{ expandedIds[sc.id] ? '▾ 收起' : '▸ 详情' }}
+                  </button>
+                </div>
+              </div>
 
-          <!-- 鼠标悬停渐进披露浮层：完整逐核参数、说明、标签与共享对象 -->
-          <div class="rvs-tip-pop" style="width: 340px">
-            <strong>{{ sc.name }}（{{ visibilityLabel(sc.visibility) }}）</strong>
-            <div v-if="sc.description" style="margin-bottom: 6px; color: #334155">
-              {{ sc.description }}
-            </div>
-            <div
-              v-for="(ln, li) in sc.detail_lines"
-              :key="li"
-              style="font-family: Consolas, monospace; font-size: 11px; color: #475569; line-height: 1.48"
-            >
-              • {{ ln }}
-            </div>
-            <div class="rvs-tip-row" style="margin-top: 6px; padding-top: 5px; border-top: 1px solid #e2e8f0">
-              <span>参考环境</span>
-              <span>{{ sc.ref_cores }}核 · LLC {{ sc.ref_llc_kb }}KiB · {{ sc.rounds }}轮</span>
-            </div>
-            <div v-if="sc.tags.length" class="rvs-tip-row">
-              <span>标签</span>
-              <span>{{ sc.tags.join(' / ') }}</span>
-            </div>
-            <div v-if="sc.visibility === 'shared'" class="rvs-tip-row">
-              <span>定向分享给</span>
-              <span>
-                {{
-                  sc.shared_users.length
-                    ? sc.shared_users.map((u) => `${u.display_name}(@${u.username})`).join('、')
-                    : '未指定'
-                }}
-              </span>
+              <!-- 仅在点击「▸ 详情」或按下快捷键 Alt+E 后展开的完整详细信息与管理操作 -->
+              <div v-if="expandedIds[sc.id]" class="sc-detail-drawer">
+                <div class="sdd-meta">
+                  <span class="vis-pill" :class="sc.visibility">{{ visibilityLabel(sc.visibility) }}</span>
+                  <span class="kind-pill">
+                    {{ sc.scheme_type === 'suite' ? `${sc.config_count} 组套件` : `${sc.rounds} 轮单组配置` }}
+                  </span>
+                  <span>参考 {{ sc.ref_cores }}核 · LLC {{ sc.ref_llc_kb }}KiB</span>
+                  <span>作者: {{ sc.owner_name }}</span>
+                </div>
+
+                <p v-if="sc.description" class="sdd-desc">{{ sc.description }}</p>
+
+                <ul v-if="sc.detail_lines?.length" class="sdd-lines">
+                  <li v-for="(ln, li) in sc.detail_lines" :key="li">{{ ln }}</li>
+                </ul>
+                <div v-else class="sdd-sum">{{ sc.summary_line }}</div>
+
+                <div class="sdd-actions">
+                  <button
+                    v-if="sc.scheme_type === 'single'"
+                    type="button"
+                    class="sc-act"
+                    @click="handleEnqueueSuite(sc)"
+                  >
+                    + 加入批跑队列
+                  </button>
+
+                  <template v-if="sc.can_manage">
+                    <button type="button" class="sc-act" @click="openShareOrEditModal(sc, true)">
+                      分享/权限
+                    </button>
+                    <button
+                      v-if="sc.visibility !== 'platform'"
+                      type="button"
+                      class="sc-act"
+                      @click="handleQuickPublishPlatform(sc)"
+                    >
+                      发布至全平台
+                    </button>
+                    <button type="button" class="sc-act" @click="openShareOrEditModal(sc, false)">
+                      编辑
+                    </button>
+                    <button type="button" class="sc-act danger" @click="handleDeleteScheme(sc)">
+                      删除
+                    </button>
+                  </template>
+                  <button v-else type="button" class="sc-act" @click="handleCloneScheme(sc)">
+                    克隆副本
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -560,10 +641,10 @@ defineExpose({
               modalMode === 'share_only'
                 ? `分享与发布设置 — ${formName}`
                 : modalMode === 'edit'
-                  ? '编辑争用方案与共享范围'
+                  ? '编辑争用方案'
                   : formType === 'suite'
-                    ? '保存多组争用测试套件至平台'
-                    : '保存自定义争用方案至平台'
+                    ? '保存多组争用测试套件'
+                    : '保存自定义争用方案'
             }}
           </h3>
           <button type="button" class="sm-close" @click="modalOpen = false">✕</button>
@@ -574,22 +655,22 @@ defineExpose({
             <label>方案名称 *</label>
             <input
               v-model="formName"
-              placeholder="如: Cortex-A72 三核未饱和 Cache+Row+TLB 异构诊断方案"
+              placeholder="如: 三核异构(LLC+行缓冲+TLB)并发"
             />
           </div>
 
           <div class="sm-row-2">
             <div class="sm-field">
               <label>分类标签（逗号分隔，选填）</label>
-              <input v-model="formTags" placeholder="如: 异构三通道, 防饱和掩蔽, RPi4" />
+              <input v-model="formTags" placeholder="如: 异构三通道, 防饱和掩蔽" />
             </div>
             <div class="sm-field">
               <label>配置形态</label>
               <input
                 :value="
                   formType === 'suite'
-                    ? `多组争用测试套件 (${formPayload.configs?.length || 0} 组配置)`
-                    : `单组逐核争用方案 (参考 LLC ${formRefLlcKb}KiB · ${formRounds}轮)`
+                    ? `多组测试套件 (${formPayload.configs?.length || 0} 组)`
+                    : `单组逐核配置 (LLC ${formRefLlcKb}KiB · ${formRounds}轮)`
                 "
                 disabled
               />
@@ -597,16 +678,15 @@ defineExpose({
           </div>
 
           <div class="sm-field">
-            <label>方案设计说明与适用场景（选填，将展示在悬停详情卡中）</label>
+            <label>方案说明（选填，展开详情时展示）</label>
             <textarea
               v-model="formDesc"
               rows="2"
-              placeholder="简要记录该方案施压的共享存储通道、参数设定依据或适用被测程序..."
+              placeholder="简要记录施压共享通道或适用场景..."
             ></textarea>
           </div>
         </template>
 
-        <!-- 三级保存与共享范围选择 -->
         <div class="sm-field">
           <label>保存与平台共享范围</label>
           <div class="vis-selector">
@@ -617,7 +697,7 @@ defineExpose({
               @click="formVisibility = 'private'"
             >
               <strong>仅自己保存（私有）</strong>
-              <span>保存在我的个人方案库中，仅本人可见与随时复用</span>
+              <span>保存在个人方案库中</span>
             </button>
 
             <button
@@ -626,8 +706,8 @@ defineExpose({
               :class="{ active: formVisibility === 'shared' }"
               @click="formVisibility = 'shared'"
             >
-              <strong>定向分享给指定成员</strong>
-              <span>勾选特定实验室队友，对方可在「分享给我」中一键载入或克隆</span>
+              <strong>定向分享给成员</strong>
+              <span>勾选特定实验室队友可见</span>
             </button>
 
             <button
@@ -636,33 +716,18 @@ defineExpose({
               :class="{ active: formVisibility === 'platform' }"
               @click="formVisibility = 'platform'"
             >
-              <strong>发布到整个平台（全员公开）</strong>
-              <span>上传至平台公共争用方案库，所有登录成员均可直接使用与复现</span>
+              <strong>发布到整个平台</strong>
+              <span>所有登录成员均可直接复用</span>
             </button>
           </div>
         </div>
 
-        <!-- 定向分享成员勾选区 -->
         <div v-if="formVisibility === 'shared'" class="peer-picker-box">
           <div class="pp-hd">
-            <span>选择要分享的团队成员（已选 {{ formSharedUserIds.length }} 人）：</span>
-            <button
-              v-if="availableTeammates.length > 0"
-              type="button"
-              class="sd-btn"
-              @click="
-                formSharedUserIds =
-                  formSharedUserIds.length === availableTeammates.length
-                    ? []
-                    : availableTeammates.map((u) => u.id)
-              "
-            >
-              {{ formSharedUserIds.length === availableTeammates.length ? '清空选择' : '全选成员' }}
-            </button>
+            <span>选择分享成员（已选 {{ formSharedUserIds.length }} 人）：</span>
           </div>
-
           <div v-if="availableTeammates.length === 0" class="pp-empty">
-            当前平台除您之外暂无其他已注册成员。其他同学在登录页注册账号后即可在此勾选定向分享；或直接选择上方「发布到整个平台」。
+            暂无其他已注册成员，可直接选择「发布到整个平台」。
           </div>
           <div v-else class="pp-list">
             <label
@@ -687,15 +752,7 @@ defineExpose({
         <div class="sm-foot">
           <button type="button" class="sd-btn" @click="modalOpen = false">取消</button>
           <button type="button" class="sd-btn primary" :disabled="saving" @click="submitModal">
-            {{
-              saving
-                ? '正在保存...'
-                : formVisibility === 'platform'
-                  ? '保存并发布至全平台'
-                  : formVisibility === 'shared'
-                    ? '保存并分享给所选成员'
-                    : '保存至我的方案库'
-            }}
+            {{ saving ? '正在保存...' : '确认保存' }}
           </button>
         </div>
       </div>
@@ -705,12 +762,10 @@ defineExpose({
 
 <style scoped>
 .scheme-drawer {
-  background: #f7f9fb;
-  border: 1px solid #c5cfdc;
+  background: var(--rvs-bg-panel);
+  border-bottom: 1px solid var(--rvs-border);
   border-top: 2px solid var(--rvs-accent);
-  border-radius: 3px;
-  padding: 12px 14px;
-  margin-bottom: 12px;
+  padding: 10px 16px 12px 16px;
 }
 
 .sd-toolbar {
@@ -719,37 +774,34 @@ defineExpose({
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  padding-bottom: 10px;
-  border-bottom: 1px solid #dfe5ee;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rvs-border);
   margin-bottom: 10px;
 }
 
-.sd-scopes {
+.sd-title-area {
   display: flex;
-  gap: 5px;
+  align-items: center;
+  gap: 10px;
   flex-wrap: wrap;
 }
-
-.sd-scopes button {
-  background: #ffffff;
-  border: 1px solid #c4cdd9;
-  color: #364152;
-  padding: 4px 10px;
-  border-radius: 2px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
+.sd-title-area strong {
+  font-size: 13.5px;
+  color: var(--rvs-text-main);
 }
-
-.sd-scopes button:hover {
-  border-color: var(--rvs-accent);
-  background: #eef3f8;
+.sd-hint {
+  font-size: 11.5px;
+  color: var(--rvs-text-muted);
 }
-
-.sd-scopes button.active {
-  background: var(--rvs-accent);
-  border-color: var(--rvs-accent);
-  color: #ffffff;
+.sd-hint kbd,
+.sd-hint code {
+  font-family: 'Consolas', monospace;
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border-strong);
+  color: var(--rvs-accent);
 }
 
 .sd-right {
@@ -758,408 +810,432 @@ defineExpose({
   gap: 6px;
   flex-wrap: wrap;
 }
-
 .sd-search {
   padding: 4px 9px;
-  border: 1px solid #c4cdd9;
-  border-radius: 2px;
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 4px;
   font-size: 12px;
-  min-width: 210px;
-  background: #ffffff;
-  color: #0f172a;
+  width: 170px;
+  background: var(--rvs-bg-panel);
+  color: var(--rvs-text-main);
 }
-
 .sd-btn {
-  background: #ffffff;
-  border: 1px solid #bcc6d4;
-  color: #1f2937;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border-strong);
+  color: var(--rvs-text-main);
   padding: 4px 10px;
-  border-radius: 2px;
+  border-radius: 4px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  white-space: nowrap;
 }
-
-.sd-btn:hover:not(:disabled) {
-  background: #eef2f6;
+.sd-btn:hover {
   border-color: var(--rvs-accent);
+  color: var(--rvs-accent);
 }
-
 .sd-btn.primary {
   background: var(--rvs-accent);
   border-color: var(--rvs-accent);
   color: #ffffff;
 }
 
-.sd-btn.primary:hover:not(:disabled) {
-  background: #1e3a5f;
-}
-
 .sd-err {
-  background: #fef2f2;
-  border: 1px solid #fca5a5;
-  color: #991b1b;
+  background: var(--rvs-danger-bg);
+  color: var(--rvs-danger);
+  border: 1px solid var(--rvs-danger);
   padding: 6px 10px;
-  border-radius: 2px;
+  border-radius: 4px;
   font-size: 12px;
   margin-bottom: 8px;
   display: flex;
   justify-content: space-between;
 }
 
-.sd-err button {
-  background: none;
-  border: none;
-  color: inherit;
-  cursor: pointer;
-}
-
-.sd-empty {
-  padding: 18px 12px;
-  text-align: center;
-  font-size: 12.5px;
-  color: #64748b;
-  background: #ffffff;
-  border: 1px dashed #cbd5e1;
-  border-radius: 2px;
-}
-
-.sd-grid {
+.sd-body {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 9px;
-  overflow: visible;
+  grid-template-columns: 186px 1fr;
+  gap: 14px;
+  align-items: start;
 }
-
-@media (max-width: 1100px) {
-  .sd-grid {
+@media (max-width: 760px) {
+  .sd-body {
     grid-template-columns: 1fr;
   }
 }
 
-.sc-card {
-  min-width: 0;
-  background: #ffffff;
-  border: 1px solid #cfd7e3;
-  border-left: 3px solid #64748b;
-  border-radius: 2px;
-  padding: 9px 11px;
+.sd-tree {
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border);
+  border-radius: 5px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  overflow: visible;
+  gap: 3px;
 }
-
-.sc-card.platform {
-  border-left-color: var(--rvs-accent);
-}
-
-.sc-card.shared {
-  border-left-color: #876240;
-}
-
-.sc-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.vis-pill {
+.sdt-sec-lbl {
   font-size: 10.5px;
   font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 2px;
-  background: #e8ecf2;
-  color: #475569;
+  color: var(--rvs-text-muted);
+  padding: 2px 6px 4px 6px;
 }
-
-.vis-pill.platform {
-  background: #e6eef8;
-  color: var(--rvs-accent);
-  border: 1px solid #bfd0e6;
+.sdt-sec-lbl.sub {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--rvs-border);
 }
-
-.vis-pill.shared {
-  background: #f5efe6;
-  color: #7c5832;
-  border: 1px solid #decbb2;
-}
-
-.kind-pill {
-  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
-  font-size: 10.5px;
+.sdt-l1 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--rvs-text-main);
+  font-size: 12px;
   font-weight: 600;
-  padding: 1px 5px;
-  border-radius: 2px;
-  background: #f1f5f9;
-  border: 1px solid #d5dde7;
-  color: #334155;
+  cursor: pointer;
+  text-align: left;
 }
-
-.sc-name {
-  font-size: 13px;
-  color: #0f172a;
-  flex: 1;
-  min-width: 140px;
+.sdt-l1:hover {
+  background: var(--rvs-bg-panel);
 }
-
-.sc-meta-line {
-  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+.sdt-l1.active {
+  background: var(--rvs-accent);
+  color: #ffffff;
+}
+.sdt-l1 small {
+  font-family: 'Consolas', monospace;
   font-size: 11px;
-  color: #526071;
+  opacity: 0.85;
+}
+.sdt-l2-rail {
+  margin-left: 8px;
+  padding-left: 8px;
+  border-left: 1.5px solid var(--rvs-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sdt-l2 {
+  border: none;
+  background: transparent;
+  color: var(--rvs-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 7px;
+  border-radius: 3px;
+  text-align: left;
+  cursor: pointer;
+}
+.sdt-l2:hover {
+  color: var(--rvs-accent);
+}
+.sdt-l2.active {
+  background: var(--rvs-accent-soft);
+  color: var(--rvs-accent);
+  font-weight: 700;
+}
+
+.sd-empty {
+  padding: 18px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--rvs-text-muted);
+  border: 1px dashed var(--rvs-border);
+  border-radius: 5px;
+}
+
+/* 纯名称列表（双列紧凑排列，每项仅占一行名称） */
+.sd-clean-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 7px;
+  align-items: start;
+}
+
+.sc-row-card {
+  border: 1px solid var(--rvs-border);
+  border-radius: 5px;
+  background: var(--rvs-bg-panel);
+  transition: border-color 0.12s;
+}
+.sc-row-card:hover {
+  border-color: var(--rvs-accent-bright);
+}
+.sc-row-card.selected {
+  border-color: var(--rvs-accent);
+  background: var(--rvs-accent-soft);
+}
+.sc-row-card.open {
+  grid-column: 1 / -1;
+  border-color: var(--rvs-accent);
+}
+
+.sc-name-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+.sc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--rvs-accent);
+  flex-shrink: 0;
+}
+.sc-dot.suite {
+  background: var(--rvs-contention);
+}
+.sc-only-name {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rvs-text-main);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.sc-foot {
+.sc-bar-right {
   display: flex;
-  justify-content: space-between;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.sc-apply-link {
+  border: 1px solid var(--rvs-accent-border);
+  background: var(--rvs-accent-soft);
+  color: var(--rvs-accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.sc-apply-link:hover {
+  background: var(--rvs-accent);
+  color: #ffffff;
+}
+.sc-expand-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--rvs-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.sc-expand-btn:hover {
+  background: var(--rvs-bg-sub);
+  color: var(--rvs-accent);
+}
+
+.sc-detail-drawer {
+  border-top: 1px dashed var(--rvs-border);
+  padding: 9px 12px 10px 12px;
+  background: var(--rvs-bg-sub);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+}
+.sdd-meta {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-  padding-top: 4px;
-  border-top: 1px solid #eef2f6;
+  font-size: 11.5px;
+  color: var(--rvs-text-muted);
 }
-
-.sc-author {
+.vis-pill,
+.kind-pill {
+  padding: 1px 6px;
+  border-radius: 3px;
   font-size: 11px;
-  color: #64748b;
+  font-weight: 700;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
+  color: var(--rvs-text-main);
 }
-
-.sc-actions {
+.vis-pill.platform {
+  background: var(--rvs-ok-bg);
+  color: var(--rvs-ok);
+  border-color: var(--rvs-ok);
+}
+.sdd-desc {
+  color: var(--rvs-text-main);
+  line-height: 1.45;
+}
+.sdd-lines {
+  margin: 0;
+  padding-left: 16px;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 11.5px;
+  color: var(--rvs-text-muted);
+  line-height: 1.5;
+}
+.sdd-sum {
+  font-family: 'Consolas', monospace;
+  font-size: 11.5px;
+  color: var(--rvs-text-muted);
+}
+.sdd-actions {
   display: flex;
-  gap: 4px;
   flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
 }
-
 .sc-act {
-  background: #f8fafc;
-  border: 1px solid #cbd5e1;
-  color: #1e293b;
-  padding: 2px 8px;
-  border-radius: 2px;
-  font-size: 11px;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border-strong);
+  color: var(--rvs-text-main);
+  padding: 3px 9px;
+  border-radius: 3px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
 }
-
 .sc-act:hover {
-  background: #e8eef5;
   border-color: var(--rvs-accent);
+  color: var(--rvs-accent);
 }
-
-.sc-act.primary {
-  background: var(--rvs-accent);
-  border-color: var(--rvs-accent);
-  color: #ffffff;
-}
-
-.sc-act.pub {
-  background: #ebf3f1;
-  border-color: #b7d1cb;
-  color: #2d5e56;
-}
-
 .sc-act.danger {
-  color: #991b1b;
-  border-color: #f3c2c2;
-  background: #fff8f8;
+  color: var(--rvs-danger);
 }
 
-/* 保存与分享弹窗 */
+/* Modal 样式 */
 .sm-mask {
   position: fixed;
   inset: 0;
   background: rgba(15, 23, 42, 0.45);
+  z-index: 950;
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1200;
+  padding: 14px;
 }
-
 .sm-dialog {
-  background: #ffffff;
-  border: 1px solid #94a3b8;
-  border-top: 3px solid var(--rvs-accent);
-  border-radius: 3px;
-  width: 620px;
-  max-width: 94vw;
+  width: min(560px, 95vw);
   max-height: 88vh;
   overflow-y: auto;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border-strong);
+  border-top: 3px solid var(--rvs-accent);
+  border-radius: 6px;
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 11px;
 }
-
 .sm-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-bottom: 8px;
-  border-bottom: 1px solid #e2e8f0;
 }
-
 .sm-head h3 {
-  font-size: 14.5px;
-  color: #0f172a;
-  margin: 0;
+  font-size: 15px;
+  color: var(--rvs-text-main);
 }
-
 .sm-close {
-  background: none;
   border: none;
+  background: transparent;
   font-size: 16px;
-  color: #64748b;
+  color: var(--rvs-text-muted);
   cursor: pointer;
 }
-
-.sm-row-2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
 .sm-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
-
 .sm-field label {
   font-size: 12px;
   font-weight: 700;
-  color: #334155;
+  color: var(--rvs-text-main);
 }
-
 .sm-field input,
 .sm-field textarea {
-  padding: 6px 9px;
-  border: 1px solid #cbd5e1;
-  border-radius: 2px;
+  padding: 7px 9px;
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 4px;
   font-size: 12.5px;
-  color: #0f172a;
-  font-family: inherit;
+  background: var(--rvs-bg-panel);
+  color: var(--rvs-text-main);
 }
-
-.sm-field input:disabled {
-  background: #f1f5f9;
-  color: #64748b;
+.sm-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
 }
-
 .vis-selector {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  gap: 7px;
 }
-
-@media (max-width: 640px) {
-  .sm-row-2,
-  .vis-selector {
-    grid-template-columns: 1fr;
-  }
-}
-
 .vis-opt {
-  background: #f8fafc;
-  border: 1px solid #cbd5e1;
-  border-radius: 2px;
-  padding: 8px 10px;
   text-align: left;
+  padding: 8px;
+  border: 1px solid var(--rvs-border);
+  border-radius: 4px;
+  background: var(--rvs-bg-sub);
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
-
+.vis-opt.active {
+  border: 2px solid var(--rvs-accent);
+  background: var(--rvs-accent-soft);
+}
 .vis-opt strong {
   font-size: 12px;
-  color: #0f172a;
+  color: var(--rvs-text-main);
 }
-
 .vis-opt span {
-  font-size: 11px;
-  color: #64748b;
-  line-height: 1.4;
+  font-size: 10.5px;
+  color: var(--rvs-text-muted);
 }
-
-.vis-opt.active {
-  background: #eaeff6;
-  border-color: var(--rvs-accent);
-  border-top: 2px solid var(--rvs-accent);
-}
-
 .peer-picker-box {
-  background: #f8fafc;
-  border: 1px solid #cfd7e3;
-  border-radius: 2px;
-  padding: 9px 11px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border);
+  border-radius: 4px;
+  padding: 8px 10px;
 }
-
 .pp-hd {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
   font-size: 12px;
-  font-weight: 700;
-  color: #334155;
+  margin-bottom: 6px;
 }
-
 .pp-empty {
   font-size: 11.5px;
-  color: #64748b;
-  line-height: 1.45;
+  color: var(--rvs-text-muted);
 }
-
 .pp-list {
   display: flex;
-  gap: 7px;
   flex-wrap: wrap;
+  gap: 8px;
 }
-
 .pp-item {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  padding: 4px 9px;
-  border-radius: 2px;
   font-size: 12px;
-  cursor: pointer;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
 }
-
-.pp-item.checked {
-  background: #eaeff6;
-  border-color: var(--rvs-accent);
-}
-
-.pp-item small {
-  color: #64748b;
-  font-family: 'Consolas', monospace;
-}
-
 .sm-err {
-  color: #991b1b;
-  background: #fef2f2;
-  border: 1px solid #fca5a5;
-  padding: 6px 9px;
-  border-radius: 2px;
+  color: var(--rvs-danger);
   font-size: 12px;
-  margin: 0;
 }
-
 .sm-foot {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
   padding-top: 6px;
-  border-top: 1px solid #e2e8f0;
 }
 </style>

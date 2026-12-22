@@ -31,7 +31,7 @@ const activePreset = computed(
         <div>
           <h3>实验室界面设计与配色方案中心（6 套工程配色 × 3 档排版密度 · 点击即刻全局生效）</h3>
           <p>
-            已默认启用你提供的五阶晴空钴蓝（<code>#0154d0</code> → <code>#ebf3ff</code>）现代科研亮色方案，你可随时实时对比切换不同顶栏风格、纸感护眼底色或机房示波器暗色模式。
+            当前已默认启用<strong>青松墨绿 · 长时护眼实验室</strong>（<code>#0f5c4d</code> → <code>#eaf7f4</code> 低蓝光护眼方案），你可随时一键切换其他科研或工控配色。
           </p>
         </div>
         <button type="button" class="tdm-close" @click="emit('update:open', false)">✕</button>

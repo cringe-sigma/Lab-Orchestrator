@@ -35,9 +35,64 @@ export interface LabDensityPreset {
 
 export const LAB_THEMES: LabThemePreset[] = [
   {
+    id: 'pine_ergonomic',
+    name: '青松墨绿 · 长时护眼实验室',
+    badge: '默认启用 · 低蓝光久看不累',
+    topbarStyle: 'light',
+    positioning: '微暖纸灰绿底 + 松石青主色 + 暖琥珀争用对比',
+    designNote:
+      '大幅压低屏幕短波蓝光刺激，连续数小时核对 C/ARM64 汇编 CFG 控制流图与尾延迟分位数表格时视觉疲劳感最低。',
+    swatches: [
+      { role: '更暗', hex: '#0f5c4d', usage: '主按钮 / 标题强调' },
+      { role: '暗', hex: '#14846e', usage: '活跃控件 / 基线曲线' },
+      { role: '基色', hex: '#4fb39e', usage: '辅助图形与焦点框' },
+      { role: '亮', hex: '#b5e4d9', usage: '柔和选中边框' },
+      { role: '更亮', hex: '#eaf7f4', usage: '护眼选中浅底' },
+    ],
+    tokens: {
+      '--rvs-ramp-darker': '#0f5c4d',
+      '--rvs-ramp-dark': '#14846e',
+      '--rvs-ramp-base': '#4fb39e',
+      '--rvs-ramp-light': '#b5e4d9',
+      '--rvs-ramp-lighter': '#eaf7f4',
+      '--rvs-bg-canvas': '#f2f5f3',
+      '--rvs-bg-panel': '#fcfefd',
+      '--rvs-bg-sub': '#ebf1ef',
+      '--rvs-bg-sidebar': '#f7faf9',
+      '--rvs-bg-titlebar': '#e3ece9',
+      '--rvs-bg-topbar': '#f9fcfa',
+      '--rvs-topbar-border': '#cddcd7',
+      '--rvs-topbar-text': '#142b26',
+      '--rvs-topbar-muted': '#4e6761',
+      '--rvs-topbar-btn-bg': '#eaf7f4',
+      '--rvs-topbar-btn-border': '#b5e4d9',
+      '--rvs-topbar-btn-text': '#0f5c4d',
+      '--rvs-border': '#cfddd8',
+      '--rvs-border-strong': '#b0c5be',
+      '--rvs-accent': '#0f5c4d',
+      '--rvs-accent-hover': '#0a473b',
+      '--rvs-accent-bright': '#14846e',
+      '--rvs-accent-mid': '#4fb39e',
+      '--rvs-accent-border': '#b5e4d9',
+      '--rvs-accent-soft': '#eaf7f4',
+      '--rvs-contention': '#c25e00',
+      '--rvs-contention-soft': '#fdf3e7',
+      '--rvs-text-main': '#162925',
+      '--rvs-text-muted': '#4f645f',
+      '--rvs-ok': '#157347',
+      '--rvs-ok-bg': '#e7f5ee',
+      '--rvs-warn': '#a16207',
+      '--rvs-warn-bg': '#fcf5e6',
+      '--rvs-danger': '#b9382c',
+      '--rvs-danger-bg': '#fbeee9',
+      '--rvs-card-shadow': '0 1px 2px rgba(15, 92, 77, 0.05)',
+      '--rvs-radius': '5px',
+    },
+  },
+  {
     id: 'cobalt_azure',
     name: '晴空钴蓝 · 现代科研亮色',
-    badge: '默认推荐 · 基于你的色卡',
+    badge: '高对比科研蓝',
     topbarStyle: 'light',
     positioning: '清爽纯白顶栏 + 冰蓝灰画布 + IEEE 经典蓝橙数据对比',
     designNote:
@@ -141,61 +196,6 @@ export const LAB_THEMES: LabThemePreset[] = [
       '--rvs-danger': '#be123c',
       '--rvs-danger-bg': '#fff0f3',
       '--rvs-card-shadow': '0 1px 3px rgba(3, 105, 161, 0.05)',
-      '--rvs-radius': '5px',
-    },
-  },
-  {
-    id: 'pine_ergonomic',
-    name: '青松墨绿 · 长时护眼实验室',
-    badge: '低蓝光久看不累',
-    topbarStyle: 'light',
-    positioning: '微暖纸灰绿底 + 松石青主色 + 暖琥珀争用对比',
-    designNote:
-      '大幅压低屏幕短波蓝光刺激，连续数小时核对 C/ARM64 汇编 CFG 控制流图与尾延迟分位数表格时视觉疲劳感最低。',
-    swatches: [
-      { role: '更暗', hex: '#0f5c4d', usage: '主按钮 / 标题强调' },
-      { role: '暗', hex: '#14846e', usage: '活跃控件 / 基线曲线' },
-      { role: '基色', hex: '#4fb39e', usage: '辅助图形与焦点框' },
-      { role: '亮', hex: '#b5e4d9', usage: '柔和选中边框' },
-      { role: '更亮', hex: '#eaf7f4', usage: '护眼选中浅底' },
-    ],
-    tokens: {
-      '--rvs-ramp-darker': '#0f5c4d',
-      '--rvs-ramp-dark': '#14846e',
-      '--rvs-ramp-base': '#4fb39e',
-      '--rvs-ramp-light': '#b5e4d9',
-      '--rvs-ramp-lighter': '#eaf7f4',
-      '--rvs-bg-canvas': '#f2f5f3',
-      '--rvs-bg-panel': '#fcfefd',
-      '--rvs-bg-sub': '#ebf1ef',
-      '--rvs-bg-sidebar': '#f7faf9',
-      '--rvs-bg-titlebar': '#e3ece9',
-      '--rvs-bg-topbar': '#f9fcfa',
-      '--rvs-topbar-border': '#cddcd7',
-      '--rvs-topbar-text': '#142b26',
-      '--rvs-topbar-muted': '#4e6761',
-      '--rvs-topbar-btn-bg': '#eaf7f4',
-      '--rvs-topbar-btn-border': '#b5e4d9',
-      '--rvs-topbar-btn-text': '#0f5c4d',
-      '--rvs-border': '#cfddd8',
-      '--rvs-border-strong': '#b0c5be',
-      '--rvs-accent': '#0f5c4d',
-      '--rvs-accent-hover': '#0a473b',
-      '--rvs-accent-bright': '#14846e',
-      '--rvs-accent-mid': '#4fb39e',
-      '--rvs-accent-border': '#b5e4d9',
-      '--rvs-accent-soft': '#eaf7f4',
-      '--rvs-contention': '#c25e00',
-      '--rvs-contention-soft': '#fdf3e7',
-      '--rvs-text-main': '#162925',
-      '--rvs-text-muted': '#4f645f',
-      '--rvs-ok': '#157347',
-      '--rvs-ok-bg': '#e7f5ee',
-      '--rvs-warn': '#a16207',
-      '--rvs-warn-bg': '#fcf5e6',
-      '--rvs-danger': '#b9382c',
-      '--rvs-danger-bg': '#fbeee9',
-      '--rvs-card-shadow': '0 1px 2px rgba(15, 92, 77, 0.05)',
       '--rvs-radius': '5px',
     },
   },
@@ -400,14 +400,14 @@ export const LAB_DENSITIES: LabDensityPreset[] = [
   },
 ]
 
-const THEME_STORAGE_KEY = 'lo_lab_theme_v1'
+const THEME_STORAGE_KEY = 'lo_lab_theme_v2'
 const DENSITY_STORAGE_KEY = 'lo_lab_density_v1'
 
 export function getSavedThemeId(): LabThemeId {
-  if (typeof localStorage === 'undefined') return 'cobalt_azure'
+  if (typeof localStorage === 'undefined') return 'pine_ergonomic'
   const raw = localStorage.getItem(THEME_STORAGE_KEY) as LabThemeId | null
   if (raw && LAB_THEMES.some((t) => t.id === raw)) return raw
-  return 'cobalt_azure'
+  return 'pine_ergonomic'
 }
 
 export function getSavedDensityId(): LabDensityId {

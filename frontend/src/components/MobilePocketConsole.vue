@@ -69,7 +69,24 @@ const expandedRunId = ref<number | null>(null)
 const expandedBatchId = ref<number | null>(null)
 const expandedTuneId = ref<number | null>(null)
 
-// 排期快捷预约状态
+// 手机端渐进披露：方案卡片默认仅展示名称，点击右侧 ▸ 或按 Alt+E 展开详情
+const expandedMobileKeys = ref<Record<string, boolean>>({})
+const hoveredMobileKey = ref<string | null>(null)
+
+function toggleMobileDetail(key: string) {
+  expandedMobileKeys.value = {
+    ...expandedMobileKeys.value,
+    [key]: !expandedMobileKeys.value[key],
+  }
+}
+
+function onMobileKeydown(ev: KeyboardEvent) {
+  if (ev.altKey && ev.code === 'KeyE' && hoveredMobileKey.value) {
+    ev.preventDefault()
+    toggleMobileDetail(hoveredMobileKey.value)
+  }
+}
+
 const bookingBusy = ref(false)
 
 let pollTimer: number | null = null
@@ -394,7 +411,7 @@ async function handleLaunchSelected() {
       if (sch.scheme_type === 'suite' && sch.payload.configs && sch.payload.configs.length > 0) {
         const progKeys = cPrograms.value.slice(0, 2).map((p) => p.key)
         const res = await contentionApi.startBatchJob({
-          name: `[手机触发] ${sch.name}`,
+          name: sch.name,
           board_id: boardId,
           program_keys: progKeys.length > 0 ? progKeys : ['bfs'],
           configs: sch.payload.configs,
@@ -474,7 +491,7 @@ async function handleLaunchSelected() {
       }
       const cleanPresetTitle = preset.name.split('(')[0].trim()
       const res = await contentionApi.startRun({
-        name: `${victimOpt.label} · ${cleanPresetTitle}`,
+        name: `${victimOpt.label}(C0) × ${cleanPresetTitle}`,
         board_id: boardId,
         rounds: selectedRounds.value,
         collect_pmu: true,
@@ -626,9 +643,11 @@ function handleLogout() {
 
 onMounted(() => {
   loadAll(false)
+  window.addEventListener('keydown', onMobileKeydown)
 })
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', onMobileKeydown)
   if (pollTimer !== null) {
     window.clearInterval(pollTimer)
     pollTimer = null
@@ -901,48 +920,48 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <!-- 分支 A：电脑端保存/团队共享的自定义方案 -->
+          <!-- 分支 A：电脑端保存/团队共享的自定义方案（默认仅展示方案名，点 ▸ 展开详情） -->
           <div v-if="schemeCategory === 'saved'" class="mpc-scheme-list">
             <div v-if="schemes.length === 0" class="mpc-empty">
-              暂未保存自定义方案，可先切到右侧「标准预设」直接一键运行，或在电脑端保存自定义方案。
+              暂未保存自定义方案，可先切到右侧「标准预设」直接一键运行。
             </div>
-            <button
+            <div
               v-for="sch in schemes"
               :key="sch.id"
-              type="button"
               class="mpc-scheme-btn"
               :class="{ selected: selectedSchemeId === sch.id }"
+              :title="sch.summary_line || sch.description"
+              @mouseenter="hoveredMobileKey = `sch:${sch.id}`"
+              @mouseleave="hoveredMobileKey = null"
               @click="selectedSchemeId = sch.id"
             >
               <div class="msb-head">
                 <strong>{{ sch.name }}</strong>
-                <span class="msb-tag">
-                  {{
-                    sch.scheme_type === 'suite'
-                      ? `批量套件 · ${sch.config_count}组`
-                      : sch.visibility === 'platform'
-                        ? '平台公开'
-                        : sch.is_owner
-                          ? '我的方案'
-                          : `${sch.owner_name}分享`
-                  }}
-                </span>
+                <button
+                  type="button"
+                  class="mpc-exp-btn"
+                  @click.stop="toggleMobileDetail(`sch:${sch.id}`)"
+                >
+                  {{ expandedMobileKeys[`sch:${sch.id}`] ? '▾ 收起' : '▸ 详情' }}
+                </button>
               </div>
-              <p v-if="sch.summary_line || sch.description" class="msb-desc">
-                {{ sch.summary_line || sch.description }}
-              </p>
-              <div class="msb-chips">
-                <span v-for="ch in (sch.channels || []).slice(0, 4)" :key="ch" class="msb-chip">
-                  {{ ch }}
-                </span>
-                <span class="msb-chip muted">{{ sch.active_cores }} 干扰核</span>
-              </div>
-            </button>
+              <template v-if="expandedMobileKeys[`sch:${sch.id}`]">
+                <p v-if="sch.summary_line || sch.description" class="msb-desc">
+                  {{ sch.summary_line || sch.description }}
+                </p>
+                <div class="msb-chips">
+                  <span v-for="ch in (sch.channels || []).slice(0, 4)" :key="ch" class="msb-chip">
+                    {{ ch }}
+                  </span>
+                  <span class="msb-chip muted">{{ sch.active_cores }} 干扰核</span>
+                </div>
+              </template>
+            </div>
           </div>
 
-          <!-- 分支 B：内置标准争用预设 + 一键选受测程序按钮 -->
+          <!-- 分支 B：内置标准争用预设 + 一键选受测程序按钮（默认仅名称） -->
           <template v-else-if="schemeCategory === 'preset'">
-            <div class="mpc-sub-label">点选 Core 0 受测基准任务（自动套用标定参数）：</div>
+            <div class="mpc-sub-label">点选 Core 0 受测基准任务：</div>
             <div class="mpc-victim-grid">
               <button
                 v-for="vo in quickVictimOptions"
@@ -950,64 +969,84 @@ onUnmounted(() => {
                 type="button"
                 class="mpc-victim-btn"
                 :class="{ selected: selectedVictimKey === vo.key }"
+                :title="`${vo.label} (${vo.tag})`"
                 @click="selectedVictimKey = vo.key"
               >
                 <strong>{{ vo.label }}</strong>
-                <span>{{ vo.tag }}</span>
               </button>
             </div>
 
-            <div class="mpc-sub-label">点选后台多核干扰通道组合：</div>
+            <div class="mpc-sub-label">点选后台多核干扰方案（点 ▸ 展开详情）：</div>
             <div class="mpc-scheme-list">
-              <button
+              <div
                 v-for="pr in presets"
                 :key="pr.key"
-                type="button"
                 class="mpc-scheme-btn"
                 :class="{ selected: selectedPresetKey === pr.key }"
+                :title="pr.desc"
+                @mouseenter="hoveredMobileKey = `pr:${pr.key}`"
+                @mouseleave="hoveredMobileKey = null"
                 @click="selectedPresetKey = pr.key"
               >
                 <div class="msb-head">
-                  <strong>{{ pr.name }}</strong>
-                  <span v-if="selectedPresetKey === pr.key" class="msb-check">✓ 已选</span>
-                </div>
-                <p class="msb-desc">{{ pr.desc }}</p>
-                <div class="msb-chips">
-                  <span
-                    v-for="chip in summarizeInterferers(pr.interferers)"
-                    :key="chip"
-                    class="msb-chip"
+                  <strong>{{ pr.name.split(' (')[0] }}</strong>
+                  <button
+                    type="button"
+                    class="mpc-exp-btn"
+                    @click.stop="toggleMobileDetail(`pr:${pr.key}`)"
                   >
-                    {{ chip }}
-                  </span>
+                    {{ expandedMobileKeys[`pr:${pr.key}`] ? '▾ 收起' : '▸ 详情' }}
+                  </button>
                 </div>
-              </button>
+                <template v-if="expandedMobileKeys[`pr:${pr.key}`]">
+                  <p class="msb-desc">{{ pr.desc }}</p>
+                  <div class="msb-chips">
+                    <span
+                      v-for="chip in summarizeInterferers(pr.interferers)"
+                      :key="chip"
+                      class="msb-chip"
+                    >
+                      {{ chip }}
+                    </span>
+                  </div>
+                </template>
+              </div>
             </div>
           </template>
 
-          <!-- 分支 C：多板协同实时场景一键评估 -->
+          <!-- 分支 C：多板协同实时场景（默认仅场景名，点 ▸ 展开流水详情） -->
           <div v-else class="mpc-scheme-list">
-            <button
+            <div
               v-for="sc in multiScenarios"
               :key="sc.key"
-              type="button"
               class="mpc-scheme-btn"
               :class="{ selected: selectedMultiKey === sc.key }"
+              :title="`${sc.domain_tag} · 截止时限 ${sc.e2e_deadline_ms}ms`"
+              @mouseenter="hoveredMobileKey = `mb:${sc.key}`"
+              @mouseleave="hoveredMobileKey = null"
               @click="selectedMultiKey = sc.key"
             >
               <div class="msb-head">
                 <strong>{{ sc.name }}</strong>
-                <span class="msb-tag">{{ sc.domain_tag }}</span>
+                <button
+                  type="button"
+                  class="mpc-exp-btn"
+                  @click.stop="toggleMobileDetail(`mb:${sc.key}`)"
+                >
+                  {{ expandedMobileKeys[`mb:${sc.key}`] ? '▾ 收起' : '▸ 详情' }}
+                </button>
               </div>
-              <p class="msb-desc">
-                端到端截止时限 {{ sc.e2e_deadline_ms }} ms · {{ sc.stages.length }} 级流水节点 ({{ sc.dataset_source }})
-              </p>
-              <div class="msb-chips">
-                <span v-for="st in sc.stages" :key="st.stage_id" class="msb-chip">
-                  {{ st.role_code }}: {{ st.title }}
-                </span>
-              </div>
-            </button>
+              <template v-if="expandedMobileKeys[`mb:${sc.key}`]">
+                <p class="msb-desc">
+                  {{ sc.domain_tag }} · 截止时限 {{ sc.e2e_deadline_ms }} ms · {{ sc.stages.length }} 级节点
+                </p>
+                <div class="msb-chips">
+                  <span v-for="st in sc.stages" :key="st.stage_id" class="msb-chip">
+                    {{ st.role_code }}: {{ st.title }}
+                  </span>
+                </div>
+              </template>
+            </div>
           </div>
         </div>
 
@@ -2019,6 +2058,18 @@ onUnmounted(() => {
   color: #2c6254;
   white-space: nowrap;
 }
+.mpc-exp-btn {
+  border: 1px solid var(--rvs-border);
+  background: var(--rvs-bg-panel);
+  color: var(--rvs-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
 .msb-desc {
   font-size: 12px;
   color: #566473;

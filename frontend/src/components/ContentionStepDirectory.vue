@@ -113,8 +113,8 @@ function activeStepObj(): GuideStepItem | undefined {
 
 <style scoped>
 .cstep-dir-wrap {
-  background: #fbfcfd;
-  border-bottom: 1px solid #e4eaf0;
+  background: var(--rvs-bg-sub, #f5f8f6);
+  border-bottom: 1px solid var(--rvs-border, #cfd9d5);
   user-select: none;
 }
 
@@ -165,13 +165,13 @@ function activeStepObj(): GuideStepItem | undefined {
 }
 
 .csr-node:hover {
-  background: #eef3f7;
-  color: #1e293b;
+  background: var(--rvs-accent-soft, #eaf7f4);
+  color: var(--rvs-text-main, #182622);
 }
 
 .csr-node.current {
-  background: #eaf0f6;
-  color: #1e293b;
+  background: var(--rvs-accent-soft, #eaf7f4);
+  color: var(--rvs-accent, #0f5c4d);
   font-weight: 700;
 }
 

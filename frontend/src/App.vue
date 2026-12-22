@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
 import { useUserStore } from './store'
 import { useRouter, useRoute } from 'vue-router'
 import GlossaryDrawer from './components/GlossaryDrawer.vue'
@@ -23,7 +23,9 @@ const user = useUserStore()
 const router = useRouter()
 const route = useRoute()
 const sidebarCollapsed = ref(false)
-const opsExpanded = ref(false)
+const sidebarExpandAll = ref(false)
+const manualOpenGroups = ref<Record<string, boolean>>({})
+const manualOpenSubs = ref<Record<string, boolean>>({})
 const glossaryOpen = ref(false)
 const accessModalOpen = ref(false)
 const themeModalOpen = ref(false)
@@ -91,145 +93,318 @@ function handleLogout() {
   router.push('/login')
 }
 
-interface NavTreeItem {
+interface NavSubItem {
+  id: string
   label: string
   to: any
   adminOnly?: boolean
   match: () => boolean
 }
 
+interface NavTreeItem {
+  id: string
+  label: string
+  to?: any
+  adminOnly?: boolean
+  summary?: string
+  match: () => boolean
+  children?: NavSubItem[]
+}
+
 interface NavTreeGroup {
   id: string
+  code: string
   title: string
-  collapsible?: boolean
   items: NavTreeItem[]
 }
 
 const navGroups = computed<NavTreeGroup[]>(() => [
   {
     id: 'infra',
+    code: '01',
     title: '设备与排期',
     items: [
       {
-        label: '总控台',
+        id: 'dashboard',
+        label: '实验总控台',
         to: '/dashboard',
+        summary: '查看在线板卡遥测、排他锁与最近实测概况',
         match: () => route.path === '/dashboard',
       },
       {
+        id: 'boards_root',
         label: '开发板管理',
         to: '/boards',
+        summary: 'SSH 自动发现、局域网扫描、五步接线向导与终端连接',
         match: () =>
           route.path === '/boards' ||
           route.path === '/board-setup' ||
           route.path.startsWith('/ssh-terminal') ||
           route.path.startsWith('/terminal') ||
           route.path.startsWith('/bridge-terminal'),
+        children: [
+          {
+            id: 'boards_list',
+            label: '板卡列表与巡检',
+            to: '/boards',
+            match: () =>
+              route.path === '/boards' ||
+              route.path.startsWith('/ssh-terminal') ||
+              route.path.startsWith('/terminal') ||
+              route.path.startsWith('/bridge-terminal'),
+          },
+          {
+            id: 'board_wizard',
+            label: '五步接入向导',
+            to: '/board-setup',
+            match: () => route.path === '/board-setup',
+          },
+        ],
       },
       {
-        label: '排期日历',
+        id: 'schedule_root',
+        label: '预约与排期',
         to: '/calendar',
-        match: () => route.path === '/calendar',
-      },
-      {
-        label: '时段预约',
-        to: '/bookings',
-        match: () => route.path === '/bookings',
+        summary: '24h 跨天防冲突排期日历与个人预约管理',
+        match: () => route.path === '/calendar' || route.path === '/bookings',
+        children: [
+          {
+            id: 'calendar_view',
+            label: '排期日历视图',
+            to: '/calendar',
+            match: () => route.path === '/calendar',
+          },
+          {
+            id: 'booking_list',
+            label: '时段预约列表',
+            to: '/bookings',
+            match: () => route.path === '/bookings',
+          },
+        ],
       },
     ],
   },
   {
     id: 'inject',
-    title: '多核架构与实时压测',
+    code: '02',
+    title: '多核争用配置',
     items: [
       {
-        label: '逐核存储争用实测',
-        to: { path: '/contention' },
+        id: 'manual_contention',
+        label: '逐核争用实测',
+        to: { path: '/contention', query: { step: '1' } },
+        summary: '单板按步骤配置受测核与后台干扰核，开展配对实测',
         match: () => route.path === '/contention' && (!route.query.tab || route.query.tab === 'manual'),
+        children: [
+          {
+            id: 'mc_s1',
+            label: '1. 框架与板卡环境',
+            to: { path: '/contention', query: { step: '1' } },
+            match: () =>
+              route.path === '/contention' &&
+              (!route.query.tab || route.query.tab === 'manual') &&
+              (!route.query.view || route.query.view === 'env_proto') &&
+              ['1', '2'].includes(String(route.query.step || '1')),
+          },
+          {
+            id: 'mc_s2',
+            label: '2. 核心角色与受测',
+            to: { path: '/contention', query: { step: '4' } },
+            match: () =>
+              route.path === '/contention' &&
+              (!route.query.tab || route.query.tab === 'manual') &&
+              route.query.view !== 'code_cfg' &&
+              ['3', '4'].includes(String(route.query.step || '')),
+          },
+          {
+            id: 'mc_s3',
+            label: '3. 干扰注入与方案',
+            to: { path: '/contention', query: { step: '5' } },
+            match: () =>
+              route.path === '/contention' &&
+              (!route.query.tab || route.query.tab === 'manual') &&
+              ['5', '6'].includes(String(route.query.step || '')),
+          },
+          {
+            id: 'mc_s4',
+            label: '4. 实测与时序结果',
+            to: { path: '/contention', query: { step: '7', view: 'timing' } },
+            match: () =>
+              route.path === '/contention' &&
+              (!route.query.tab || route.query.tab === 'manual') &&
+              (String(route.query.step) === '7' || route.query.view === 'timing'),
+          },
+          {
+            id: 'mc_s5',
+            label: '5. 源码/CFG 与拓扑',
+            to: { path: '/contention', query: { view: 'code_cfg' } },
+            match: () =>
+              route.path === '/contention' &&
+              (!route.query.tab || route.query.tab === 'manual') &&
+              ['code_cfg', 'topology', 'charts'].includes(String(route.query.view || '')),
+          },
+        ],
       },
       {
-        label: '批量参数矩阵扫描',
+        id: 'batch_sweep',
+        label: '批量矩阵扫描',
         to: { path: '/contention', query: { tab: 'batch' } },
+        summary: 'M 款基准程序 × N 组干扰参数梯度自动批跑热力矩阵',
         match: () => route.path === '/contention' && route.query.tab === 'batch',
       },
       {
-        label: '异构争用套件调参',
+        id: 'autotune_suite',
+        label: '异构套件调参',
         to: { path: '/contention', query: { tab: 'autotune' } },
+        summary: '小预算自动搜索最坏争用包络 Top-K 干扰套件',
         match: () => route.path === '/contention' && route.query.tab === 'autotune',
       },
       {
-        label: '多板协同场景编排',
+        id: 'multiboard_hil',
+        label: '多板协同编排',
         to: { path: '/contention', query: { tab: 'multiboard' } },
+        summary: 'SLAM / 智能座舱多节点 DAG 端到端截止期评估',
         match: () => route.path === '/contention' && route.query.tab === 'multiboard',
       },
     ],
   },
   {
     id: 'timing',
-    title: '实时时序与微架构分析',
+    code: '03',
+    title: '时序与科研分析',
     items: [
       {
-        label: 'WCET 分布与瓶颈分析',
+        id: 'wcet_analytics',
+        label: 'WCET 分布与归因',
         to: { path: '/contention', query: { tab: 'analytics' } },
+        summary: 'ECDF 尾延迟分布、PMU 瓶颈归因与 LaTeX 三线表导出',
         match: () => route.path === '/contention' && route.query.tab === 'analytics',
       },
       {
-        label: '实验数据与科研图表',
+        id: 'data_workbook',
+        label: '实验数据与图表',
         to: { path: '/contention', query: { tab: 'workbook' } },
+        summary: '全库实验台账多维筛选与 10 类科研矢量图绘制',
         match: () => route.path === '/contention' && route.query.tab === 'workbook',
       },
     ],
   },
   {
     id: 'ops',
-    title: '工具与系统',
-    collapsible: true,
+    code: '04',
+    title: '工具与系统管理',
     items: [
       {
+        id: 'cli_asm',
         label: '命令行与汇编',
         to: { path: '/contention', query: { tab: 'cli' } },
+        summary: 'lab-ctl 等价 CLI 命令与板端编译反汇编终端',
         match: () => route.path === '/contention' && route.query.tab === 'cli',
       },
       {
+        id: 'script_exp',
         label: '通用脚本实验',
         to: '/experiments',
+        summary: '多步自动化 Shell 实验编排与风险拦截',
         match: () => route.path === '/experiments',
       },
       {
+        id: 'ai_diag',
         label: '节点负载诊断',
         to: '/ai-agent',
+        summary: 'AI 辅助排查开发板后台异常负载与系统参数',
         match: () => route.path === '/ai-agent',
       },
       {
-        label: '权限矩阵',
+        id: 'rbac_root',
+        label: '权限与成员',
         to: '/permissions',
-        match: () => route.path === '/permissions',
+        summary: 'RBAC 角色权限矩阵申请与管理员成员审计',
+        match: () => route.path === '/permissions' || route.path === '/admin',
+        children: [
+          {
+            id: 'perm_matrix',
+            label: '权限矩阵',
+            to: '/permissions',
+            match: () => route.path === '/permissions',
+          },
+          {
+            id: 'admin_users',
+            label: '成员管理',
+            to: '/admin',
+            adminOnly: true,
+            match: () => route.path === '/admin',
+          },
+        ],
       },
       {
-        label: '成员管理',
-        to: '/admin',
-        adminOnly: true,
-        match: () => route.path === '/admin',
-      },
-      {
-        label: '使用手册',
+        id: 'user_manual',
+        label: '操作使用手册',
         to: '/manual',
+        summary: '30 模块控件字典与 16 章节全流程实测演示视频',
         match: () => route.path === '/manual',
       },
     ],
   },
 ])
 
-function isGroupOpen(grp: NavTreeGroup): boolean {
-  if (!grp.collapsible) return true
-  if (opsExpanded.value) return true
+function isGroupActive(grp: NavTreeGroup): boolean {
   return grp.items.some((it) => (!it.adminOnly || user.isAdmin) && it.match())
 }
+
+function isGroupOpen(grp: NavTreeGroup): boolean {
+  if (sidebarExpandAll.value) return true
+  if (grp.id in manualOpenGroups.value) return manualOpenGroups.value[grp.id]
+  return isGroupActive(grp)
+}
+
+function toggleGroup(grp: NavTreeGroup) {
+  const cur = isGroupOpen(grp)
+  if (!sidebarExpandAll.value && !cur) {
+    // 手风琴聚焦模式：展开新一级目录时自动收起非当前活跃的其他目录，保持菜单清爽不堆叠
+    const nextMap: Record<string, boolean> = {}
+    for (const g of navGroups.value) {
+      nextMap[g.id] = g.id === grp.id
+    }
+    manualOpenGroups.value = nextMap
+  } else {
+    manualOpenGroups.value = { ...manualOpenGroups.value, [grp.id]: !cur }
+  }
+}
+
+function visibleChildren(it: NavTreeItem): NavSubItem[] {
+  return (it.children || []).filter((c) => !c.adminOnly || user.isAdmin)
+}
+
+function isSubOpen(it: NavTreeItem): boolean {
+  if (!visibleChildren(it).length) return false
+  if (sidebarExpandAll.value) return true
+  if (it.id in manualOpenSubs.value) return manualOpenSubs.value[it.id]
+  return it.match()
+}
+
+function toggleSub(it: NavTreeItem) {
+  manualOpenSubs.value = { ...manualOpenSubs.value, [it.id]: !isSubOpen(it) }
+}
+
+// 路由切换时自动展开当前所属的一级域并收起无关域（除非用户开启了「全展开」）
+watch(
+  () => route.fullPath,
+  () => {
+    if (!sidebarExpandAll.value) {
+      manualOpenGroups.value = {}
+    }
+  },
+)
 
 const activeBreadcrumb = computed(() => {
   for (const g of navGroups.value) {
     for (const it of g.items) {
       if (!it.adminOnly || user.isAdmin) {
-        if (it.match()) return `${g.title} / ${it.label}`
+        if (it.match()) {
+          const sub = visibleChildren(it).find((c) => c.match())
+          return sub ? `${g.title} / ${it.label} / ${sub.label}` : `${g.title} / ${it.label}`
+        }
       }
     }
   }
@@ -342,31 +517,80 @@ const activeBreadcrumb = computed(() => {
     <!-- 主体：左侧清爽分组导航 + 右侧宽敞低眩光实验工作区 -->
     <div class="rvs-body" :class="{ 'no-sidebar': !user.isLoggedIn || sidebarCollapsed }">
       <aside v-if="user.isLoggedIn && !sidebarCollapsed" class="rvs-sidebar">
-        <div class="sb-tree">
-          <div v-for="grp in navGroups" :key="grp.id" class="sb-group">
-            <button
-              v-if="grp.collapsible"
-              type="button"
-              class="sbg-title collapsible"
-              @click="opsExpanded = !isGroupOpen(grp)"
-            >
-              <span>{{ grp.title }}</span>
-              <span>{{ isGroupOpen(grp) ? '▾' : '▸' }}</span>
-            </button>
-            <div v-else class="sbg-title">{{ grp.title }}</div>
+        <div class="sb-tree-head">
+          <span class="sth-lbl">功能层级导航</span>
+          <button
+            type="button"
+            class="sth-mode-btn"
+            :title="sidebarExpandAll ? '切换为单组聚焦模式（自动收起非当前分组）' : '展开全部三级菜单'"
+            @click="sidebarExpandAll = !sidebarExpandAll"
+          >
+            {{ sidebarExpandAll ? '单组聚焦' : '展开全部' }}
+          </button>
+        </div>
 
-            <template v-if="isGroupOpen(grp)">
-              <template v-for="it in grp.items" :key="it.label">
-                <router-link
-                  v-if="!it.adminOnly || user.isAdmin"
-                  :to="it.to"
-                  class="sb-item"
-                  :class="{ active: it.match() }"
-                >
-                  <span class="sbi-lbl">{{ it.label }}</span>
-                </router-link>
+        <div class="sb-tree">
+          <!-- Level 1: 一级业务域目录 -->
+          <div
+            v-for="grp in navGroups"
+            :key="grp.id"
+            class="sb-group"
+            :class="{ open: isGroupOpen(grp), 'has-active': isGroupActive(grp) }"
+          >
+            <button
+              type="button"
+              class="sbg-l1-btn"
+              :class="{ active: isGroupActive(grp) }"
+              @click="toggleGroup(grp)"
+            >
+              <span class="sbg-code">{{ grp.code }}</span>
+              <span class="sbg-txt">{{ grp.title }}</span>
+              <span class="sbg-chev">{{ isGroupOpen(grp) ? '▾' : '▸' }}</span>
+            </button>
+
+            <!-- Level 2: 二级功能模块（带树状竖向导引脊线） -->
+            <div v-if="isGroupOpen(grp)" class="sb-l2-rail">
+              <template v-for="it in grp.items" :key="it.id">
+                <div v-if="!it.adminOnly || user.isAdmin" class="sb-l2-node">
+                  <div class="sb-l2-row" :class="{ active: it.match() }">
+                    <router-link
+                      :to="it.to"
+                      class="sb-item"
+                      :class="{ active: it.match() }"
+                      :title="it.summary || it.label"
+                    >
+                      <span class="sbi-lbl">{{ it.label }}</span>
+                    </router-link>
+                    <button
+                      v-if="visibleChildren(it).length > 0"
+                      type="button"
+                      class="sb-sub-toggle"
+                      :title="isSubOpen(it) ? '收起子菜单' : '展开子菜单'"
+                      @click.stop="toggleSub(it)"
+                    >
+                      {{ isSubOpen(it) ? '▾' : '▸' }}
+                    </button>
+                  </div>
+
+                  <!-- Level 3: 三级子视图 / 配置步骤节点 -->
+                  <div
+                    v-if="visibleChildren(it).length > 0 && isSubOpen(it)"
+                    class="sb-l3-rail"
+                  >
+                    <router-link
+                      v-for="sub in visibleChildren(it)"
+                      :key="sub.id"
+                      :to="sub.to"
+                      class="sb-l3-item"
+                      :class="{ active: sub.match() }"
+                    >
+                      <span class="sbl3-branch"></span>
+                      <span class="sbl3-txt">{{ sub.label }}</span>
+                    </router-link>
+                  </div>
+                </div>
               </template>
-            </template>
+            </div>
           </div>
         </div>
       </aside>
@@ -396,43 +620,43 @@ const activeBreadcrumb = computed(() => {
 
 <style>
 :root {
-  --rvs-ramp-darker: #0154d0;
-  --rvs-ramp-dark: #2079fe;
-  --rvs-ramp-base: #6ca6fe;
-  --rvs-ramp-light: #b8d4ff;
-  --rvs-ramp-lighter: #ebf3ff;
-  --rvs-bg-canvas: #f4f7fc;
-  --rvs-bg-panel: #ffffff;
-  --rvs-bg-sub: #f0f5fc;
-  --rvs-bg-sidebar: #fbfdff;
-  --rvs-bg-titlebar: #eaf1fb;
-  --rvs-bg-topbar: #ffffff;
-  --rvs-topbar-border: #d8e3f2;
-  --rvs-topbar-text: #0f1f38;
-  --rvs-topbar-muted: #526580;
-  --rvs-topbar-btn-bg: #f2f7ff;
-  --rvs-topbar-btn-border: #c2d7f8;
-  --rvs-topbar-btn-text: #0154d0;
-  --rvs-border: #d8e2ef;
-  --rvs-border-strong: #b8cae2;
-  --rvs-accent: #0154d0;
-  --rvs-accent-hover: #0041a8;
-  --rvs-accent-bright: #2079fe;
-  --rvs-accent-mid: #6ca6fe;
-  --rvs-accent-border: #b8d4ff;
-  --rvs-accent-soft: #ebf3ff;
-  --rvs-contention: #d9480f;
-  --rvs-contention-soft: #fff3ed;
-  --rvs-text-main: #0f1d33;
-  --rvs-text-muted: #516278;
-  --rvs-ok: #0d7a5f;
-  --rvs-ok-bg: #e7f7f2;
-  --rvs-warn: #b45309;
-  --rvs-warn-bg: #fef5e7;
-  --rvs-danger: #c92a2a;
-  --rvs-danger-bg: #fff0f0;
-  --rvs-card-shadow: 0 1px 3px rgba(1, 84, 208, 0.05);
-  --rvs-radius: 6px;
+  --rvs-ramp-darker: #0f5c4d;
+  --rvs-ramp-dark: #14846e;
+  --rvs-ramp-base: #4fb39e;
+  --rvs-ramp-light: #b5e4d9;
+  --rvs-ramp-lighter: #eaf7f4;
+  --rvs-bg-canvas: #f2f5f3;
+  --rvs-bg-panel: #fcfefd;
+  --rvs-bg-sub: #ebf1ef;
+  --rvs-bg-sidebar: #f7faf9;
+  --rvs-bg-titlebar: #e3ece9;
+  --rvs-bg-topbar: #f9fcfa;
+  --rvs-topbar-border: #cddcd7;
+  --rvs-topbar-text: #142b26;
+  --rvs-topbar-muted: #4e6761;
+  --rvs-topbar-btn-bg: #eaf7f4;
+  --rvs-topbar-btn-border: #b5e4d9;
+  --rvs-topbar-btn-text: #0f5c4d;
+  --rvs-border: #cfddd8;
+  --rvs-border-strong: #b0c5be;
+  --rvs-accent: #0f5c4d;
+  --rvs-accent-hover: #0a473b;
+  --rvs-accent-bright: #14846e;
+  --rvs-accent-mid: #4fb39e;
+  --rvs-accent-border: #b5e4d9;
+  --rvs-accent-soft: #eaf7f4;
+  --rvs-contention: #c25e00;
+  --rvs-contention-soft: #fdf3e7;
+  --rvs-text-main: #162925;
+  --rvs-text-muted: #4f645f;
+  --rvs-ok: #157347;
+  --rvs-ok-bg: #e7f5ee;
+  --rvs-warn: #a16207;
+  --rvs-warn-bg: #fcf5e6;
+  --rvs-danger: #b9382c;
+  --rvs-danger-bg: #fbeee9;
+  --rvs-card-shadow: 0 1px 2px rgba(15, 92, 77, 0.05);
+  --rvs-radius: 5px;
   --rvs-page-pad: 20px 24px 36px 24px;
   --rvs-card-pad: 16px 19px;
   --rvs-grid-gap: 14px;
@@ -632,7 +856,7 @@ body {
 .rvs-body {
   flex: 1;
   display: grid;
-  grid-template-columns: 208px 1fr;
+  grid-template-columns: 222px 1fr;
   min-height: calc(100vh - 44px);
 }
 .rvs-body.no-sidebar {
@@ -650,61 +874,202 @@ body {
   overflow-y: auto;
 }
 
+.sb-tree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 6px 12px;
+  border-bottom: 1px solid var(--rvs-border);
+}
+.sth-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--rvs-text-muted);
+  letter-spacing: 0.3px;
+}
+.sth-mode-btn {
+  border: 1px solid var(--rvs-border-strong);
+  background: var(--rvs-bg-panel);
+  color: var(--rvs-text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.sth-mode-btn:hover {
+  color: var(--rvs-accent);
+  border-color: var(--rvs-accent);
+}
+
 .sb-tree {
-  padding: 14px 10px 18px 10px;
+  padding: 10px 9px 18px 9px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 8px;
 }
 
 .sb-group {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
-.sbg-title {
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--rvs-text-muted);
-  padding: 3px 10px 5px 10px;
-}
-.sbg-title.collapsible {
-  background: transparent;
-  border: none;
+/* Level 1: 一级域标题折叠栏 */
+.sbg-l1-btn {
   width: 100%;
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  cursor: pointer;
-  border-radius: 4px;
-  text-align: left;
-}
-.sbg-title.collapsible:hover {
-  background: var(--rvs-bg-sub);
+  gap: 7px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
   color: var(--rvs-text-main);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s, border-color 0.12s;
+}
+.sbg-l1-btn:hover {
+  background: var(--rvs-bg-sub);
+}
+.sbg-l1-btn.active {
+  background: var(--rvs-bg-sub);
+  border-color: var(--rvs-border);
+  color: var(--rvs-accent);
+}
+.sbg-code {
+  font-family: 'Consolas', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
+  color: var(--rvs-text-muted);
+}
+.sbg-l1-btn.active .sbg-code {
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
+  color: #ffffff;
+}
+.sbg-txt {
+  flex: 1;
+}
+.sbg-chev {
+  font-size: 11px;
+  color: var(--rvs-text-muted);
+}
+
+/* Level 2: 二级模块（左侧树状导引脊线） */
+.sb-l2-rail {
+  margin-left: 15px;
+  padding-left: 8px;
+  border-left: 1.5px solid var(--rvs-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sb-l2-node {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sb-l2-row {
+  display: flex;
+  align-items: center;
+  border-radius: 4px;
+}
+.sb-l2-row:hover {
+  background: var(--rvs-bg-sub);
+}
+.sb-l2-row.active {
+  background: var(--rvs-accent-soft);
 }
 
 .sb-item {
+  flex: 1;
   display: flex;
   align-items: center;
   text-decoration: none;
   color: var(--rvs-text-main);
-  font-size: 13.2px;
+  font-size: 12.8px;
   font-weight: 500;
-  padding: 7px 11px;
-  border-left: 3px solid transparent;
+  padding: 6px 9px;
+  border-left: 2.5px solid transparent;
   border-radius: 4px;
+  min-width: 0;
 }
 .sb-item:hover {
-  background: var(--rvs-bg-sub);
   color: var(--rvs-accent);
 }
 .sb-item.active {
-  background: var(--rvs-accent-soft);
   border-left-color: var(--rvs-accent);
   color: var(--rvs-accent);
   font-weight: 700;
+}
+
+.sb-sub-toggle {
+  border: none;
+  background: transparent;
+  color: var(--rvs-text-muted);
+  font-size: 11px;
+  padding: 4px 7px;
+  cursor: pointer;
+}
+.sb-sub-toggle:hover {
+  color: var(--rvs-accent);
+}
+
+/* Level 3: 三级子页面 / 当前流程步骤 */
+.sb-l3-rail {
+  margin-left: 12px;
+  padding-left: 8px;
+  border-left: 1px dashed var(--rvs-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: 3px;
+}
+
+.sb-l3-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  border-radius: 3px;
+  text-decoration: none;
+  font-size: 11.8px;
+  color: var(--rvs-text-muted);
+  transition: background 0.12s, color 0.12s;
+}
+.sb-l3-item:hover {
+  background: var(--rvs-bg-sub);
+  color: var(--rvs-accent);
+}
+.sb-l3-item.active {
+  background: var(--rvs-accent-soft);
+  color: var(--rvs-accent);
+  font-weight: 700;
+}
+.sbl3-branch {
+  width: 6px;
+  height: 1px;
+  background: var(--rvs-border-strong);
+  flex-shrink: 0;
+}
+.sb-l3-item.active .sbl3-branch {
+  background: var(--rvs-accent);
+  height: 2px;
+}
+.sbl3-txt {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rvs-workspace {
@@ -832,27 +1197,27 @@ body {
   border-bottom: none;
 }
 
-/* 轻量属性型悬停气泡：[data-hover-tip="..."]（支持 \n 自动换行，方便逐条阅读） */
+/* 轻量属性型悬停气泡：[data-hover-tip="..."]（支持 \n 自动换行，空字符串自动静默） */
 [data-hover-tip] {
   position: relative;
 }
-[data-hover-tip]:hover::after {
+[data-hover-tip]:not([data-hover-tip='']):hover::after {
   content: attr(data-hover-tip);
   position: absolute;
   left: 50%;
   bottom: calc(100% + 7px);
   transform: translateX(-50%);
   width: max-content;
-  min-width: 220px;
+  min-width: 210px;
   max-width: 340px;
-  background: #242d38;
+  background: #1f2b28;
   color: #f1f5f9;
-  border: 1px solid #3d4a5c;
-  border-radius: 3px;
-  padding: 9px 12px;
-  font-size: 12px;
+  border: 1px solid #384e48;
+  border-radius: 4px;
+  padding: 8px 11px;
+  font-size: 11.8px;
   font-weight: 500;
-  line-height: 1.65;
+  line-height: 1.6;
   white-space: pre-line;
   word-break: break-word;
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.24);
@@ -860,14 +1225,18 @@ body {
   pointer-events: none;
   text-align: left;
 }
-[data-hover-tip][data-hover-pos='right']:hover::after {
+[data-hover-tip][data-hover-pos='right']:not([data-hover-tip='']):hover::after {
   left: auto;
   right: 0;
   transform: none;
 }
-[data-hover-tip][data-hover-pos='left']:hover::after {
+[data-hover-tip][data-hover-pos='left']:not([data-hover-tip='']):hover::after {
   left: 0;
   transform: none;
+}
+[data-hover-tip][data-hover-pos='bottom']:not([data-hover-tip='']):hover::after {
+  bottom: auto;
+  top: calc(100% + 6px);
 }
 
 /* 点击展开抽屉：details.rvs-fold */
