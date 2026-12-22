@@ -15,8 +15,7 @@ const GccOptInspector = defineAsyncComponent(() => import('../components/GccOptI
 const LinuxCliConsole = defineAsyncComponent(() => import('../components/LinuxCliConsole.vue'))
 const ParamImpactExplorer = defineAsyncComponent(() => import('../components/ParamImpactExplorer.vue'))
 const SchemeLibraryDrawer = defineAsyncComponent(() => import('../components/SchemeLibraryDrawer.vue'))
-import ContentionStepDirectory, { type GuideStepItem } from '../components/ContentionStepDirectory.vue'
-import ManualEnvProtocolStage from '../components/ManualEnvProtocolStage.vue'
+import CenteredVisualHub, { type HubNodeKey } from '../components/CenteredVisualHub.vue'
 import { getPrimitiveParamSpec, type PrimitiveParamSpec } from '../utils/primitiveRanges'
 import { buildDefaultTagValues, parseCodeParamTags } from '../utils/codeParamTags'
 import {
@@ -58,11 +57,18 @@ function resolveTabFromQuery(q: unknown): StudioTabKey {
 const studioTab = ref<StudioTabKey>(
   resolveTabFromQuery(route.query.tab),
 )
+const hubNode = ref<HubNodeKey>('schemes')
+interface GuideStepItem {
+  num: number
+  key: string
+  title: string
+  liveMeta: string
+  state: string
+  brief: string
+  actions: Array<{ id: string; label: string; primary?: boolean }>
+}
+
 function applyRouteStageQuery(qStep: unknown, qView: unknown, qInspect: unknown) {
-  if (qStep !== undefined) {
-    const sNum = Math.min(7, Math.max(1, Number(qStep) || 1))
-    manualStep.value = sNum
-  }
   if (typeof qView === 'string' && qView) {
     if (qView === 'code_cfg') {
       if (qInspect === 'gcc_opt') {
@@ -75,10 +81,29 @@ function applyRouteStageQuery(qStep: unknown, qView: unknown, qInspect: unknown)
     } else {
       stageView.value = qView as StageViewKey
     }
-  } else if (qStep !== undefined) {
-    const sNum = Number(qStep) || 1
-    stageView.value = sNum === 7 && allDisplayRuns.value.length > 0 ? 'timing' : 'env_proto'
+    return
   }
+  if (qStep !== undefined) {
+    const sNum = Math.min(7, Math.max(1, Number(qStep) || 1))
+    manualStep.value = sNum
+    if (sNum === 4) {
+      hubNode.value = 'victim'
+      stageView.value = 'env_proto'
+    } else if (sNum === 3 || sNum === 5 || sNum === 6) {
+      hubNode.value = 'cores'
+      stageView.value = 'env_proto'
+    } else if (sNum === 7) {
+      stageView.value = 'timing'
+    } else {
+      hubNode.value = 'schemes'
+      stageView.value = 'env_proto'
+    }
+    return
+  }
+  // 无额外查询参数直达 /contention：默认回到中心示例图挑方案主界面
+  manualStep.value = 1
+  hubNode.value = 'schemes'
+  stageView.value = 'env_proto'
 }
 
 watch(
@@ -97,7 +122,8 @@ function switchStageView(nextView: StageViewKey, extraQuery?: Record<string, str
   if (studioTab.value === 'manual') {
     const q: Record<string, string> = {}
     if (nextView === 'env_proto') {
-      q.step = String(manualStep.value)
+      if (hubNode.value === 'victim') q.step = '4'
+      else if (hubNode.value === 'cores') q.step = '5'
     } else {
       q.view = nextView
       if (extraQuery) Object.assign(q, extraQuery)
@@ -423,8 +449,110 @@ function handleEnqueueSavedScheme(payload: {
 }) {
   batchQueue.value = [...batchQueue.value, ...payload.configs]
   studioTab.value = 'batch'
-  appliedTuneToast.value = `已将方案「${payload.schemeName}」(${payload.configs.length} 组配置) 导入批量批跑队列`
+  appliedTuneToast.value = `已将方案「${payload.schemeName}」(${payload.configs.length} 组配置) 导入批量干扰测试队列`
 }
+
+function selectPathNode(node: 'schemes' | 'victim' | 'cores' | 'timing') {
+  studioTab.value = 'manual'
+  if (node === 'timing') {
+    manualStep.value = 7
+    stageView.value = 'timing'
+    router.replace({ path: '/contention', query: { view: 'timing' } })
+    return
+  }
+  hubNode.value = node
+  stageView.value = 'env_proto'
+  manualStep.value = node === 'victim' ? 4 : node === 'cores' ? 5 : 1
+  const q: Record<string, string> = node === 'schemes' ? {} : { step: String(manualStep.value) }
+  router.replace({ path: '/contention', query: q })
+}
+
+function handleApplyVisualScheme(schemeKey: string) {
+  const llc = boardLlcKb.value || 1024
+  if (schemeKey === 'hetero_triad') {
+    handleApplyFramework('mucotest')
+  } else if (schemeKey === 'single_llc') {
+    rounds.value = 6
+    interferers.value.forEach((ic, idx) => {
+      ic.source_mode = 'synthetic'
+      if (idx === 0) {
+        ic.enabled = true
+        ic.primitive = 'cache'
+        ic.working_set_kb = llc
+        ic.stride_bytes = 64
+        ic.access_mode = 'write'
+        ic.duty_pct = 100
+      } else {
+        ic.enabled = false
+      }
+    })
+    schemeNameLock.value = null
+    appliedTuneToast.value = `✓ 已选方案：单核共享缓存写入 (${llc}KiB 独核隔离压测)`
+  } else if (schemeKey === 'dram_row_storm') {
+    handleApplyFramework('polyrhythm')
+  } else if (schemeKey === 'tlb_page_walk') {
+    rounds.value = 6
+    interferers.value.forEach((ic) => {
+      ic.enabled = true
+      ic.source_mode = 'synthetic'
+      ic.primitive = 'tlb'
+      ic.working_set_kb = Math.max(2048, llc * 2)
+      ic.stride_bytes = 4096
+      ic.access_mode = 'read_write'
+      ic.duty_pct = 100
+    })
+    schemeNameLock.value = null
+    appliedTuneToast.value = '✓ 已选方案：TLB 跨页表访问干扰 (4096B 页面步长 · 512~1024 页)'
+  } else if (schemeKey === 'duty_coherency') {
+    handleApplyFramework('tim')
+  } else if (schemeKey === 'ptr_chase_tail') {
+    handleApplyFramework('slow_steady')
+  } else if (schemeKey === 'real_corun') {
+    handleApplyFramework('real_corun')
+  }
+}
+
+function handleApplySavedSchemeFromCard(sc: ContentionSchemeItem) {
+  if (sc.scheme_type === 'suite') {
+    const cfgs = Array.isArray(sc.payload?.configs) ? sc.payload.configs : []
+    if (cfgs.length > 0 && Array.isArray(cfgs[0].interferers)) {
+      handleApplySavedSingleScheme({
+        name: sc.name,
+        rounds: sc.rounds || 6,
+        collectPmu: Boolean(sc.collect_pmu),
+        interferers: cfgs[0].interferers,
+      })
+      if (cfgs.length > 1) {
+        appliedTuneToast.value = `✓ 已载入套件「${sc.name}」首组配置（共 ${cfgs.length} 组；打开方案库可一键整套送入批量测试）`
+      }
+    }
+    return
+  }
+  handleApplySavedSingleScheme({
+    name: sc.name,
+    rounds: sc.rounds || 6,
+    collectPmu: Boolean(sc.collect_pmu),
+    victim: sc.payload?.victim,
+    interferers: sc.payload?.interferers || [],
+    overrideFullCSource: sc.payload?.override_full_c_source,
+  })
+}
+
+const SUB_TAB_DISPLAY_TITLE: Record<StudioTabKey, string> = {
+  manual: '干扰方案中心',
+  batch: '批量干扰测试',
+  autotune: '最坏干扰搜索与程序库',
+  multiboard: '多板协同测试',
+  analytics: '耗时分布与 WCET',
+  workbook: '历史数据与图表',
+  cli: '板端命令行',
+}
+
+onMounted(() => {
+  if (studioTab.value === 'manual' && (route.query.view || route.query.step)) {
+    applyRouteStageQuery(route.query.step, route.query.view, route.query.inspect)
+  }
+})
 
 function toggleOrJumpParamImpact() {
   if (!showParamImpactCharts.value) {
@@ -3964,7 +4092,7 @@ function enqueueCurrentConfigToBatch() {
       interferers: cloned,
     },
   ]
-  appliedTuneToast.value = `已将当前逐核干扰配置加入批量批跑队列（当前共 ${batchQueue.value.length} 组），可继续调整参数追加或切换至「02 // 批量矩阵注入与板端批跑」一键批跑`
+  appliedTuneToast.value = `已将当前干扰配置加入批量测试队列（当前共 ${batchQueue.value.length} 组），可前往「批量干扰测试」一键运行`
 }
 
 function handleSendSuiteToBatch(payload: {
@@ -4696,24 +4824,25 @@ function exportSelectedCsv() {
 
 <template>
   <div class="sl-studio-shell">
-    <!-- 顶部全幅无框状态与主控条（仅保留1个实心主按钮，其余全部采用轻量无框排版） -->
-    <header class="sl-topbar">
-      <div class="slt-left">
-        <select v-model.number="selectedBoardId" class="sl-board-sel" title="切换目标嵌入式开发板">
-          <option :value="0" disabled>选择开发板</option>
-          <option v-for="b in boards" :key="b.id" :value="b.id">
-            {{ b.name }} ({{ b.status }})
-          </option>
-        </select>
-
-        <span
-          class="sl-hw-meta"
-          :data-hover-tip="`${boardMicroarchProfile.tipArch}\n\n${boardMicroarchProfile.tipRt}`"
-        >
-          {{ boardCores }}核 · LLC {{ boardLlcKb }}K ·
-          {{ currentBoard?.hw_info?.freq_mhz ? `${currentBoard.hw_info.freq_mhz}MHz` : currentBoard?.hw_info?.governor || 'performance' }}
-          <template v-if="currentBoard?.hw_info?.temp_c"> · {{ currentBoard.hw_info.temp_c }}°C</template>
-        </span>
+    <!-- 多邻国式极简中心路径顶栏：左板卡胶囊 · 中四节点跳板 · 右实验名/返回挑方案 -->
+    <header class="duo-path-topbar">
+      <div class="dpt-left">
+        <div class="dpt-board-pill" :title="`${boardMicroarchProfile.tipArch}\n\n${boardMicroarchProfile.tipRt}`">
+          <span
+            class="dpt-board-dot"
+            :class="currentBoard?.status === 'online' ? 'online' : currentBoard?.status === 'busy' ? 'busy' : 'offline'"
+          ></span>
+          <select v-model.number="selectedBoardId" class="dpt-board-sel" title="切换目标嵌入式开发板">
+            <option :value="0" disabled>选择开发板</option>
+            <option v-for="b in boards" :key="b.id" :value="b.id">
+              {{ b.name }}
+            </option>
+          </select>
+          <span class="dpt-hw-chip">
+            {{ boardCores }}核 · {{ boardLlcKb }}K
+            <template v-if="currentBoard?.hw_info?.temp_c"> · {{ currentBoard.hw_info.temp_c }}°C</template>
+          </span>
+        </div>
 
         <router-link
           v-if="highExternalLoad"
@@ -4721,17 +4850,101 @@ function exportSelectedCsv() {
           class="sl-load-link"
           :title="`当前开发板存在外部进程负载 (LoadAvg: ${highExternalLoad})，点击排查`"
         >
-          · 外部负载 {{ String(highExternalLoad).split(' ')[0] }}
+          负载 {{ Number(String(highExternalLoad).split(' ')[0] || 0).toFixed(1) }}
         </router-link>
       </div>
 
-      <div v-if="studioTab === 'manual'" class="slt-right">
-        <div class="sl-run-cluster">
+      <!-- 中心路径节点：在主挑方案/微调/结果路径显示四节点；进入深层分析子页时直接居中展示四个并列子视图胶囊 -->
+      <nav
+        v-if="studioTab === 'manual' && (stageView === 'env_proto' || stageView === 'timing')"
+        class="dpt-center-track"
+        aria-label="多核干扰实验路径跳点"
+      >
+        <button
+          type="button"
+          class="dpt-step-node"
+          :class="{ active: stageView === 'env_proto' && hubNode === 'schemes' }"
+          @click="selectPathNode('schemes')"
+        >
+          <span class="dpt-step-idx">1</span>
+          <span>挑选方案</span>
+        </button>
+        <span class="dpt-track-line"></span>
+        <button
+          type="button"
+          class="dpt-step-node"
+          :class="{ active: stageView === 'env_proto' && hubNode === 'victim' }"
+          @click="selectPathNode('victim')"
+        >
+          <span class="dpt-step-idx">2</span>
+          <span>被测程序</span>
+        </button>
+        <span class="dpt-track-line"></span>
+        <button
+          type="button"
+          class="dpt-step-node"
+          :class="{ active: stageView === 'env_proto' && hubNode === 'cores' }"
+          @click="selectPathNode('cores')"
+        >
+          <span class="dpt-step-idx">3</span>
+          <span>逐核微调</span>
+        </button>
+        <span class="dpt-track-line"></span>
+        <button
+          type="button"
+          class="dpt-step-node"
+          :class="{ active: stageView === 'timing', 'has-data': allDisplayRuns.length > 0 }"
+          @click="selectPathNode('timing')"
+        >
+          <span class="dpt-step-idx">4</span>
+          <span>实测结果</span>
+        </button>
+      </nav>
+      <nav
+        v-else-if="studioTab === 'manual'"
+        class="dpt-deep-jumps"
+        aria-label="深层分析视图切换"
+      >
+        <button
+          type="button"
+          :class="{ active: stageView === 'code_cfg' }"
+          @click="openCodeStageForCore(inspectedCoreId)"
+        >
+          代码与控制流
+        </button>
+        <button
+          type="button"
+          :class="{ active: stageView === 'topology' }"
+          @click="switchStageView('topology')"
+        >
+          共享存储拓扑
+        </button>
+        <button
+          type="button"
+          :class="{ active: stageView === 'charts' }"
+          @click="switchStageView('charts')"
+        >
+          参数影响分析
+        </button>
+        <button
+          type="button"
+          :class="{ active: stageView === 'cli' }"
+          @click="switchStageView('cli')"
+        >
+          板端命令行
+        </button>
+      </nav>
+      <div v-else class="dpt-subtab-badge">
+        <strong>{{ SUB_TAB_DISPLAY_TITLE[studioTab] }}</strong>
+      </div>
+
+      <div class="dpt-right">
+        <template v-if="studioTab === 'manual' && stageView === 'env_proto'">
           <div class="sl-name-sync-wrap">
             <input
               v-model="runName"
-              class="sl-top-inp name"
-              placeholder="实验名称（自动跟随配置）"
+              class="dpt-name-inp"
+              placeholder="实验名称（自动跟随所选方案）"
               :title="`当前实验名称：${runName}\n自动意图命名：${autoIntentRunName}`"
               @input="runNameManuallyEdited = true"
             />
@@ -4745,78 +4958,44 @@ function exportSelectedCsv() {
               ↻
             </button>
           </div>
-          <label class="sl-top-inline" title="三相配对采样轮次 (3~20轮)">
-            <span>轮次</span>
-            <input
-              v-model.number="rounds"
-              type="number"
-              min="3"
-              max="20"
-              step="1"
-              class="sl-top-inp num"
-              @blur="clampRounds"
-            />
-          </label>
-          <label class="sl-top-inline chk" title="计时结束后独立运行 perf stat 采集硬件计数器">
-            <input v-model="collectPmu" type="checkbox" />
-            <span>PMU</span>
-          </label>
           <button
             type="button"
-            class="sl-primary-btn"
+            class="dpt-pill-btn"
+            :class="{ active: showSchemeDrawer }"
+            title="打开平台方案库（保存/分享/套用）"
+            @click="showSchemeDrawer = !showSchemeDrawer"
+          >
+            方案库({{ schemeCounts.all }})
+          </button>
+        </template>
+
+        <template v-else-if="studioTab === 'manual'">
+          <button
+            type="button"
+            class="dpt-run-pill"
             :disabled="launching || !selectedBoardId"
             @click="launchOnBoard"
           >
             {{ launching ? '测试中...' : '▶ 开始测试' }}
           </button>
-        </div>
-
-        <div class="sl-sec-cluster">
-          <button
-            type="button"
-            class="sl-ghost-btn"
-            :class="{ active: showSchemeDrawer }"
-            title="打开方案库（仅展示方案名，悬停看概况，点击 ▸ 或按 Alt+E 展开详情）"
-            @click="showSchemeDrawer = !showSchemeDrawer"
-          >
-            方案库({{ schemeCounts.all }})
+          <button type="button" class="dpt-back-btn" @click="selectPathNode('schemes')">
+            ← 返回挑方案
           </button>
-          <div class="sl-more-menu-wrap">
-            <button
-              type="button"
-              class="sl-ghost-btn"
-              :class="{ active: topbarMoreOpen }"
-              @click="topbarMoreOpen = !topbarMoreOpen"
-            >
-              更多 {{ topbarMoreOpen ? '▴' : '▾' }}
-            </button>
-            <div v-if="topbarMoreOpen" class="sl-more-dropdown" @mouseleave="topbarMoreOpen = false">
-              <button type="button" @click="topbarMoreOpen = false; openSaveCurrentSingleScheme()">
-                保存当前方案至平台
-              </button>
-              <button type="button" @click="topbarMoreOpen = false; enqueueCurrentConfigToBatch()">
-                加入批量队列 (当前 {{ batchQueue.length }} 组)
-              </button>
-              <button type="button" @click="topbarMoreOpen = false; loadPi4ShowcaseDemo()">
-                载入实测参考样本
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
+        </template>
 
-      <div v-else class="slt-right">
-        <button
-          v-if="batchQueue.length > 0 && studioTab !== 'batch'"
-          type="button"
-          class="sl-ghost-btn"
-          @click="studioTab = 'batch'"
-        >
-          批跑队列({{ batchQueue.length }})
-        </button>
-        <button type="button" class="sl-ghost-btn" @click="studioTab = 'manual'">
-          ← 返回单次测试
-        </button>
+        <template v-else>
+          <button
+            v-if="batchQueue.length > 0 && studioTab !== 'batch'"
+            type="button"
+            class="dpt-pill-btn"
+            @click="studioTab = 'batch'"
+          >
+            批量队列({{ batchQueue.length }})
+          </button>
+          <button type="button" class="dpt-back-btn" @click="selectPathNode('schemes')">
+            ← 返回挑方案
+          </button>
+        </template>
       </div>
     </header>
 
@@ -4841,809 +5020,12 @@ function exportSelectedCsv() {
       @toast="(m) => (appliedTuneToast = m)"
     />
 
-    <!-- 非强制实验目录步骤引导条（覆盖多核架构与实时压测全流程，支持任意步骤随时自由点选跳转或一键收起） -->
-    <ContentionStepDirectory
-      v-if="showStepDirectory"
-      :module-label="studioTab"
-      :active-tab="studioTab"
-      :steps="currentDirectorySteps"
-      :current-step="activeStepNum"
-      :detail-expanded="guideDetailExpanded"
-      @select-step="handleSelectDirectoryStep"
-      @toggle-detail="toggleGuideDetail"
-      @trigger-action="handleDirectoryAction"
-      @switch-macro-tab="handleSwitchMacroTab"
-    />
-
-    <!-- ==================== 主模块：左控右显 · 全幅无框双栏实验台 ==================== -->
+    <!-- ==================== 主模块：多邻国式中心示例图直选 + 按需自由跳转画布 ==================== -->
     <div v-if="studioTab === 'manual'" class="sl-workbench">
-      <!-- 左侧物理核心与核上负载部署栏 (CPU 0 ~ CPU N-1；核上应用 ≠ 干扰通道，干扰通道为跨核共享资源争用特性) -->
-      <aside class="sl-channel-pane">
-        <div class="slc-head">
-          <span class="slc-title" title="按当前步骤自动收起非焦点核心；悬停查看概况，点击 ▸ 或按 Alt+E 展开详细参数">
-            各核负载 (CPU 0~{{ boardCores - 1 }})
-          </span>
-          <div class="slc-head-tools">
-            <select
-              v-if="presets.length > 0"
-              class="sl-ghost-sel"
-              title="套用预设方案（仅展示方案名）"
-              @change="
-                (ev) => {
-                  const sel = presets.find((x) => x.key === (ev.target as HTMLSelectElement).value)
-                  if (sel) applyPreset(sel)
-                  ;(ev.target as HTMLSelectElement).value = ''
-                }
-              "
-            >
-              <option value="">快速方案 ▾</option>
-              <option v-for="p in presets" :key="p.key" :value="p.key">{{ p.name.split(' (')[0] }}</option>
-            </select>
-          </div>
-        </div>
-
-        <template v-for="cid in physicalCoreIds" :key="'core-rack-' + cid">
-          <!-- ===== 分支 A：当前物理核 cid 为 ★被测计时核 ===== -->
-          <div
-            v-if="cid === victimCoreId"
-            class="sl-core-strip victim"
-            :class="{
-              collapsed: focusedLeftCoreId !== cid,
-              focused: selectedTopoNode === `cpu${cid}` || focusedLeftCoreId === cid,
-              'step-highlight': manualStep === 3 || manualStep === 4,
-            }"
-            @mouseenter="hoveredStudioTarget = 'core:' + cid"
-            @mouseleave="hoveredStudioTarget = null"
-          >
-            <div
-              class="scs-row1"
-              :data-hover-tip="focusedLeftCoreId === cid ? '' : buildCollapsedCoreSummary(cid).tip"
-              data-hover-pos="left"
-              @click="focusedLeftCoreId !== cid && toggleFocusLeftCore(cid)"
-            >
-              <span class="scs-dot victim"></span>
-              <strong class="scs-name" @click.stop="selectTopoNode(`cpu${cid}` as any)">CPU {{ cid }}</strong>
-              <span class="scs-role victim-badge">★ 被测</span>
-
-              <template v-if="focusedLeftCoreId !== cid">
-                <span class="scs-collapsed-sum">{{ buildCollapsedCoreSummary(cid).label }}</span>
-                <button
-                  type="button"
-                  class="scs-fold-btn"
-                  title="展开该核详细参数 (快捷键 Alt+E)"
-                  @click.stop="toggleFocusLeftCore(cid)"
-                >
-                  ▸
-                </button>
-              </template>
-
-              <template v-else>
-                <!-- 真实程序 vs 合成原语 二态胶囊 -->
-                <div class="scs-mode-toggle" title="被测核同样支持运行真实程序或合成硬件探针" @click.stop>
-                  <button
-                    type="button"
-                    :class="{ active: !victimIsSyntheticMode }"
-                    @click="setCoreSourceMode(cid, 'real')"
-                  >
-                    真实
-                  </button>
-                  <button
-                    type="button"
-                    :class="{ active: victimIsSyntheticMode }"
-                    @click="setCoreSourceMode(cid, 'synthetic')"
-                  >
-                    合成
-                  </button>
-                </div>
-
-                <div class="scs-links" @click.stop>
-                  <button
-                    v-if="!victimIsSyntheticMode && cLibraryPrograms.length > 0"
-                    type="button"
-                    class="sl-link-btn"
-                    :class="{ 'fav-active': openLibPickerCoreId === cid }"
-                    title="从程序库选配被测负载（仅列名称，悬停看概况，Alt+E 展开详情）"
-                    @click="toggleLibPickerForCore(cid)"
-                  >
-                    选库{{ openLibPickerCoreId === cid ? '▴' : '▾' }}
-                  </button>
-                  <button
-                    v-else-if="victimIsSyntheticMode"
-                    type="button"
-                    class="sl-link-btn muted"
-                    title="恢复该合成探针的推荐工作集与步长"
-                    @click="applyVictimSyntheticProbe(victim.kind)"
-                  >
-                    重置
-                  </button>
-                  <button
-                    v-if="victim.kind !== 'shell_cmd'"
-                    type="button"
-                    class="sl-link-btn muted"
-                    title="查看源码、@param 与汇编 CFG"
-                    @click="openCodeStageForCore(cid)"
-                  >
-                    代码
-                  </button>
-                  <button
-                    type="button"
-                    class="scs-fold-btn open"
-                    title="收起该核详情 (快捷键 Alt+E)"
-                    @click="toggleFocusLeftCore(cid)"
-                  >
-                    ▾
-                  </button>
-                </div>
-              </template>
-            </div>
-
-            <template v-if="focusedLeftCoreId === cid">
-              <!-- 内联真实程序检索器 (默认仅展示程序名，指向显示概况，点击 ▸ 或 Alt+E 展开详情) -->
-              <div v-if="openLibPickerCoreId === cid" class="cpu0-lib-picker">
-                <div class="clp-search">
-                  <input
-                    v-model="cpu0LibQuery"
-                    type="text"
-                    placeholder="搜程序名 / 类型 / 资源..."
-                  />
-                  <button v-if="cpu0LibQuery" type="button" class="clp-clear" @click="cpu0LibQuery = ''">✕</button>
-                </div>
-                <div class="clp-quick-tags">
-                  <button
-                    type="button"
-                    :class="{ active: !cpu0OnlyFavs && !cpu0ResFilter && !cpu0CompatPreset }"
-                    @click="cpu0OnlyFavs = false; cpu0ResFilter = ''; cpu0CompatPreset = ''"
-                  >
-                    全部
-                  </button>
-                  <button
-                    type="button"
-                    :class="{ active: cpu0CompatPreset === 'recommended' }"
-                    @click="cpu0CompatPreset = cpu0CompatPreset === 'recommended' ? '' : 'recommended'"
-                  >
-                    ★首选
-                  </button>
-                  <button
-                    type="button"
-                    :class="{ active: cpu0CompatPreset === 'verified' }"
-                    @click="cpu0CompatPreset = cpu0CompatPreset === 'verified' ? '' : 'verified'"
-                  >
-                    ✓已跑({{ studioVerifiedCount }})
-                  </button>
-                  <button
-                    type="button"
-                    class="fav"
-                    :class="{ active: cpu0OnlyFavs }"
-                    @click="cpu0OnlyFavs = !cpu0OnlyFavs"
-                  >
-                    ★收藏({{ studioFavCount }})
-                  </button>
-                </div>
-                <div class="clp-list">
-                  <div v-if="cpu0FilteredLibrary.length === 0" class="clp-empty">无匹配程序</div>
-                  <div
-                    v-for="lp in cpu0FilteredLibrary"
-                    :key="lp.key"
-                    class="clp-item"
-                    :class="{ active: quickLibImportKey === lp.key }"
-                    :data-hover-tip="expandedInlineProgKeys[lp.key] ? '' : formatCompatHoverTip(lp)"
-                    data-hover-pos="left"
-                    @mouseenter="hoveredStudioTarget = 'lprog:' + lp.key"
-                    @mouseleave="hoveredStudioTarget = 'core:' + cid"
-                    @click="pickLibraryProgramForCore(cid, lp)"
-                  >
-                    <button
-                      type="button"
-                      class="clp-star"
-                      :class="{ active: lp.is_favorite }"
-                      @click.stop="toggleStudioProgFavorite(lp)"
-                    >
-                      {{ lp.is_favorite ? '★' : '☆' }}
-                    </button>
-                    <div class="clp-body">
-                      <div class="clp-top">
-                        <strong>{{ lp.name.split(' ')[0] }}</strong>
-                        <button
-                          type="button"
-                          class="clp-exp-btn"
-                          :title="expandedInlineProgKeys[lp.key] ? '收起详情 (Alt+E)' : '展开详情 (Alt+E)'"
-                          @click.stop="toggleInlineProgDetail(lp.key)"
-                        >
-                          {{ expandedInlineProgKeys[lp.key] ? '▾' : '▸' }}
-                        </button>
-                      </div>
-                      <div v-if="expandedInlineProgKeys[lp.key]" class="clp-meta" @click.stop>
-                        <span>{{ lp.working_set_kb }}K · {{ resolveProgramMeta(lp).paramLabel }}</span>
-                        <span>· {{ resolveProgramMeta(lp).progType }}</span>
-                        <span v-if="lp.compat" class="clp-compat-chip" :class="lp.compat.run_status">
-                          {{ lp.compat.run_status === 'verified' ? '✓已跑' : lp.compat.run_status === 'failed' ? '✗异常' : '○未跑' }}
-                        </span>
-                        <em
-                          v-for="sr in resolveProgramMeta(lp).sharedResources"
-                          :key="sr"
-                          class="clp-res"
-                          :class="sharedResourceTone(sr)"
-                        >
-                          {{ sr }}
-                        </em>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- A1: 被测核处于「真实程序」模式 -->
-              <template v-if="!victimIsSyntheticMode">
-                <select
-                  v-model="victim.kind"
-                  class="sl-soft-sel"
-                  :title="`${cpu0ActiveTagSummary.progType} · ${cpu0ActiveTagSummary.paramLabel}`"
-                  @change="quickLibImportKey = ''; onVictimKindChange()"
-                >
-                  <option v-for="vt in victimTemplates" :key="vt.key" :value="vt.key">
-                    {{
-                      vt.key === 'custom_c' && importedVictimTitle
-                        ? importedVictimTitle
-                        : vt.key === 'shell_cmd'
-                          ? `板端可执行程序 (CPU ${cid})`
-                          : vt.label.split(' (')[0]
-                    }}
-                  </option>
-                </select>
-
-                <div v-if="victim.kind !== 'shell_cmd'" class="scs-params">
-                  <label :title="victimParamSpec.wsHoverTip">
-                    <input
-                      v-model.number="victim.working_set_kb"
-                      type="number"
-                      min="32"
-                      max="32768"
-                      step="64"
-                      class="sl-soft-num"
-                      @blur="clampVictimParams"
-                    />
-                    <small>K</small>
-                  </label>
-                  <label title="单轮迭代次数 (1~500)">
-                    <input
-                      v-model.number="victim.iterations"
-                      type="number"
-                      min="1"
-                      max="500"
-                      step="1"
-                      class="sl-soft-num"
-                      @blur="clampVictimParams"
-                    />
-                    <small>次</small>
-                  </label>
-                  <select v-model="victim.compile_flags" class="sl-soft-mode" title="被测核程序独立 GCC 编译优化等级">
-                    <option value="-O0">-O0</option>
-                    <option value="-O1">-O1</option>
-                    <option value="-O2">-O2</option>
-                    <option value="-O3">-O3</option>
-                    <option value="-Os">-Os</option>
-                    <option value="-Ofast">-Ofast</option>
-                  </select>
-                  <button
-                    type="button"
-                    class="scs-grid-btn"
-                    title="对比不同 GCC 优化等级下的目标码与汇编 CFG"
-                    @click="openCodeStageForCore('gcc_opt')"
-                  >
-                    目标码
-                  </button>
-                </div>
-                <div v-else class="scs-shell">
-                  <input
-                    v-model="victim.shell_command"
-                    class="sl-soft-txt"
-                    placeholder="/home/pxy/bench/disparity ..."
-                  />
-                </div>
-              </template>
-
-              <!-- A2: 被测核处于「合成原语探针」模式 -->
-              <template v-else>
-                <select
-                  :value="victim.kind"
-                  class="sl-soft-sel"
-                  @change="(ev) => applyVictimSyntheticProbe((ev.target as HTMLSelectElement).value)"
-                >
-                  <option
-                    v-for="pm in primitives.filter((p) => p.key !== 'custom_c')"
-                    :key="pm.key"
-                    :value="pm.key"
-                  >
-                    {{ pm.label.split(' (')[0] }}
-                  </option>
-                </select>
-
-                <div class="scs-params">
-                  <label title="合成探针工作集大小 (KiB)">
-                    <input
-                      v-model.number="victim.working_set_kb"
-                      type="number"
-                      min="32"
-                      max="32768"
-                      step="64"
-                      class="sl-soft-num"
-                      @blur="clampVictimParams"
-                    />
-                    <small>K</small>
-                  </label>
-                  <label title="合成探针访问步长 (Bytes)">
-                    <input
-                      v-model.number="victim.stride_bytes"
-                      type="number"
-                      min="8"
-                      max="32768"
-                      step="64"
-                      class="sl-soft-num"
-                    />
-                    <small>B</small>
-                  </label>
-                  <select v-model="victim.access_mode" class="sl-soft-mode" title="合成探针读写模式">
-                    <option value="write">WRITE</option>
-                    <option value="read">READ</option>
-                    <option value="read_write">RW</option>
-                    <option value="random">RAND</option>
-                  </select>
-                  <label title="单轮重复轮数">
-                    <input
-                      v-model.number="victim.iterations"
-                      type="number"
-                      min="1"
-                      max="500"
-                      step="1"
-                      class="sl-soft-num"
-                      @blur="clampVictimParams"
-                    />
-                    <small>次</small>
-                  </label>
-                </div>
-              </template>
-
-              <!-- 该核负载所触及的「干扰通道特性」无框行 -->
-              <div class="scs-ch-traits">
-                <span class="sct-lbl" title="干扰通道是共享硬件资源争用特性，由多核并发负载共同触发">
-                  涉及通道:
-                </span>
-                <template v-for="(ch, cIdx) in getCoreChannelTraits(cid)" :key="ch.key">
-                  <span v-if="cIdx > 0" class="sct-dot">·</span>
-                  <button
-                    type="button"
-                    class="sct-chip"
-                    :class="{ contended: ch.contended }"
-                    :title="ch.tip"
-                    @click="stageView = 'topology'; selectTopoNode(ch.key)"
-                  >
-                    {{ ch.label }}
-                  </button>
-                </template>
-              </div>
-            </template>
-          </div>
-
-          <!-- ===== 分支 B：当前物理核 cid 为 并发干扰核 / 静默空闲核 ===== -->
-          <div
-            v-else-if="getInterfererForCore(cid)"
-            class="sl-core-strip"
-            :class="{
-              collapsed: focusedLeftCoreId !== cid,
-              idle: !getInterfererForCore(cid)!.enabled,
-              focused: selectedTopoNode === `cpu${cid}` || focusedLeftCoreId === cid,
-              'step-highlight': manualStep === 3 || manualStep === 5 || manualStep === 6,
-            }"
-            @mouseenter="hoveredStudioTarget = 'core:' + cid"
-            @mouseleave="hoveredStudioTarget = null"
-          >
-            <div
-              class="scs-row1"
-              :data-hover-tip="focusedLeftCoreId === cid ? '' : buildCollapsedCoreSummary(cid).tip"
-              data-hover-pos="left"
-              @click="focusedLeftCoreId !== cid && toggleFocusLeftCore(cid)"
-            >
-              <input
-                v-model="getInterfererForCore(cid)!.enabled"
-                type="checkbox"
-                class="scs-chk"
-                title="启用或静默该并发干扰核"
-                @click.stop
-              />
-              <strong class="scs-name" @click.stop="selectTopoNode(`cpu${cid}` as any)">
-                CPU {{ cid }}
-              </strong>
-
-              <template v-if="focusedLeftCoreId !== cid">
-                <span class="scs-collapsed-sum">{{ buildCollapsedCoreSummary(cid).label }}</span>
-                <button
-                  type="button"
-                  class="scs-fold-btn"
-                  title="展开该核详细配置 (快捷键 Alt+E)"
-                  @click.stop="toggleFocusLeftCore(cid)"
-                >
-                  ▸
-                </button>
-              </template>
-
-              <template v-else>
-                <button
-                  type="button"
-                  class="scs-promote-btn"
-                  title="将该物理核切换为★被测计时核"
-                  @click.stop="setVictimCore(cid)"
-                >
-                  设为被测
-                </button>
-
-                <div
-                  v-if="getInterfererForCore(cid)!.enabled"
-                  class="scs-mode-toggle"
-                  title="切换该核心注入真实并发程序或合成访存原语"
-                  @click.stop
-                >
-                  <button
-                    type="button"
-                    :class="{ active: isInterfererRealMode(getInterfererForCore(cid)) }"
-                    @click="setCoreSourceMode(cid, 'real')"
-                  >
-                    真实
-                  </button>
-                  <button
-                    type="button"
-                    :class="{ active: !isInterfererRealMode(getInterfererForCore(cid)) }"
-                    @click="setCoreSourceMode(cid, 'synthetic')"
-                  >
-                    合成
-                  </button>
-                </div>
-                <span v-else class="scs-role">空闲静默</span>
-
-                <div class="scs-links" @click.stop>
-                  <template v-if="getInterfererForCore(cid)!.enabled">
-                    <button
-                      v-if="isInterfererRealMode(getInterfererForCore(cid)) && cLibraryPrograms.length > 0"
-                      type="button"
-                      class="sl-link-btn"
-                      :class="{ 'fav-active': openLibPickerCoreId === cid }"
-                      @click="toggleLibPickerForCore(cid)"
-                    >
-                      选库{{ openLibPickerCoreId === cid ? '▴' : '▾' }}
-                    </button>
-                    <button
-                      v-else
-                      type="button"
-                      class="sl-link-btn muted"
-                      :title="specOfCore(getInterfererForCore(cid)!).recMultilineTip"
-                      @click="applyCoreRecommended(getInterfererForCore(cid)!)"
-                    >
-                      重置
-                    </button>
-                    <button
-                      type="button"
-                      class="sl-link-btn muted"
-                      @click="openCodeStageForCore(cid)"
-                    >
-                      代码
-                    </button>
-                  </template>
-                  <button
-                    type="button"
-                    class="scs-fold-btn open"
-                    title="收起该核详情 (快捷键 Alt+E)"
-                    @click="toggleFocusLeftCore(cid)"
-                  >
-                    ▾
-                  </button>
-                </div>
-              </template>
-            </div>
-
-            <template v-if="focusedLeftCoreId === cid">
-              <!-- 干扰核内联真实程序检索面板 (默认仅展示程序名，指向看概况，点击 ▸ 或 Alt+E 展开详情) -->
-              <div
-                v-if="getInterfererForCore(cid)!.enabled && openLibPickerCoreId === cid"
-                class="cpu0-lib-picker"
-              >
-                <div class="clp-search">
-                  <input
-                    v-model="cpu0LibQuery"
-                    type="text"
-                    placeholder="搜并发程序名 / 共享资源..."
-                  />
-                  <button v-if="cpu0LibQuery" type="button" class="clp-clear" @click="cpu0LibQuery = ''">✕</button>
-                </div>
-                <div class="clp-list">
-                  <div
-                    v-for="lp in cpu0FilteredLibrary"
-                    :key="lp.key"
-                    class="clp-item"
-                    :class="{ active: getInterfererForCore(cid)!.real_prog_key === lp.key }"
-                    :data-hover-tip="expandedInlineProgKeys[lp.key] ? '' : formatCompatHoverTip(lp)"
-                    data-hover-pos="left"
-                    @mouseenter="hoveredStudioTarget = 'lprog:' + lp.key"
-                    @mouseleave="hoveredStudioTarget = 'core:' + cid"
-                    @click="pickLibraryProgramForCore(cid, lp)"
-                  >
-                    <div class="clp-body">
-                      <div class="clp-top">
-                        <strong>{{ lp.name.split(' ')[0] }}</strong>
-                        <button
-                          type="button"
-                          class="clp-exp-btn"
-                          :title="expandedInlineProgKeys[lp.key] ? '收起详情 (Alt+E)' : '展开详情 (Alt+E)'"
-                          @click.stop="toggleInlineProgDetail(lp.key)"
-                        >
-                          {{ expandedInlineProgKeys[lp.key] ? '▾' : '▸' }}
-                        </button>
-                      </div>
-                      <div v-if="expandedInlineProgKeys[lp.key]" class="clp-meta" @click.stop>
-                        <span>{{ lp.working_set_kb }}K · {{ resolveProgramMeta(lp).progType }}</span>
-                        <span v-if="lp.compat" class="clp-compat-chip" :class="lp.compat.run_status">
-                          {{ lp.compat.run_status === 'verified' ? '✓已跑' : '○未跑' }}
-                        </span>
-                        <em
-                          v-for="sr in resolveProgramMeta(lp).sharedResources"
-                          :key="sr"
-                          class="clp-res"
-                          :class="sharedResourceTone(sr)"
-                        >
-                          {{ sr }}
-                        </em>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <template v-if="getInterfererForCore(cid)!.enabled">
-                <!-- B1: 干扰核运行「真实程序 / 板端命令」 -->
-                <template v-if="isInterfererRealMode(getInterfererForCore(cid))">
-                  <select
-                    class="sl-soft-sel"
-                    :value="
-                      getInterfererForCore(cid)!.primitive === 'shell_cmd'
-                        ? '__shell__'
-                        : getInterfererForCore(cid)!.real_prog_key || cLibraryPrograms[0]?.key || ''
-                    "
-                    @change="
-                      (ev) =>
-                        onInterfererRealSelectChange(
-                          getInterfererForCore(cid)!,
-                          (ev.target as HTMLSelectElement).value,
-                        )
-                    "
-                  >
-                    <option v-for="lp in cLibraryPrograms" :key="lp.key" :value="lp.key">
-                      {{ lp.name.split(' ')[0] }}
-                    </option>
-                    <option value="__shell__">板端可执行进程 (CPU {{ cid }})</option>
-                  </select>
-
-                  <div v-if="getInterfererForCore(cid)!.primitive === 'shell_cmd'" class="scs-shell">
-                    <input
-                      v-model="getInterfererForCore(cid)!.shell_command"
-                      class="sl-soft-txt"
-                      placeholder="/usr/bin/sqlite3 /tmp/test.db ..."
-                    />
-                  </div>
-                  <div v-else class="scs-params">
-                    <label title="该核并发真实程序的工作集缓冲区大小 (KiB)">
-                      <input
-                        v-model.number="getInterfererForCore(cid)!.working_set_kb"
-                        type="number"
-                        min="32"
-                        max="32768"
-                        step="64"
-                        class="sl-soft-num"
-                      />
-                      <small>K</small>
-                    </label>
-                    <span class="scs-real-tag">真实业务共跑</span>
-                    <button
-                      type="button"
-                      class="sl-link-btn muted"
-                      style="margin-left: auto"
-                      @click="openCodeStageForCore(cid)"
-                    >
-                      源码/@param →
-                    </button>
-                  </div>
-                </template>
-
-                <!-- B2: 干扰核运行「合成访存原语」 -->
-                <template v-else>
-                  <select
-                    v-model="getInterfererForCore(cid)!.primitive"
-                    class="sl-soft-sel"
-                    @change="onCorePrimitiveChange(getInterfererForCore(cid)!)"
-                  >
-                    <option v-for="pm in primitives" :key="pm.key" :value="pm.key">
-                      {{ pm.label.split(' (')[0] }}
-                    </option>
-                  </select>
-
-                  <div class="scs-params">
-                    <label :title="specOfCore(getInterfererForCore(cid)!).wsHoverTip">
-                      <input
-                        v-model.number="getInterfererForCore(cid)!.working_set_kb"
-                        type="number"
-                        :min="specOfCore(getInterfererForCore(cid)!).wsMin"
-                        :max="specOfCore(getInterfererForCore(cid)!).wsMax"
-                        :step="specOfCore(getInterfererForCore(cid)!).wsStep"
-                        class="sl-soft-num"
-                        @blur="clampCoreParams(getInterfererForCore(cid)!)"
-                      />
-                      <small>K</small>
-                    </label>
-
-                    <label
-                      v-if="getInterfererForCore(cid)!.primitive !== 'custom_c'"
-                      :title="specOfCore(getInterfererForCore(cid)!).strideHoverTip"
-                    >
-                      <input
-                        v-model.number="getInterfererForCore(cid)!.stride_bytes"
-                        type="number"
-                        :min="specOfCore(getInterfererForCore(cid)!).strideMin"
-                        :max="specOfCore(getInterfererForCore(cid)!).strideMax"
-                        :step="specOfCore(getInterfererForCore(cid)!).strideStep"
-                        :disabled="specOfCore(getInterfererForCore(cid)!).strideFixed"
-                        class="sl-soft-num"
-                        @blur="clampCoreParams(getInterfererForCore(cid)!)"
-                      />
-                      <small>B</small>
-                    </label>
-
-                    <select
-                      v-model="getInterfererForCore(cid)!.access_mode"
-                      class="sl-soft-mode"
-                      :disabled="specOfCore(getInterfererForCore(cid)!).modeFixed"
-                      :title="specOfCore(getInterfererForCore(cid)!).modeHoverTip"
-                    >
-                      <option
-                        v-for="opt in specOfCore(getInterfererForCore(cid)!).modeOptions"
-                        :key="opt.value"
-                        :value="opt.value"
-                      >
-                        {{ opt.value === 'read_write' ? 'R/W' : opt.value.toUpperCase() }}
-                      </option>
-                    </select>
-
-                    <label :title="specOfCore(getInterfererForCore(cid)!).dutyHoverTip">
-                      <input
-                        v-model.number="getInterfererForCore(cid)!.duty_pct"
-                        type="number"
-                        :min="specOfCore(getInterfererForCore(cid)!).dutyMin"
-                        :max="specOfCore(getInterfererForCore(cid)!).dutyMax"
-                        :step="specOfCore(getInterfererForCore(cid)!).dutyStep"
-                        class="sl-soft-num tiny"
-                        @blur="clampCoreParams(getInterfererForCore(cid)!)"
-                      />
-                      <small>%</small>
-                    </label>
-                  </div>
-
-                  <button
-                    v-if="getInterfererForCore(cid)!.primitive === 'custom_c'"
-                    type="button"
-                    class="sl-custom-hint"
-                    @click="openCodeStageForCore(cid)"
-                  >
-                    自定义 C/汇编 · 点击在右侧编辑 →
-                  </button>
-                </template>
-
-                <!-- 该核干扰负载所触及的「干扰通道特性」无框行 -->
-                <div class="scs-ch-traits">
-                  <span class="sct-lbl" title="该核应用触及的共享硬件干扰通道">
-                    触发通道:
-                  </span>
-                  <template v-for="(ch, cIdx) in getCoreChannelTraits(cid)" :key="ch.key">
-                    <span v-if="cIdx > 0" class="sct-dot">·</span>
-                    <button
-                      type="button"
-                      class="sct-chip"
-                      :class="{ contended: ch.contended }"
-                      :title="ch.tip"
-                      @click="stageView = 'topology'; selectTopoNode(ch.key)"
-                    >
-                      {{ ch.label }}
-                    </button>
-                  </template>
-                </div>
-              </template>
-            </template>
-          </div>
-        </template>
-
-        <!-- 左栏底部：按步骤自动收起的干扰通道争用强度指示 -->
-        <div class="sl-meters-zone" :class="{ collapsed: !leftMetersExpanded }">
-          <div
-            class="smz-hd clickable"
-            :data-hover-tip="leftMetersExpanded ? '' : liveTopoModel.bars.map((b) => `${b.shortName}: ${b.pct}%${b.isFirstBottleneck ? ' (★首要交汇瓶颈)' : ''}`).join('\n')"
-            data-hover-pos="left"
-            @click="leftMetersExpanded = !leftMetersExpanded"
-          >
-            <span>
-              {{ leftMetersExpanded ? '▾' : '▸' }} 通道争用强度
-            </span>
-            <button type="button" class="sl-link-btn" @click.stop="stageView = 'topology'">拓扑图 →</button>
-          </div>
-          <template v-if="leftMetersExpanded">
-            <div
-              v-for="bar in liveTopoModel.bars"
-              :key="bar.key"
-              class="smz-item"
-              :title="bar.detail"
-              @click="stageView = 'topology'; selectTopoNode(bar.key)"
-            >
-              <div class="smz-lbl">
-                <span>
-                  {{ bar.shortName }}
-                  <em v-if="bar.isFirstBottleneck">★首交</em>
-                </span>
-                <strong :class="bar.level">{{ bar.pct }}%</strong>
-              </div>
-              <div class="smz-line">
-                <div class="smz-fill" :class="bar.level" :style="{ width: `${bar.pct}%` }"></div>
-              </div>
-            </div>
-          </template>
-        </div>
-      </aside>
-
-      <!-- 右侧连续主观测舞台（纯白无卡片画布 + 纯下划线视图导航） -->
-      <section class="sl-main-stage">
-        <nav class="sl-stage-tabs">
-          <button
-            type="button"
-            :class="{ active: stageView === 'env_proto' }"
-            @click="switchStageView('env_proto')"
-          >
-            测试配置
-          </button>
-          <button
-            type="button"
-            :class="{ active: stageView === 'timing' }"
-            @click="manualStep = 7; switchStageView('timing', { step: '7' })"
-          >
-            测试结果
-          </button>
-          <button
-            type="button"
-            :class="{ active: stageView === 'code_cfg' }"
-            @click="openCodeStageForCore(inspectedCoreId); switchStageView('code_cfg', { inspect: typeof inspectedCoreId === 'string' ? inspectedCoreId : 'core' })"
-          >
-            代码与控制流图
-          </button>
-          <button
-            type="button"
-            :class="{ active: stageView === 'topology' }"
-            @click="switchStageView('topology')"
-          >
-            存储拓扑与 PMU
-          </button>
-          <button
-            type="button"
-            :class="{ active: stageView === 'charts' }"
-            @click="switchStageView('charts')"
-          >
-            参数影响分析
-          </button>
-          <button
-            type="button"
-            :class="{ active: stageView === 'cli' }"
-            @click="switchStageView('cli')"
-          >
-            板端命令行
-          </button>
-        </nav>
-
-        <!-- ===== 舞台视图 0：七步细粒度实验决策引导工作台 (框架/标尺/角色/被测/干扰选库/参数范围/配对协议) ===== -->
-        <ManualEnvProtocolStage
+      <section class="sl-main-stage" :class="{ 'is-hub-canvas': stageView === 'env_proto' }">
+        <CenteredVisualHub
           v-if="stageView === 'env_proto'"
-          :active-step="manualStep"
-          :framework-profile="frameworkProfile"
+          :hub-node="hubNode"
           :board="currentBoard"
           :board-cores="boardCores"
           :llc-kb="boardLlcKb"
@@ -5652,28 +5034,33 @@ function exportSelectedCsv() {
           :victim="victim"
           :victim-title="victimShortDisplay"
           :interferers="interferers"
+          :primitives="primitives"
           :c-library-programs="cLibraryPrograms"
-          :probing-board="probingBoardTelemetry"
+          :saved-schemes="savedSchemesList"
+          :scheme-total-count="schemeCounts.all"
           :launching="launching"
-          @select-step="handleSelectDirectoryStep"
-          @apply-framework="handleApplyFramework"
-          @jump-autotune="handleLaunchFrameworkAutoTune"
-          @probe-board="handleProbeSelectedBoard"
-          @open-cli="stageView = 'cli'"
+          :has-results="allDisplayRuns.length > 0"
+          @update:hub-node="(n) => selectPathNode(n)"
+          @update:rounds="(r) => { rounds = r; clampRounds() }"
+          @update:collect-pmu="(v) => (collectPmu = v)"
+          @apply-visual-scheme="handleApplyVisualScheme"
+          @apply-saved-scheme="handleApplySavedSchemeFromCard"
+          @open-scheme-drawer="showSchemeDrawer = true"
+          @save-current-scheme="openSaveCurrentSingleScheme"
+          @pick-victim-real="(progKey) => { const p = cLibraryPrograms.find((x) => x.key === progKey); if (p) pickLibraryProgramForCore(victimCoreId, p) }"
+          @pick-victim-synthetic="applyVictimSyntheticProbe"
+          @set-victim-opt="(flg) => (victim.compile_flags = flg)"
           @set-victim-core="setVictimCore"
           @toggle-core-enabled="toggleCoreEnabledById"
           @set-core-source-mode="({ coreId, sourceMode }) => setCoreSourceMode(coreId, sourceMode)"
           @apply-role-template="handleApplyRoleTemplate"
-          @pick-victim-real="(progKey) => { const p = cLibraryPrograms.find((x) => x.key === progKey); if (p) pickLibraryProgramForCore(victimCoreId, p) }"
-          @pick-victim-synthetic="applyVictimSyntheticProbe"
-          @set-victim-opt="(flg) => (victim.compile_flags = flg)"
-          @inject-interferer-prim="handleInjectInterfererPrim"
-          @inject-interferer-real="handleInjectInterfererReal"
-          @apply-hetero-triad="handleApplyFramework('mucotest')"
           @apply-param-scale="handleApplyParamScale"
-          @preview-full-c="openCodeStageForCore('full_c')"
+          @edit-program-code="jumpToEditProgramInLibrary"
+          @inspect-core-code="(target) => openCodeStageForCore(target)"
+          @jump-view="(v) => { if (v === 'timing') selectPathNode('timing'); else if (v === 'code_cfg') openCodeStageForCore(inspectedCoreId); else switchStageView(v) }"
+          @jump-tab="(t) => (studioTab = t)"
           @enqueue-batch="enqueueCurrentConfigToBatch"
-          @load-demo="loadPi4ShowcaseDemo(); stageView = 'timing'; manualStep = 7"
+          @load-demo="loadPi4ShowcaseDemo(); selectPathNode('timing')"
           @launch-run="launchOnBoard"
         />
 
@@ -8547,9 +7934,14 @@ function exportSelectedCsv() {
 }
 
 .sl-load-link {
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: 11.2px;
+  font-weight: 700;
   color: #9a6728;
+  background: #fef6e4;
+  border: 1px solid #ead4a8;
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
   text-decoration: none;
 }
 .sl-load-link:hover {
@@ -8715,12 +8107,26 @@ function exportSelectedCsv() {
   cursor: pointer;
 }
 
-/* 主工作区：左 332px 紧凑网格部署栏 + 右 1fr 聚焦观测主舞台 */
+/* 主工作区：全幅居中流式画布（消除固定双栏挤压，中心展示示例图，深层视图居中展开） */
 .sl-workbench {
   flex: 1;
-  display: grid;
-  grid-template-columns: 332px minmax(0, 1fr);
-  align-items: stretch;
+  display: flex;
+  flex-direction: column;
+  background: var(--rvs-bg-page, #f4f7f5);
+}
+.sl-main-stage {
+  flex: 1;
+  width: 100%;
+  background: var(--rvs-bg-panel, #ffffff);
+}
+.sl-main-stage.is-hub-canvas {
+  background: var(--rvs-bg-page, #f4f7f5);
+}
+.sl-timing-stage,
+.sl-padded-stage {
+  max-width: 1240px;
+  margin: 0 auto;
+  width: 100%;
 }
 
 .sl-channel-pane {
@@ -10066,15 +9472,265 @@ function exportSelectedCsv() {
   color: #b91c1c;
 }
 
-@media (max-width: 1040px) {
-  .sl-workbench,
+/* ==================== 多邻国式极简中心路径顶栏 ==================== */
+.duo-path-topbar {
+  min-height: 54px;
+  padding: 6px 18px;
+  background: var(--rvs-bg-panel, #ffffff);
+  border-bottom: 1px solid var(--rvs-border, #d8e2dc);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  position: sticky;
+  top: 0;
+  z-index: 90;
+}
+.dpt-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.dpt-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.dpt-run-pill {
+  background: var(--rvs-accent, #1f6f54);
+  border: none;
+  color: #ffffff;
+  font-size: 12.2px;
+  font-weight: 700;
+  padding: 6px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.dpt-run-pill:hover:not(:disabled) {
+  background: var(--rvs-accent-hover, #175942);
+}
+.dpt-run-pill:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.dpt-board-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--rvs-bg-sub, #eff4f1);
+  border: 1px solid var(--rvs-border, #d6e1db);
+  padding: 4px 11px;
+  border-radius: 999px;
+  cursor: help;
+}
+.dpt-board-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #94a3b8;
+  flex-shrink: 0;
+}
+.dpt-board-dot.online {
+  background: var(--rvs-ok, #1e7f5c);
+  box-shadow: 0 0 0 3px rgba(30, 127, 92, 0.14);
+}
+.dpt-board-dot.busy {
+  background: #d97706;
+}
+.dpt-board-sel {
+  border: none;
+  background: transparent;
+  font-size: 12.8px;
+  font-weight: 700;
+  color: var(--rvs-text-main, #182a23);
+  cursor: pointer;
+  outline: none;
+  max-width: 145px;
+}
+.dpt-hw-chip {
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  font-size: 11.2px;
+  color: var(--rvs-text-muted, #5c7167);
+  white-space: nowrap;
+}
+
+.dpt-center-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--rvs-bg-sub, #f0f5f2);
+  border: 1px solid var(--rvs-border, #d8e2dc);
+  padding: 4px 8px;
+  border-radius: 999px;
+}
+.dpt-track-line {
+  width: 14px;
+  height: 2px;
+  background: var(--rvs-border-strong, #c5d3cb);
+  border-radius: 2px;
+}
+.dpt-step-node {
+  border: 1.5px solid transparent;
+  background: transparent;
+  color: var(--rvs-text-muted, #586d63);
+  padding: 5px 12px 5px 8px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.14s ease;
+  white-space: nowrap;
+}
+.dpt-step-node:hover {
+  color: var(--rvs-accent, #1f6f54);
+  background: rgba(31, 111, 84, 0.06);
+}
+.dpt-step-idx {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1.5px solid var(--rvs-border-strong, #bfd0c7);
+  color: var(--rvs-text-muted, #586d63);
+  font-family: 'Consolas', monospace;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.dpt-step-node.has-data .dpt-step-idx {
+  border-color: var(--rvs-ok, #1e7f5c);
+  color: var(--rvs-ok, #1e7f5c);
+}
+.dpt-step-node.active {
+  background: var(--rvs-accent, #1f6f54);
+  color: #ffffff;
+  box-shadow: 0 2px 0 rgba(18, 68, 51, 0.35);
+}
+.dpt-step-node.active .dpt-step-idx {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.55);
+  color: #ffffff;
+}
+
+.dpt-subtab-badge {
+  justify-self: center;
+  background: var(--rvs-accent-soft, #e8f3ee);
+  color: var(--rvs-accent, #1f6f54);
+  border: 1px solid var(--rvs-accent-border, #bdd7cb);
+  padding: 5px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+}
+
+.dpt-name-inp {
+  width: 192px;
+  background: var(--rvs-bg-sub, #eff4f1);
+  border: 1px solid var(--rvs-border, #d6e1db);
+  border-radius: 999px;
+  padding: 5px 24px 5px 12px;
+  font-size: 12px;
+  color: var(--rvs-text-main, #182a23);
+  outline: none;
+}
+.dpt-name-inp:focus {
+  background: var(--rvs-bg-panel, #ffffff);
+  border-color: var(--rvs-accent, #1f6f54);
+}
+.dpt-pill-btn {
+  background: var(--rvs-bg-sub, #eff4f1);
+  border: 1px solid var(--rvs-border, #d6e1db);
+  color: var(--rvs-text-main, #253830);
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dpt-pill-btn:hover,
+.dpt-pill-btn.active {
+  background: var(--rvs-accent-soft, #e8f3ee);
+  border-color: var(--rvs-accent, #1f6f54);
+  color: var(--rvs-accent, #1f6f54);
+}
+.dpt-back-btn {
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1.5px solid var(--rvs-accent, #1f6f54);
+  color: var(--rvs-accent, #1f6f54);
+  padding: 5px 13px;
+  border-radius: 999px;
+  font-size: 12.2px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dpt-back-btn:hover {
+  background: var(--rvs-accent-soft, #e8f3ee);
+}
+.dpt-deep-jumps {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--rvs-bg-sub, #eff4f1);
+  border: 1px solid var(--rvs-border, #d6e1db);
+  padding: 2px 4px;
+  border-radius: 999px;
+}
+.dpt-deep-jumps button {
+  border: none;
+  background: transparent;
+  color: var(--rvs-text-muted, #586d63);
+  font-size: 11.8px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dpt-deep-jumps button:hover {
+  color: var(--rvs-text-main, #182a23);
+}
+.dpt-deep-jumps button.active {
+  background: var(--rvs-bg-panel, #ffffff);
+  color: var(--rvs-accent, #1f6f54);
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+:global(html[data-lab-dark='1']) .sl-studio-shell,
+:global(html[data-lab-dark='1']) .sl-subpage-wrap {
+  background: var(--rvs-bg-page);
+}
+:global(html[data-lab-dark='1']) .duo-path-topbar {
+  background: var(--rvs-bg-panel);
+  border-bottom-color: var(--rvs-border);
+}
+
+@media (max-width: 1120px) {
+  .duo-path-topbar {
+    grid-template-columns: 1fr;
+    justify-items: center;
+    padding: 8px 14px;
+  }
+  .dpt-left,
+  .dpt-right {
+    width: 100%;
+    justify-content: space-between;
+  }
   .sl-topo-grid,
   .sbs-panes {
     grid-template-columns: 1fr;
-  }
-  .sl-channel-pane {
-    border-right: none;
-    border-bottom: 1px solid #e3e9f0;
   }
 }
 </style>

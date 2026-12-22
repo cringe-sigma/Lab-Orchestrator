@@ -21,25 +21,33 @@ const onlineBoards = computed(() =>
 const lockedCount = computed(() => boards.value.filter((b) => !!b.locked_by).length)
 const totalRuns = computed(() => contentionCount.value + batchCount.value + tuneCount.value)
 
-const quickModules = [
+const visualEntryCards = [
   {
-    title: '单次干扰测试',
-    desc: '按 CPU 核分配被测程序与并发干扰程序，实测单核基线与多核并发下的执行时间及 WCET',
+    key: 'schemes',
+    title: '干扰方案中心',
+    tag: '推荐起点',
+    desc: '看硬件争用示例图挑方案，一键下发实板配对计时',
     to: '/contention',
   },
   {
+    key: 'batch',
     title: '批量干扰测试',
-    desc: '选择多个被测程序与多组干扰参数自动依次运行，批量对比减速比与截止期余量',
+    tag: '多程序×多方案',
+    desc: '勾选多款被测程序与干扰队列自动依次运行对比',
     to: { path: '/contention', query: { tab: 'batch' } },
   },
   {
+    key: 'autotune',
     title: '最坏干扰搜索',
-    desc: '管理 C 测试程序库，并自动搜索对被测程序造成最大延时的多核干扰配置组合',
+    tag: '自动寻优+程序库',
+    desc: '自动搜索最大减速干扰参数，并管理 C 测试程序库',
     to: { path: '/contention', query: { tab: 'autotune' } },
   },
   {
+    key: 'analytics',
     title: '耗时分布与 WCET',
-    desc: '查看执行时间分布曲线、最坏执行时间 (WCET)、截止期余量与共享硬件 PMU 计数',
+    tag: '时限与 PMU',
+    desc: '查看执行时间分布曲线、最坏耗时与硬件性能计数',
     to: { path: '/contention', query: { tab: 'analytics' } },
   },
 ]
@@ -73,245 +81,236 @@ onMounted(fetchOverview)
 </script>
 
 <template>
-  <div class="dash-root">
-    <!-- 顶部简洁标题与主操作 -->
-    <header class="dash-header">
-      <div>
-        <h1>设备与多核干扰测试概览</h1>
-        <p class="dash-subtitle">管理 ARM 多核开发板锁频/绑核环境，开展片上共享存储层次（LLC / TLB / 总线 / DRAM 行缓冲）争用测量与实时任务 WCET 时限分析</p>
+  <div class="duo-dash-shell">
+    <!-- 中心化欢迎主横幅 -->
+    <section class="duo-dash-hero">
+      <div class="ddh-text">
+        <span class="ddh-pill">
+          <i class="dot" :class="{ ok: onlineBoards.length > 0 }"></i>
+          在线板卡 {{ onlineBoards.length }} / {{ boards.length }} 台 · 累计实测 {{ totalRuns }} 组 · 预约 {{ activeBookingCount }} 项
+        </span>
+        <h1>今天想开展哪项多核干扰实验？</h1>
+        <p>直接在中心看图挑选干扰方案即可实板开跑；需要换被测程序、逐核微调或批量测试可随时按需跳转</p>
       </div>
-      <div class="dash-header-actions">
-        <button type="button" class="btn-ghost" :disabled="loading" @click="fetchOverview">
-          {{ loading ? '刷新中...' : '刷新状态' }}
+      <div class="ddh-actions">
+        <router-link to="/contention" class="ddh-cta-btn">看图挑方案 · 开始测试 →</router-link>
+        <button type="button" class="ddh-ghost-btn" :disabled="loading" @click="fetchOverview">
+          {{ loading ? '刷新中...' : '↻ 刷新板卡' }}
         </button>
-        <router-link to="/contention" class="btn-primary">开始争用实验 →</router-link>
-      </div>
-    </header>
-
-    <div v-if="loadError" class="err-strip">{{ loadError }}</div>
-
-    <!-- 四格清爽大字号状态概览（鼠标悬停展示分项明细） -->
-    <section class="stat-cards">
-      <div class="stat-card rvs-tip-host">
-        <span class="stat-label">在线开发板 <span class="rvs-info-dot">悬停详情</span></span>
-        <div class="stat-value">
-          <strong class="ok">{{ onlineBoards.length }}</strong>
-          <small>/ {{ boards.length }} 台</small>
-        </div>
-        <div class="rvs-tip-pop">
-          <strong>节点连通性概览</strong>
-          <div class="rvs-tip-row"><span>已登记节点总数</span><span>{{ boards.length }} 台</span></div>
-          <div class="rvs-tip-row"><span>在线就绪节点</span><span>{{ onlineBoards.length }} 台</span></div>
-          <div class="rvs-tip-row"><span>离线或未响应</span><span>{{ Math.max(0, boards.length - onlineBoards.length) }} 台</span></div>
-        </div>
-      </div>
-
-      <div class="stat-card rvs-tip-host">
-        <span class="stat-label">当前排他占用</span>
-        <div class="stat-value">
-          <strong>{{ lockedCount }}</strong>
-          <small>台锁定中</small>
-        </div>
-        <div class="rvs-tip-pop">
-          <strong>排他静默保护机制</strong>
-          <div>锁定期间自动暂停后台 SSH 周期巡检，避免外部进程干扰微秒级配对计时。</div>
-        </div>
-      </div>
-
-      <div class="stat-card rvs-tip-host">
-        <span class="stat-label">累计争用实验 <span class="rvs-info-dot">分项</span></span>
-        <div class="stat-value">
-          <strong>{{ totalRuns }}</strong>
-          <small>组记录</small>
-        </div>
-        <div class="rvs-tip-pop">
-          <strong>历史实验归档构成</strong>
-          <div class="rvs-tip-row"><span>单次干扰测试</span><span>{{ contentionCount }} 组</span></div>
-          <div class="rvs-tip-row"><span>批量干扰测试</span><span>{{ batchCount }} 批</span></div>
-          <div class="rvs-tip-row"><span>最坏干扰搜索</span><span>{{ tuneCount }} 项</span></div>
-        </div>
-      </div>
-
-      <div class="stat-card rvs-tip-host">
-        <span class="stat-label">活跃时段预约</span>
-        <div class="stat-value">
-          <strong>{{ activeBookingCount }}</strong>
-          <small>项排期</small>
-        </div>
-        <div class="rvs-tip-pop align-right">
-          <strong>多人防冲突预约</strong>
-          <div>团队成员可提前预约板卡独占测量窗口，避免多核争用实验互相干扰。</div>
-        </div>
       </div>
     </section>
 
-    <!-- 当前接入开发板（高留白清爽卡片，悬停显示完整硬件与系统参数） -->
-    <section class="dash-section">
-      <div class="sec-head">
-        <h2>接入开发板</h2>
-        <router-link to="/boards" class="sec-link">设备维护与 SSH 同步 →</router-link>
+    <div v-if="loadError" class="err-strip">{{ loadError }}</div>
+
+    <!-- 中心四张带示例图的简洁跳转卡片 -->
+    <section class="duo-entry-grid">
+      <router-link
+        v-for="card in visualEntryCards"
+        :key="card.key"
+        :to="card.to"
+        class="duo-entry-card"
+        :class="{ primary: card.key === 'schemes' }"
+      >
+        <div class="dec-art">
+          <!-- 1) 干扰方案中心示意图 -->
+          <svg v-if="card.key === 'schemes'" viewBox="0 0 220 96" class="dec-svg">
+            <rect x="12" y="10" width="44" height="24" rx="5" fill="#dcefe7" stroke="#1f6f54" stroke-width="1.6" />
+            <text x="34" y="25" text-anchor="middle" font-size="9.5" font-weight="800" fill="#16523d">★C0 被测</text>
+            <rect x="64" y="10" width="44" height="24" rx="5" fill="#f7e8e4" stroke="#b8533c" stroke-width="1.4" />
+            <text x="86" y="25" text-anchor="middle" font-size="9" font-weight="700" fill="#983b28">C1 缓存</text>
+            <rect x="116" y="10" width="44" height="24" rx="5" fill="#faefd9" stroke="#b97a22" stroke-width="1.4" />
+            <text x="138" y="25" text-anchor="middle" font-size="9" font-weight="700" fill="#8e5a10">C2 跨行</text>
+            <rect x="168" y="10" width="40" height="24" rx="5" fill="#ece8f8" stroke="#6852a3" stroke-width="1.4" />
+            <text x="188" y="25" text-anchor="middle" font-size="9" font-weight="700" fill="#513c88">C3 TLB</text>
+            <path d="M34 34 V56 M86 34 V56 M138 34 V56 M188 34 V56" stroke="#7d9489" stroke-width="1.6" stroke-dasharray="3 2" />
+            <rect x="18" y="56" width="184" height="28" rx="7" fill="#eaf3ee" stroke="#2c7a5f" stroke-width="1.6" />
+            <text x="110" y="74" text-anchor="middle" font-size="10" font-weight="800" fill="#1c5843">共享 LLC · 总线 · DRAM 争用</text>
+          </svg>
+
+          <!-- 2) 批量干扰测试示意图 -->
+          <svg v-else-if="card.key === 'batch'" viewBox="0 0 220 96" class="dec-svg">
+            <g v-for="r in [0, 1, 2]" :key="'br' + r">
+              <g v-for="c in [0, 1, 2, 3]" :key="'bc' + c">
+                <rect
+                  :x="24 + c * 44"
+                  :y="12 + r * 25"
+                  width="36"
+                  height="19"
+                  rx="4"
+                  :fill="r === 1 && c === 2 ? '#eab5a8' : (r + c) % 2 === 0 ? '#dcefe7' : '#edf3f0'"
+                  :stroke="r === 1 && c === 2 ? '#b8533c' : '#8fb3a2'"
+                  stroke-width="1.3"
+                />
+              </g>
+            </g>
+            <text x="130" y="50" text-anchor="middle" font-size="8.8" font-weight="800" fill="#7f2b1a">2.4×</text>
+          </svg>
+
+          <!-- 3) 最坏干扰搜索示意图 -->
+          <svg v-else-if="card.key === 'autotune'" viewBox="0 0 220 96" class="dec-svg">
+            <line x1="22" y1="78" x2="198" y2="78" stroke="#9eb3a8" stroke-width="1.4" />
+            <line x1="22" y1="16" x2="22" y2="78" stroke="#9eb3a8" stroke-width="1.4" />
+            <path d="M 28 70 Q 66 64, 96 44 T 156 26 L 190 22" fill="none" stroke="#1f6f54" stroke-width="2.4" />
+            <circle cx="96" cy="44" r="3.5" fill="#1f6f54" />
+            <circle cx="156" cy="26" r="4" fill="#b8533c" />
+            <circle cx="190" cy="22" r="5" fill="#b8533c" stroke="#ffffff" stroke-width="1.5" />
+            <text x="164" y="16" font-size="9" font-weight="800" fill="#983b28">★最坏点</text>
+          </svg>
+
+          <!-- 4) 耗时分布与 WCET 示意图 -->
+          <svg v-else viewBox="0 0 220 96" class="dec-svg">
+            <line x1="18" y1="78" x2="202" y2="78" stroke="#9eb3a8" stroke-width="1.4" />
+            <path d="M 26 78 Q 48 24, 70 78" fill="rgba(31,111,84,0.22)" stroke="#1f6f54" stroke-width="2" />
+            <path d="M 88 78 Q 126 18, 174 78" fill="rgba(184,83,60,0.20)" stroke="#b8533c" stroke-width="2" />
+            <line x1="178" y1="16" x2="178" y2="78" stroke="#b8533c" stroke-width="1.6" stroke-dasharray="3 2" />
+            <text x="50" y="22" text-anchor="middle" font-size="8.8" font-weight="700" fill="#1f6f54">Solo</text>
+            <text x="176" y="14" text-anchor="end" font-size="8.8" font-weight="800" fill="#983b28">WCET</text>
+          </svg>
+        </div>
+
+        <div class="dec-body">
+          <div class="dec-title-row">
+            <h3>{{ card.title }}</h3>
+            <span class="dec-tag">{{ card.tag }}</span>
+          </div>
+          <p>{{ card.desc }}</p>
+        </div>
+      </router-link>
+    </section>
+
+    <!-- 接入开发板简洁列表（悬停查看完整微架构与占用信息） -->
+    <section class="duo-board-section">
+      <div class="dbs-head">
+        <h2>已接入开发板 ({{ boards.length }})</h2>
+        <div class="dbs-links">
+          <span v-if="lockedCount > 0" class="dbs-lock-tip">{{ lockedCount }} 台排他锁定中</span>
+          <router-link to="/bookings" class="sec-link">预约日历</router-link>
+          <span>·</span>
+          <router-link to="/boards" class="sec-link">开发板管理 →</router-link>
+        </div>
       </div>
 
       <div v-if="loading" class="empty-box">正在读取开发板状态...</div>
       <div v-else-if="boards.length === 0" class="empty-box">
-        暂未接入开发板，请前往 <router-link to="/boards">开发板管理</router-link> 同步 SSH 配置。
+        暂未接入开发板，请前往 <router-link to="/boards">开发板管理</router-link> 自动搜索或添加 SSH 开发板。
       </div>
-      <div v-else class="board-grid">
-        <div v-for="b in boards" :key="b.id" class="board-card" :class="b.status">
-          <div class="bc-top">
-            <div class="bc-title rvs-tip-host">
-              <span class="status-dot" :class="b.status"></span>
-              <h3>{{ b.name }}</h3>
-              <span class="bc-host">{{ b.username ? `${b.username}@` : '' }}{{ b.host || b.serial_port }}</span>
-              <span class="rvs-info-dot">硬件详情</span>
-              <div class="rvs-tip-pop">
-                <strong>{{ b.hw_info?.model || b.name }}</strong>
-                <div class="rvs-tip-row"><span>连接方式</span><span>{{ b.conn_type.toUpperCase() }} (端口 {{ b.port || 22 }})</span></div>
-                <div class="rvs-tip-row"><span>拓扑核数</span><span>{{ b.hw_info?.cpu_cores || 4 }} 核 (1 受测 + {{ Math.max(1, (b.hw_info?.cpu_cores || 4) - 1) }} 干扰)</span></div>
-                <div class="rvs-tip-row"><span>共享末级缓存</span><span>{{ b.hw_info?.llc_kb || 1024 }} KiB</span></div>
-                <div class="rvs-tip-row"><span>系统负载 LoadAvg</span><span>{{ b.hw_info?.load_avg || '0.00' }}</span></div>
-              </div>
-            </div>
+      <div v-else class="duo-board-list">
+        <div
+          v-for="b in boards"
+          :key="b.id"
+          class="duo-board-row"
+          :class="b.status"
+          :title="`${b.hw_info?.model || b.name}\n连接: ${b.conn_type.toUpperCase()} ${b.host || b.serial_port || ''}\n核心: ${b.hw_info?.cpu_cores || 4} 核 · LLC ${b.hw_info?.llc_kb || 1024} KiB · ${b.hw_info?.governor || 'performance'}`"
+        >
+          <div class="dbr-main">
+            <span class="status-dot" :class="b.status"></span>
+            <strong>{{ b.name }}</strong>
+            <span class="dbr-chip">{{ b.hw_info?.cpu_cores || 4 }}核 · LLC {{ b.hw_info?.llc_kb || 1024 }}K</span>
+            <span v-if="b.hw_info?.temp_c !== undefined" class="dbr-chip">{{ b.hw_info.temp_c }}°C</span>
             <span class="status-pill" :class="{ online: b.status === 'online', locked: !!b.locked_by }">
-              {{
-                b.locked_by
-                  ? `${b.locked_by_name || '成员'}占用中`
-                  : b.status === 'online'
-                    ? '在线空闲'
-                    : '离线'
-              }}
+              {{ b.locked_by ? `${b.locked_by_name || '成员'}占用` : b.status === 'online' ? '在线就绪' : '离线' }}
             </span>
           </div>
-
-          <div class="bc-metrics">
-            <div class="bcm-item">
-              <span>处理器</span>
-              <strong>{{ b.hw_info?.cpu_cores || 4 }} 核 ({{ b.hw_info?.arch || 'ARM64' }})</strong>
-            </div>
-            <div class="bcm-item">
-              <span>共享 LLC</span>
-              <strong>{{ b.hw_info?.llc_kb || 1024 }} KiB</strong>
-            </div>
-            <div class="bcm-item">
-              <span>调频策略</span>
-              <strong :class="{ ok: b.hw_info?.governor === 'performance' }">
-                {{ b.hw_info?.governor || '—' }}
-              </strong>
-            </div>
-            <div class="bcm-item">
-              <span>核心温度</span>
-              <strong :class="{ warn: (b.hw_info?.temp_c || 0) >= 65 }">
-                {{ b.hw_info?.temp_c !== undefined ? `${b.hw_info.temp_c} °C` : '—' }}
-              </strong>
-            </div>
-          </div>
-
-          <div class="bc-actions">
-            <router-link to="/contention" class="btn-card primary">进入争用实验</router-link>
-            <router-link
-              v-if="b.conn_type === 'ssh'"
-              :to="'/ssh-terminal/' + b.id"
-              class="btn-card"
-            >
+          <div class="dbr-acts">
+            <router-link to="/contention" class="btn-card primary">去挑方案测试</router-link>
+            <router-link v-if="b.conn_type === 'ssh'" :to="'/ssh-terminal/' + b.id" class="btn-card">
               SSH 终端
-            </router-link>
-            <router-link
-              v-else-if="b.conn_type === 'serial'"
-              :to="'/terminal/' + b.id"
-              class="btn-card"
-            >
-              串口终端
-            </router-link>
-            <router-link :to="{ path: '/contention', query: { tab: 'batch' } }" class="btn-card">
-              批量干扰测试
             </router-link>
           </div>
         </div>
-      </div>
-    </section>
-
-    <!-- 四个清晰宽敞的常用实验入口 -->
-    <section class="dash-section">
-      <div class="sec-head">
-        <h2>快速入口</h2>
-        <router-link to="/manual" class="sec-link">查看图文使用手册 →</router-link>
-      </div>
-
-      <div class="quick-grid">
-        <router-link v-for="qm in quickModules" :key="qm.title" :to="qm.to" class="quick-card">
-          <div class="qc-top">
-            <h3>{{ qm.title }}</h3>
-            <span class="qc-arrow">→</span>
-          </div>
-          <p>{{ qm.desc }}</p>
-        </router-link>
       </div>
     </section>
   </div>
 </template>
 
 <style scoped>
-.dash-root {
+.duo-dash-shell {
+  max-width: 1020px;
+  margin: 0 auto;
+  padding: 8px 6px 28px;
   display: flex;
   flex-direction: column;
   gap: 22px;
-  max-width: 1280px;
 }
 
-.dash-header {
+.duo-dash-hero {
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1.5px solid var(--rvs-border, #d6e1db);
+  border-radius: 16px;
+  padding: 22px 26px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
+  gap: 20px;
   flex-wrap: wrap;
-  padding-bottom: 4px;
 }
-.dash-header h1 {
-  font-size: 21px;
-  font-weight: 700;
-  color: var(--rvs-text-main);
-  letter-spacing: -0.2px;
-}
-.dash-subtitle {
-  font-size: 13.5px;
-  color: var(--rvs-text-muted);
-  margin-top: 4px;
-}
-.dash-header-actions {
-  display: flex;
-  gap: 10px;
+.ddh-pill {
+  display: inline-flex;
   align-items: center;
+  gap: 7px;
+  background: var(--rvs-bg-sub, #eff5f1);
+  border: 1px solid var(--rvs-border, #d6e1db);
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rvs-text-muted, #556b60);
+  margin-bottom: 10px;
 }
-
-.btn-primary {
-  background: var(--rvs-accent);
-  color: #ffffff;
-  border: 1px solid var(--rvs-accent);
-  padding: 8px 16px;
-  border-radius: var(--rvs-radius, 6px);
+.ddh-pill .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+.ddh-pill .dot.ok {
+  background: var(--rvs-ok, #1e7f5c);
+}
+.ddh-text h1 {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--rvs-text-main, #162820);
+  margin: 0 0 6px;
+}
+.ddh-text p {
   font-size: 13.5px;
-  font-weight: 600;
+  color: var(--rvs-text-muted, #586e63);
+  margin: 0;
+}
+.ddh-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ddh-cta-btn {
+  background: var(--rvs-accent, #1f6f54);
+  color: #ffffff;
   text-decoration: none;
+  font-size: 14px;
+  font-weight: 800;
+  padding: 11px 20px;
+  border-radius: 12px;
+  box-shadow: 0 3px 0 rgba(18, 68, 51, 0.42);
+  transition: transform 0.1s ease, background 0.14s ease;
+  white-space: nowrap;
+}
+.ddh-cta-btn:hover {
+  background: var(--rvs-accent-hover, #185a43);
+  transform: translateY(-1px);
+}
+.ddh-ghost-btn {
+  background: var(--rvs-bg-sub, #eff5f1);
+  border: 1px solid var(--rvs-border-strong, #c5d4cc);
+  color: var(--rvs-text-main, #1c3027);
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 12.8px;
+  font-weight: 700;
   cursor: pointer;
 }
-.btn-primary:hover {
-  background: var(--rvs-accent-hover);
-  border-color: var(--rvs-accent-hover);
-}
-.btn-ghost {
-  background: var(--rvs-bg-panel);
-  color: var(--rvs-text-main);
-  border: 1px solid var(--rvs-border-strong);
-  padding: 8px 14px;
-  border-radius: var(--rvs-radius, 6px);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.btn-ghost:hover:not(:disabled) {
-  background: var(--rvs-accent-soft);
-  border-color: var(--rvs-accent-border);
-  color: var(--rvs-accent);
+.ddh-ghost-btn:hover:not(:disabled) {
+  border-color: var(--rvs-accent, #1f6f54);
+  color: var(--rvs-accent, #1f6f54);
 }
 
 .err-strip {
@@ -319,143 +318,160 @@ onMounted(fetchOverview)
   border: 1px solid var(--rvs-danger);
   color: var(--rvs-danger);
   padding: 10px 14px;
-  border-radius: var(--rvs-radius, 6px);
+  border-radius: 10px;
   font-size: 13px;
 }
 
-/* 四格状态卡：大字号、充足留白 */
-.stat-cards {
+.duo-entry-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: var(--rvs-grid-gap, 14px);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
 }
-@media (max-width: 900px) {
-  .stat-cards {
-    grid-template-columns: repeat(2, 1fr);
+@media (max-width: 760px) {
+  .duo-entry-grid {
+    grid-template-columns: 1fr;
   }
 }
-.stat-card {
-  background: var(--rvs-bg-panel);
-  border: 1px solid var(--rvs-border);
-  border-top: 3px solid var(--rvs-accent-bright, var(--rvs-accent));
-  border-radius: var(--rvs-radius, 6px);
-  box-shadow: var(--rvs-card-shadow, none);
-  padding: var(--rvs-card-pad, 16px 20px);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.stat-label {
-  font-size: 13px;
-  color: var(--rvs-text-muted);
-  font-weight: 600;
-}
-.stat-value {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-.stat-value strong {
-  font-size: 28px;
-  font-weight: 700;
-  color: var(--rvs-text-main);
-  font-family: 'Consolas', 'Segoe UI', sans-serif;
-  line-height: 1;
-}
-.stat-value strong.ok {
-  color: var(--rvs-ok);
-}
-.stat-value small {
-  font-size: 13px;
-  color: var(--rvs-text-muted);
-}
-
-/* 分区容器 */
-.dash-section {
+.duo-entry-card {
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 2px solid var(--rvs-border, #d6e1db);
+  border-bottom-width: 4px;
+  border-radius: 16px;
+  padding: 16px 18px;
+  text-decoration: none;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  transition: transform 0.12s ease, border-color 0.14s ease, background 0.14s ease;
 }
-.sec-head {
+.duo-entry-card.primary {
+  border-color: var(--rvs-accent, #1f6f54);
+}
+.duo-entry-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--rvs-accent, #1f6f54);
+  background: var(--rvs-accent-soft, #eef6f2);
+}
+.dec-art {
+  background: var(--rvs-bg-sub, #f4f8f5);
+  border: 1px solid var(--rvs-border, #dce6e0);
+  border-radius: 12px;
+  padding: 8px 10px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.dec-svg {
+  width: 100%;
+  max-width: 250px;
+  height: 92px;
+  display: block;
+}
+.dec-title-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
 }
-.sec-head h2 {
-  font-size: 15.5px;
+.dec-title-row h3 {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--rvs-text-main, #162820);
+  margin: 0;
+}
+.dec-tag {
+  font-size: 11.2px;
   font-weight: 700;
-  color: var(--rvs-text-main);
+  background: var(--rvs-accent-soft, #e5f2ec);
+  color: var(--rvs-accent, #1f6f54);
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+.dec-body p {
+  font-size: 12.8px;
+  color: var(--rvs-text-muted, #5a7065);
+  margin: 5px 0 0;
+  line-height: 1.45;
+}
+
+.duo-board-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dbs-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dbs-head h2 {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--rvs-text-main, #162820);
+  margin: 0;
+}
+.dbs-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--rvs-text-muted);
+}
+.dbs-lock-tip {
+  background: var(--rvs-warn-bg);
+  color: var(--rvs-warn);
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
 }
 .sec-link {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--rvs-accent);
+  color: var(--rvs-accent, #1f6f54);
+  font-weight: 700;
   text-decoration: none;
 }
 .sec-link:hover {
   text-decoration: underline;
 }
 
-.empty-box {
-  background: var(--rvs-bg-panel);
-  border: 1px dashed var(--rvs-border-strong);
-  padding: 28px;
-  text-align: center;
-  color: var(--rvs-text-muted);
-  font-size: 13.5px;
-  border-radius: var(--rvs-radius, 6px);
-}
-
-/* 开发板卡片网格 */
-.board-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-  gap: var(--rvs-grid-gap, 16px);
-}
-@media (max-width: 640px) {
-  .board-grid {
-    grid-template-columns: 1fr;
-  }
-}
-.board-card {
-  background: var(--rvs-bg-panel);
-  border: 1px solid var(--rvs-border);
-  border-radius: var(--rvs-radius, 6px);
-  box-shadow: var(--rvs-card-shadow, none);
-  padding: var(--rvs-card-pad, 18px 20px);
+.duo-board-list {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 8px;
 }
-.board-card.offline {
-  opacity: 0.78;
-}
-.bc-top {
+.duo-board-row {
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1.5px solid var(--rvs-border, #d6e1db);
+  border-radius: 12px;
+  padding: 12px 16px;
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.duo-board-row.offline {
+  opacity: 0.76;
+}
+.dbr-main {
+  display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
-.bc-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+.dbr-main strong {
+  font-size: 14.5px;
+  color: var(--rvs-text-main, #162820);
 }
-.bc-title h3 {
-  font-size: 15.5px;
-  font-weight: 700;
-  color: var(--rvs-text-main);
-}
-.bc-host {
-  font-family: 'Consolas', monospace;
-  font-size: 12.5px;
-  color: var(--rvs-text-muted);
-  background: var(--rvs-bg-sub);
-  border: 1px solid var(--rvs-border);
-  padding: 2px 8px;
-  border-radius: 4px;
+.dbr-chip {
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  font-size: 12px;
+  color: var(--rvs-text-muted, #586e63);
+  background: var(--rvs-bg-sub, #eff5f1);
+  padding: 2px 9px;
+  border-radius: 999px;
 }
 .status-dot {
   width: 9px;
@@ -464,16 +480,16 @@ onMounted(fetchOverview)
   background: #94a3b8;
 }
 .status-dot.online {
-  background: var(--rvs-ok);
+  background: var(--rvs-ok, #1e7f5c);
 }
 .status-dot.busy {
-  background: var(--rvs-contention);
+  background: #d97706;
 }
 .status-pill {
-  font-size: 12px;
-  font-weight: 600;
-  padding: 3px 10px;
-  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
   background: var(--rvs-bg-sub);
   color: var(--rvs-text-muted);
 }
@@ -485,123 +501,40 @@ onMounted(fetchOverview)
   background: var(--rvs-warn-bg);
   color: var(--rvs-warn);
 }
-
-.bc-metrics {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-  background: var(--rvs-bg-sub);
-  border: 1px solid var(--rvs-border);
-  border-radius: 5px;
-  padding: 12px 14px;
-}
-@media (max-width: 640px) {
-  .bc-metrics {
-    grid-template-columns: repeat(2, 1fr);
-  }
-}
-.bcm-item {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.bcm-item span {
-  font-size: 11.5px;
-  color: var(--rvs-text-muted);
-}
-.bcm-item strong {
-  font-size: 13.5px;
-  color: var(--rvs-text-main);
-  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
-}
-.bcm-item strong.ok {
-  color: var(--rvs-ok);
-}
-.bcm-item strong.warn {
-  color: var(--rvs-danger);
-}
-
-.bc-actions {
+.dbr-acts {
   display: flex;
   gap: 8px;
-  flex-wrap: wrap;
 }
 .btn-card {
-  background: var(--rvs-bg-sub);
-  border: 1px solid var(--rvs-border-strong);
-  color: var(--rvs-text-main);
+  background: var(--rvs-bg-sub, #eff5f1);
+  border: 1px solid var(--rvs-border-strong, #c5d4cc);
+  color: var(--rvs-text-main, #1c3027);
   padding: 6px 13px;
-  border-radius: 5px;
-  font-size: 12.5px;
-  font-weight: 600;
+  border-radius: 999px;
+  font-size: 12.2px;
+  font-weight: 700;
   text-decoration: none;
 }
 .btn-card:hover {
-  background: var(--rvs-accent-soft);
-  border-color: var(--rvs-accent-bright, var(--rvs-accent));
+  border-color: var(--rvs-accent);
   color: var(--rvs-accent);
 }
 .btn-card.primary {
-  background: var(--rvs-accent);
-  border-color: var(--rvs-accent);
+  background: var(--rvs-accent, #1f6f54);
+  border-color: var(--rvs-accent, #1f6f54);
   color: #ffffff;
 }
 .btn-card.primary:hover {
-  background: var(--rvs-accent-hover);
-  border-color: var(--rvs-accent-hover);
+  background: var(--rvs-accent-hover, #185a43);
   color: #ffffff;
 }
-
-/* 快速入口四卡片 */
-.quick-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: var(--rvs-grid-gap, 14px);
-}
-@media (max-width: 1024px) {
-  .quick-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
-}
-@media (max-width: 560px) {
-  .quick-grid {
-    grid-template-columns: 1fr;
-  }
-}
-.quick-card {
+.empty-box {
   background: var(--rvs-bg-panel);
-  border: 1px solid var(--rvs-border);
-  border-radius: var(--rvs-radius, 6px);
-  box-shadow: var(--rvs-card-shadow, none);
-  padding: var(--rvs-card-pad, 16px 18px);
-  text-decoration: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  transition: border-color 0.15s, background 0.15s;
-}
-.quick-card:hover {
-  border-color: var(--rvs-accent-bright, var(--rvs-accent));
-  background: var(--rvs-accent-soft);
-}
-.qc-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-.qc-top h3 {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--rvs-text-main);
-}
-.qc-arrow {
-  color: var(--rvs-accent);
-  font-weight: 700;
-  font-size: 14px;
-}
-.quick-card p {
-  font-size: 13px;
+  border: 1px dashed var(--rvs-border-strong);
+  padding: 24px;
+  text-align: center;
   color: var(--rvs-text-muted);
-  line-height: 1.5;
+  font-size: 13px;
+  border-radius: 12px;
 }
 </style>
