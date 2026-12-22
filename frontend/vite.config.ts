@@ -27,5 +27,28 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
+    build: {
+      chunkSizeWarningLimit: 550,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            const norm = id.replace(/\\/g, '/')
+            if (norm.includes('node_modules')) {
+              if (norm.includes('xterm')) return 'vendor-xterm'
+              if (norm.includes('vue') || norm.includes('pinia') || norm.includes('axios')) {
+                return 'vendor-core'
+              }
+              return 'vendor-misc'
+            }
+            if (
+              norm.includes('/data/manualModulesData') ||
+              norm.includes('/data/manualExperimentData')
+            ) {
+              return 'manual-data'
+            }
+          },
+        },
+      },
+    },
   }
 })

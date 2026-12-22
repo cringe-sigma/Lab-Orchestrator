@@ -84,6 +84,19 @@ app = FastAPI(
 # GZip 压缩 — 公网 4G/5G 或内网穿透访问时将前端静态包与实验 JSON 体积压缩约 70%
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
+
+@app.middleware("http")
+async def cache_static_assets_for_mobile(request, call_next):
+    """对带哈希指纹的前端静态 chunk 启用长效缓存，加速手机 4G/5G 与公网隧道二次与并发加载"""
+    response = await call_next(request)
+    path = request.url.path
+    if response.status_code == 200:
+        if path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif path.startswith("/manual/") or path.startswith("/demo/"):
+            response.headers.setdefault("Cache-Control", "public, max-age=3600")
+    return response
+
 # CORS — 支持本机、实验室局域网、公网 IPv6 及反向代理跨端访问
 app.add_middleware(
     CORSMiddleware,

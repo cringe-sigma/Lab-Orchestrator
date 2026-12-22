@@ -1540,6 +1540,12 @@ export interface PublicTunnelStatus {
   mode: 'cloudflare_quick' | 'cloudflare_token' | 'localhost_run' | 'ssh_reverse' | string
   state: 'running' | 'starting' | 'stopped' | 'error' | string
   public_url: string
+  transport_protocol?: string
+  direct_edges?: string[]
+  bypassed_fake_ip?: boolean
+  registered_connections?: number
+  last_health_ok_at?: string | null
+  last_health_latency_ms?: number | null
   started_at: string | null
   pid: number | null
   cloudflared_installed: boolean

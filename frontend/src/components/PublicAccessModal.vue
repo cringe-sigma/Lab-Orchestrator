@@ -183,7 +183,7 @@ function copyStr(txt: string, tag: string) {
           <span class="plb-dot" :class="tunnel.state"></span>
           <div class="plb-meta">
             <strong v-if="tunnel.state === 'running' && tunnel.public_url">
-              校外公网 HTTPS 隧道已就绪（无视校园网与防火墙，手机 5G 可直接扫码）
+              校外公网 HTTPS 隧道已就绪（{{ (tunnel.transport_protocol || 'quic').toUpperCase() }} 直连边缘 · 防 502 自动保活<template v-if="tunnel.last_health_latency_ms"> · 边缘RTT {{ tunnel.last_health_latency_ms }}ms</template>）
             </strong>
             <strong v-else-if="tunnel.enabled && tunnel.state === 'starting'">
               正在自动建立校外公网加密隧道（约需 3~8 秒）...
@@ -304,7 +304,8 @@ function copyStr(txt: string, tag: string) {
             </div>
             <code class="pqr-url">{{ selectedQrUrl }}</code>
             <p class="pqr-tip">
-              默认二维码已绑定<strong>内置公网 HTTPS 隧道</strong>：现在即可用手机<strong>关闭 Wi-Fi、开 5G 流量</strong>直接扫码打开控制台。只要本机不关机（已为你自动关闭接电源休眠），该公网网址持续在线。
+              默认二维码已绑定<strong>最新公网 HTTPS 隧道</strong>：手机<strong>关闭 VPN / 代理软件</strong>后，用 4G/5G 流量或 Wi-Fi 直接扫码即可。<br />
+              <strong>防 502 提示</strong>：① 若曾重启过服务，旧临时网址会失效报 502，请扫当前最新码；② 扫局域网 <code>172.x</code> 或教育网 <code>[2001:da8:...]</code> 直连码时，手机务必关闭 VPN/Clash，否则代理转发内网地址必报 502。
             </p>
           </div>
         </div>

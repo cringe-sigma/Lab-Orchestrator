@@ -1,20 +1,20 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import AutoTunePanel from '../components/AutoTunePanel.vue'
-import BatchRunnerPanel from '../components/BatchRunnerPanel.vue'
-import MultiBoardScenarioPanel from '../components/MultiBoardScenarioPanel.vue'
-import DataWorkbookPanel from '../components/DataWorkbookPanel.vue'
-import MultiChartGallery from '../components/MultiChartGallery.vue'
-import PaperAnalyticsPanel from '../components/PaperAnalyticsPanel.vue'
+const AutoTunePanel = defineAsyncComponent(() => import('../components/AutoTunePanel.vue'))
+const BatchRunnerPanel = defineAsyncComponent(() => import('../components/BatchRunnerPanel.vue'))
+const MultiBoardScenarioPanel = defineAsyncComponent(() => import('../components/MultiBoardScenarioPanel.vue'))
+const DataWorkbookPanel = defineAsyncComponent(() => import('../components/DataWorkbookPanel.vue'))
+const MultiChartGallery = defineAsyncComponent(() => import('../components/MultiChartGallery.vue'))
+const PaperAnalyticsPanel = defineAsyncComponent(() => import('../components/PaperAnalyticsPanel.vue'))
 import PmuResourceDiagram from '../components/PmuResourceDiagram.vue'
-import InterferenceCodeVisualizer from '../components/InterferenceCodeVisualizer.vue'
+const InterferenceCodeVisualizer = defineAsyncComponent(() => import('../components/InterferenceCodeVisualizer.vue'))
 import HighlightedCodePane from '../components/HighlightedCodePane.vue'
 import CodeParamTagsBar from '../components/CodeParamTagsBar.vue'
-import GccOptInspector from '../components/GccOptInspector.vue'
-import LinuxCliConsole from '../components/LinuxCliConsole.vue'
-import ParamImpactExplorer from '../components/ParamImpactExplorer.vue'
-import SchemeLibraryDrawer from '../components/SchemeLibraryDrawer.vue'
+const GccOptInspector = defineAsyncComponent(() => import('../components/GccOptInspector.vue'))
+const LinuxCliConsole = defineAsyncComponent(() => import('../components/LinuxCliConsole.vue'))
+const ParamImpactExplorer = defineAsyncComponent(() => import('../components/ParamImpactExplorer.vue'))
+const SchemeLibraryDrawer = defineAsyncComponent(() => import('../components/SchemeLibraryDrawer.vue'))
 import ContentionStepDirectory, { type GuideStepItem } from '../components/ContentionStepDirectory.vue'
 import ManualEnvProtocolStage from '../components/ManualEnvProtocolStage.vue'
 import { getPrimitiveParamSpec, type PrimitiveParamSpec } from '../utils/primitiveRanges'

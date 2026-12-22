@@ -1,10 +1,12 @@
-"""内置免配置公网 HTTPS 隧道守护与自动重连服务 (Cloudflare Tunnel / OpenSSH 反向隧道)
+"""内置免配置公网 HTTPS 隧道守护与防 502 自愈服务 (Cloudflare QUIC/HTTP2 直连边缘 + OpenSSH 反向隧道)
 
 功能设计：
-1. 默认零注册即开即用 (`cloudflare_quick`)：后端启动时自动拉起 `cloudflared tunnel --url http://127.0.0.1:8088 --protocol http2`，
-   实时解析公网 `https://*.trycloudflare.com` 加密链接，穿透校园网与 Windows 防火墙，手机 4G/5G 扫码即连；掉线自动重连。
-2. 支持网页一键升级为固定永久域名 (`cloudflare_token`)：用户在网页粘贴 Cloudflare Named Tunnel Token 与绑定域名后，
-   自动持久化至 `backend/data/tunnel_config.json`（已在 .gitignore 忽略，防泄漏），重启电脑后仍保持同一永久 HTTPS 域名。
+1. 默认零注册即开即用 (`cloudflare_quick`)：后端启动时自动拉起 `cloudflared tunnel --url http://127.0.0.1:8088`，
+   - 自动剥离宿主机 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY 环境变量，防止本地回环或隧道控制面被系统代理劫持；
+   - 自动检测宿主机 Clash/Sing-box Fake-IP DNS 劫持 (`198.18.0.0/15`)，通过国内 DoH (`223.5.5.5`) + Anycast 边缘测速直连真实 Cloudflare Edge IP (`--edge <ip>:7844`)，彻底规避代理单流限速与断流导致的 `502 Bad Gateway`；
+   - 默认优先采用抗跨网丢包、无 TCP 队头阻塞的 `QUIC` 协议（若当前网络封禁 UDP 7844 则自动无感回退 `HTTP/2`）；
+   - 内置每 25 秒端到端边缘网关保活与 `502/530` 主动自愈探测，防止夜间长时闲置后 NAT 老化假死。
+2. 支持网页一键升级为固定永久域名 (`cloudflare_token`)：持久化至 `backend/data/tunnel_config.json`（已在 .gitignore 忽略）。
 3. 支持备用免安装 OpenSSH 公网隧道 (`localhost_run`) 与自有云服务器反向代理 (`ssh_reverse`)。
 """
 from __future__ import annotations
@@ -16,10 +18,13 @@ import json
 import os
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import threading
 import time
 from typing import Any
+import urllib.request
 
 
 _BACKEND_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -29,12 +34,22 @@ _CONFIG_PATH = os.path.join(_DATA_DIR, "tunnel_config.json")
 _TRYCF_URL_RE = re.compile(r"(https://[a-zA-Z0-9-]+\.trycloudflare\.com)")
 _LHR_URL_RE = re.compile(r"(https://[a-zA-Z0-9-]+\.lhr\.life)")
 
+# Cloudflare Argo Tunnel 官方全球 Anycast 边缘节点 IPv4 兜底列表 (Port 7844 TCP/UDP)
+_CF_FALLBACK_EDGE_IPS = (
+    "198.41.192.27",
+    "198.41.192.57",
+    "198.41.200.13",
+    "198.41.200.53",
+    "198.41.192.167",
+    "198.41.200.193",
+)
+
 
 def find_cloudflared_binary() -> str:
     """查找本机已安装的 cloudflared 可执行文件"""
     candidates = [
-        shutil.which("cloudflared") or "",
         os.path.expanduser(r"~\scoop\apps\cloudflared\current\cloudflared.exe"),
+        shutil.which("cloudflared") or "",
         os.path.expanduser(r"~\scoop\shims\cloudflared.exe"),
         os.path.join(_BACKEND_ROOT, "bin", "cloudflared.exe"),
         r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
@@ -50,6 +65,86 @@ def find_ssh_binary() -> str:
     return shutil.which("ssh") or r"C:\Windows\System32\OpenSSH\ssh.exe"
 
 
+def _sanitize_tunnel_env() -> dict[str, str]:
+    """清理代理环境变量，确保 cloudflared/ssh 直连本机 127.0.0.1 与公网边缘节点"""
+    env = os.environ.copy()
+    for key in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ):
+        env.pop(key, None)
+    no_proxy_val = "127.0.0.1,localhost,::1,[::1]"
+    env["NO_PROXY"] = no_proxy_val
+    env["no_proxy"] = no_proxy_val
+    return env
+
+
+def _is_fake_or_bogus_ip(ip_str: str) -> bool:
+    return (
+        not ip_str
+        or ip_str.startswith("198.18.")
+        or ip_str.startswith("198.19.")
+        or ip_str.startswith("127.")
+        or ip_str.startswith("0.")
+    )
+
+
+def _resolve_doh_ipv4(hostname: str, timeout: float = 2.5) -> list[str]:
+    """通过阿里 DoH (223.5.5.5) 直连解析真实公网 IPv4，绕过本机 Fake-IP 虚拟网卡 DNS 污染"""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    url = f"https://223.5.5.5/resolve?name={hostname}&type=1"
+    ips: list[str] = []
+    try:
+        with opener.open(url, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        for ans in payload.get("Answer", []) or []:
+            if ans.get("type") == 1:
+                cand = str(ans.get("data") or "").strip()
+                if cand and not _is_fake_or_bogus_ip(cand) and cand not in ips:
+                    ips.append(cand)
+    except Exception:
+        pass
+    return ips
+
+
+def resolve_direct_cloudflare_edges(max_edges: int = 2) -> tuple[list[str], bool]:
+    """解析并测速真实可用的 Cloudflare Edge `<ip>:7844` 节点列表，返回 `(edges, fake_ip_detected)`"""
+    fake_ip_detected = False
+    try:
+        sys_ip = socket.gethostbyname("region1.v2.argotunnel.com")
+        if _is_fake_or_bogus_ip(sys_ip):
+            fake_ip_detected = True
+    except Exception:
+        fake_ip_detected = True
+
+    candidates: list[str] = []
+    for host in ("region1.v2.argotunnel.com", "region2.v2.argotunnel.com"):
+        for ip in _resolve_doh_ipv4(host, timeout=2.2):
+            if ip not in candidates:
+                candidates.append(ip)
+    for ip in _CF_FALLBACK_EDGE_IPS:
+        if ip not in candidates:
+            candidates.append(ip)
+
+    scored: list[tuple[float, str]] = []
+    for ip in candidates[:6]:
+        t0 = time.perf_counter()
+        try:
+            with socket.create_connection((ip, 7844), timeout=1.1):
+                rtt = time.perf_counter() - t0
+                scored.append((rtt, f"{ip}:7844"))
+        except Exception:
+            continue
+
+    scored.sort(key=lambda item: item[0])
+    chosen = [addr for _, addr in scored[:max_edges]]
+    return chosen, fake_ip_detected
+
+
 class PublicTunnelManager:
     def __init__(self, local_port: int = 8088) -> None:
         self.local_port = local_port
@@ -58,8 +153,20 @@ class PublicTunnelManager:
         self._state: str = "stopped"  # stopped | starting | running | error
         self._public_url: str = ""
         self._started_at: str | None = None
+        self._started_mono: float = 0.0
         self._last_error: str = ""
-        self._logs: deque[str] = deque(maxlen=25)
+        self._transport_protocol: str = "quic"  # quic (首选抗丢包) | http2 (UDP 受阻自动回退)
+        self._quic_fallback_triggered: bool = False
+        self._direct_edges: list[str] = []
+        self._bypassed_fake_ip: bool = False
+        self._registered_conns: int = 0
+        self._had_registered_conn: bool = False
+        self._zero_conn_since: float = 0.0
+        self._last_health_probe_mono: float = 0.0
+        self._last_health_ok_at: str | None = None
+        self._last_health_latency_ms: int | None = None
+        self._consecutive_health_failures: int = 0
+        self._logs: deque[str] = deque(maxlen=30)
         self._stop_watchdog = threading.Event()
         self._watchdog_thread: threading.Thread | None = None
         self._url_ready_event = threading.Event()
@@ -118,6 +225,9 @@ class PublicTunnelManager:
             self._proc = None
             self._state = "stopped"
             self._public_url = ""
+            self._registered_conns = 0
+            self._had_registered_conn = False
+            self._zero_conn_since = 0.0
             self._url_ready_event.clear()
         if proc is not None:
             try:
@@ -133,7 +243,6 @@ class PublicTunnelManager:
         clean = line.strip()
         if not clean:
             return
-        # 脱敏 Token
         tok = self._config.get("cf_token") or ""
         if tok and len(tok) > 8:
             clean = clean.replace(tok, f"{tok[:4]}***REDACTED***")
@@ -142,33 +251,47 @@ class PublicTunnelManager:
 
     def _build_command(self) -> tuple[list[str], dict[str, str]]:
         mode = self._config.get("mode", "cloudflare_quick")
-        env = os.environ.copy()
+        env = _sanitize_tunnel_env()
 
         if mode in ("cloudflare_quick", "cloudflare_token"):
             cf_bin = find_cloudflared_binary()
             if not cf_bin:
-                # 若本机未找到 cloudflared，自动回退到免安装的 OpenSSH localhost.run 隧道
                 if mode == "cloudflare_quick" and os.path.isfile(find_ssh_binary()):
                     mode = "localhost_run"
                 else:
                     raise RuntimeError("未检测到 cloudflared 客户端可执行文件")
 
-        if mode == "cloudflare_quick":
-            cf_bin = find_cloudflared_binary()
-            return (
-                [
-                    cf_bin,
-                    "tunnel",
-                    "--url",
-                    f"http://127.0.0.1:{self.local_port}",
-                    "--protocol",
-                    "http2",
-                    "--no-autoupdate",
-                ],
-                env,
-            )
+        if mode in ("cloudflare_quick", "cloudflare_token"):
+            edges, fake_detected = resolve_direct_cloudflare_edges(max_edges=2)
+            with self._lock:
+                self._direct_edges = edges
+                self._bypassed_fake_ip = fake_detected
+                proto = "http2" if self._quic_fallback_triggered else "quic"
+                self._transport_protocol = proto
+            edge_args: list[str] = []
+            for edge_addr in edges:
+                edge_args.extend(["--edge", edge_addr])
 
-        if mode == "cloudflare_token":
+            if mode == "cloudflare_quick":
+                cf_bin = find_cloudflared_binary()
+                return (
+                    [
+                        cf_bin,
+                        "tunnel",
+                        "--url",
+                        f"http://127.0.0.1:{self.local_port}",
+                        "--protocol",
+                        proto,
+                        "--proxy-tcp-keepalive",
+                        "15s",
+                        "--proxy-keepalive-connections",
+                        "128",
+                        "--no-autoupdate",
+                        *edge_args,
+                    ],
+                    env,
+                )
+
             cf_bin = find_cloudflared_binary()
             token = (self._config.get("cf_token") or "").strip()
             if not token:
@@ -178,8 +301,9 @@ class PublicTunnelManager:
                     cf_bin,
                     "tunnel",
                     "--protocol",
-                    "http2",
+                    proto,
                     "--no-autoupdate",
+                    *edge_args,
                     "run",
                     "--token",
                     token,
@@ -191,6 +315,9 @@ class PublicTunnelManager:
             ssh_bin = find_ssh_binary()
             if not os.path.isfile(ssh_bin):
                 raise RuntimeError("未检测到系统 OpenSSH 客户端")
+            with self._lock:
+                self._transport_protocol = "ssh-http"
+                self._direct_edges = []
             return (
                 [
                     ssh_bin,
@@ -199,7 +326,9 @@ class PublicTunnelManager:
                     "-o",
                     "StrictHostKeyChecking=accept-new",
                     "-o",
-                    "ServerAliveInterval=25",
+                    "ServerAliveInterval=20",
+                    "-o",
+                    "ServerAliveCountMax=2",
                     "-o",
                     "ExitOnForwardFailure=yes",
                     "-R",
@@ -217,6 +346,9 @@ class PublicTunnelManager:
             remote_port = int(self._config.get("vps_remote_port") or self.local_port)
             if not host:
                 raise RuntimeError("请先填写自有云服务器的公网 IP 或域名")
+            with self._lock:
+                self._transport_protocol = "ssh-reverse"
+                self._direct_edges = [f"{host}:{ssh_port}"]
             return (
                 [
                     ssh_bin,
@@ -227,7 +359,9 @@ class PublicTunnelManager:
                     "-o",
                     "StrictHostKeyChecking=accept-new",
                     "-o",
-                    "ServerAliveInterval=25",
+                    "ServerAliveInterval=20",
+                    "-o",
+                    "ServerAliveCountMax=2",
                     "-o",
                     "ExitOnForwardFailure=yes",
                     "-p",
@@ -246,6 +380,10 @@ class PublicTunnelManager:
             self._state = "starting"
             self._last_error = ""
             self._public_url = ""
+            self._registered_conns = 0
+            self._had_registered_conn = False
+            self._zero_conn_since = 0.0
+            self._consecutive_health_failures = 0
             self._url_ready_event.clear()
             mode = self._config.get("mode", "cloudflare_quick")
             if mode == "cloudflare_token":
@@ -272,10 +410,13 @@ class PublicTunnelManager:
             env=env,
             creationflags=creationflags,
         )
+        now_mono = time.monotonic()
         with self._lock:
             self._proc = proc
             self._started_at = datetime.now(timezone.utc).isoformat()
-            if self._public_url:
+            self._started_mono = now_mono
+            self._last_health_probe_mono = now_mono
+            if self._public_url and mode == "ssh_reverse":
                 self._state = "running"
                 self._url_ready_event.set()
 
@@ -300,23 +441,102 @@ class PublicTunnelManager:
                     with self._lock:
                         if self._proc is proc:
                             self._public_url = found_url
-                            self._state = "running"
-                            self._last_error = ""
-                            self._url_ready_event.set()
-                            print(f"[PublicTunnel] 校外公网 HTTPS 隧道已连通: {found_url}")
-                elif "Registered tunnel connection" in raw_line or "Connection" in raw_line and "registered" in raw_line:
+                            if self._registered_conns > 0 or m_lhr:
+                                self._state = "running"
+                                self._last_error = ""
+                                self._url_ready_event.set()
+                            print(
+                                f"[PublicTunnel] 校外公网 HTTPS 隧道域名已就绪 ({self._transport_protocol.upper()}): {found_url}"
+                            )
+
+                if "Registered tunnel connection" in raw_line or (
+                    "Connection" in raw_line and "registered" in raw_line
+                ):
                     with self._lock:
-                        if self._proc is proc and self._config.get("mode") == "cloudflare_token":
-                            self._state = "running"
-                            self._url_ready_event.set()
+                        if self._proc is proc:
+                            self._registered_conns += 1
+                            self._had_registered_conn = True
+                            self._zero_conn_since = 0.0
+                            if self._public_url or self._config.get("mode") == "cloudflare_token":
+                                self._state = "running"
+                                self._last_error = ""
+                                self._url_ready_event.set()
+                elif "Unregistered tunnel connection" in raw_line or "Lost connection with the edge" in raw_line:
+                    with self._lock:
+                        if self._proc is proc:
+                            self._registered_conns = max(0, self._registered_conns - 1)
+                            if self._registered_conns == 0 and self._zero_conn_since == 0.0:
+                                self._zero_conn_since = time.monotonic()
+                elif (
+                    "failed to dial to edge with quic" in raw_line.lower()
+                    or "quic" in raw_line.lower()
+                    and "timeout: no recent network activity" in raw_line.lower()
+                    and not self._had_registered_conn
+                ):
+                    with self._lock:
+                        if self._proc is proc and not self._quic_fallback_triggered:
+                            self._quic_fallback_triggered = True
+                            self._append_log("[AutoFallback] 当前网络 UDP/QUIC 受限，自动切换至直连边缘 HTTP/2 模式")
         except Exception as exc:
             self._append_log(f"[ReaderError] {exc}")
+
+    def _probe_local_origin_ok(self) -> bool:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(f"http://127.0.0.1:{self.local_port}/api/health", timeout=2.5) as resp:
+                return resp.status == 200
+        except Exception:
+            return False
+
+    def _probe_public_url_health(self, public_url: str) -> tuple[bool, str, int]:
+        """模拟国内手机直连公网边缘网关请求 `/api/health`，既保活 QUIC/NAT 映射，又主动捕获 502/530 假死"""
+        if not public_url.startswith("https://"):
+            return True, "skip_non_https", 0
+        host = public_url.replace("https://", "").split("/")[0].strip()
+        if not host:
+            return True, "empty_host", 0
+
+        doh_ips = _resolve_doh_ipv4(host, timeout=2.5)
+        target_ip = doh_ips[0] if doh_ips else ("104.16.230.132" if host.endswith(".trycloudflare.com") else "")
+        if not target_ip:
+            return True, "skip_dns_pending", 0
+
+        t0 = time.perf_counter()
+        try:
+            ctx = ssl.create_default_context()
+            with socket.create_connection((target_ip, 443), timeout=6.5) as raw_sock:
+                with ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
+                    req = (
+                        f"GET /api/health HTTP/1.1\r\n"
+                        f"Host: {host}\r\n"
+                        f"User-Agent: LabOrchestrator-EdgeKeepalive/1.0\r\n"
+                        f"Connection: close\r\n\r\n"
+                    ).encode("ascii")
+                    tls_sock.sendall(req)
+                    head = tls_sock.recv(2048)
+            ms = int((time.perf_counter() - t0) * 1000)
+            status_line = head.split(b"\r\n", 1)[0].decode("latin1", errors="replace")
+            if " 200 " in status_line:
+                return True, "200 OK", ms
+            if any(code in status_line for code in (" 502 ", " 503 ", " 504 ", " 530 ")):
+                return False, status_line, ms
+            return True, status_line, ms
+        except Exception as exc:
+            ms = int((time.perf_counter() - t0) * 1000)
+            return False, f"{type(exc).__name__}: {exc}", ms
 
     def _watchdog_loop(self) -> None:
         while not self._stop_watchdog.is_set():
             with self._lock:
                 enabled = bool(self._config.get("enabled", True))
                 proc = self._proc
+                mode = str(self._config.get("mode", "cloudflare_quick"))
+                pub_url = self._public_url
+                started_mono = self._started_mono
+                had_conn = self._had_registered_conn
+                reg_conns = self._registered_conns
+                zero_since = self._zero_conn_since
+                last_probe = self._last_health_probe_mono
 
             if not enabled:
                 if proc is not None:
@@ -338,12 +558,66 @@ class PublicTunnelManager:
                     with self._lock:
                         self._state = "error"
                         self._last_error = str(exc)
-                    self._stop_watchdog.wait(6.0)
+                    self._stop_watchdog.wait(5.0)
                     continue
+                self._stop_watchdog.wait(2.5)
+                continue
+
+            now_mono = time.monotonic()
+            # 1) 若 QUIC 启动超过 14 秒仍未注册上边缘连接，自动回退 HTTP/2 并重启一次
+            if (
+                mode in ("cloudflare_quick", "cloudflare_token")
+                and not had_conn
+                and started_mono > 0
+                and (now_mono - started_mono) > 14.0
+            ):
+                with self._lock:
+                    if not self._quic_fallback_triggered:
+                        self._quic_fallback_triggered = True
+                        msg = "QUIC 握手超时，正在自动切换至直连边缘 HTTP/2 重连..."
+                    else:
+                        msg = "边缘节点握手超时，正在自动切换优选边缘节点重连..."
+                    self._last_error = msg
+                print(f"[PublicTunnel] {msg}")
+                self._terminate_process()
+                continue
+
+            # 2) 若曾经注册成功但全部边缘连接掉线超过 12 秒未恢复，立即自愈重启，避免长时悬空 502
+            if (
+                mode in ("cloudflare_quick", "cloudflare_token")
+                and had_conn
+                and reg_conns == 0
+                and zero_since > 0
+                and (now_mono - zero_since) > 12.0
+            ):
+                print("[PublicTunnel] 检测到边缘连接归零超过 12 秒，正在自动重建公网隧道以防止 502...")
+                self._terminate_process()
+                continue
+
+            # 3) 每 25 秒执行一次端到端公网边缘保活与 502 检测
+            if pub_url and started_mono > 0 and (now_mono - started_mono) > 10.0 and (now_mono - last_probe) >= 25.0:
+                with self._lock:
+                    self._last_health_probe_mono = now_mono
+                if self._probe_local_origin_ok():
+                    ok, detail, ms = self._probe_public_url_health(pub_url)
+                    with self._lock:
+                        if ok:
+                            self._consecutive_health_failures = 0
+                            if detail == "200 OK":
+                                self._last_health_ok_at = datetime.now(timezone.utc).isoformat()
+                                self._last_health_latency_ms = ms
+                        else:
+                            self._consecutive_health_failures += 1
+                            fails = self._consecutive_health_failures
+                            self._append_log(f"[EdgeHealthWarn #{fails}] {detail} ({ms}ms)")
+                    if not ok and self._consecutive_health_failures >= 2:
+                        print(f"[PublicTunnel] 连续两次检测到公网网关异常 ({detail})，正在自动自愈重建隧道...")
+                        self._terminate_process()
+                        continue
 
             self._stop_watchdog.wait(2.5)
 
-    def configure(self, updates: dict[str, Any], wait_seconds: float = 9.0) -> dict[str, Any]:
+    def configure(self, updates: dict[str, Any], wait_seconds: float = 10.0) -> dict[str, Any]:
         with self._lock:
             for k in (
                 "enabled",
@@ -358,11 +632,11 @@ class PublicTunnelManager:
                     self._config[k] = updates[k]
             if "cf_token" in updates and updates["cf_token"] is not None:
                 tok_val = str(updates["cf_token"]).strip()
-                # 允许留空不覆盖已有 token，若传入 "__CLEAR__" 则清空
                 if tok_val == "__CLEAR__":
                     self._config["cf_token"] = ""
                 elif tok_val:
                     self._config["cf_token"] = tok_val
+            self._quic_fallback_triggered = False
             self._save_config()
             enabled = bool(self._config.get("enabled", True))
 
@@ -372,9 +646,10 @@ class PublicTunnelManager:
             self._url_ready_event.wait(timeout=wait_seconds)
         return self.get_status()
 
-    def restart(self, wait_seconds: float = 9.0) -> dict[str, Any]:
+    def restart(self, wait_seconds: float = 10.0) -> dict[str, Any]:
         with self._lock:
             self._config["enabled"] = True
+            self._quic_fallback_triggered = False
             self._save_config()
         self._terminate_process()
         self.start_background_watchdog(self.local_port)
@@ -389,7 +664,9 @@ class PublicTunnelManager:
             state = self._state
             if not self._config.get("enabled", True):
                 state = "stopped"
-            elif alive and self._public_url:
+            elif alive and self._public_url and (
+                self._registered_conns > 0 or self._config.get("mode") not in ("cloudflare_quick", "cloudflare_token")
+            ):
                 state = "running"
             elif alive and state == "stopped":
                 state = "starting"
@@ -399,6 +676,12 @@ class PublicTunnelManager:
                 "mode": self._config.get("mode", "cloudflare_quick"),
                 "state": state,
                 "public_url": self._public_url if alive else "",
+                "transport_protocol": self._transport_protocol,
+                "direct_edges": list(self._direct_edges),
+                "bypassed_fake_ip": self._bypassed_fake_ip,
+                "registered_connections": self._registered_conns if alive else 0,
+                "last_health_ok_at": self._last_health_ok_at if alive else None,
+                "last_health_latency_ms": self._last_health_latency_ms if alive else None,
                 "started_at": self._started_at if alive else None,
                 "pid": proc.pid if alive and proc else None,
                 "cloudflared_installed": bool(cf_path),

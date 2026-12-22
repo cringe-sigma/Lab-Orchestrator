@@ -120,7 +120,7 @@ def build_public_access_info(
                 "badge": "校外全网已连通 (HTTPS)",
                 "label": mode_lbl,
                 "url": tunnel_status["public_url"],
-                "note": "本机已自动打通公网反向隧道，无视校园网入站防火墙与 Windows 防火墙；校外手机 4G/5G 或异地宽带扫码即用。",
+                "note": "本机已自动启用 QUIC 抗丢包直连边缘与 25s 双向保活防 502 自愈，无视校园网与防火墙；手机 4G/5G 扫码即用（若重连过隧道请刷新最新网址）。",
             }
         )
 
@@ -132,7 +132,7 @@ def build_public_access_info(
                 "badge": "校外公网直连 (IPv6)",
                 "label": item["adapter"],
                 "url": url,
-                "note": "手机开 4G/5G 流量或异地宽带可直接扫码测试；若学校防火墙未封入站高位端口即可免穿透直连，配合 ddns-go 即可绑定固定域名。",
+                "note": "国内三大运营商 5G 流量与教育网原生点对点零网关直连（绝无中间网关 502）；连接前请关闭手机上的 VPN / 全局代理软件。",
             }
         )
 
@@ -146,7 +146,7 @@ def build_public_access_info(
                 "badge": "校内 / 局域网直连",
                 "label": item["adapter"],
                 "url": url,
-                "note": "同一实验室路由器或校园网内任意电脑、平板、手机免装软件直接打开。",
+                "note": "同一实验室路由器或校园网 Wi-Fi 内手机/平板免装软件秒开；注意：手机必须关闭 VPN / Clash 代理，否则代理节点访问内网 IP 会报 502 Bad Gateway。",
             }
         )
 
