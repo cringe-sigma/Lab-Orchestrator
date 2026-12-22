@@ -741,7 +741,7 @@ const activeInspectedRow = computed(() => {
 }
 
 .ab-dot.b {
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -886,7 +886,7 @@ const activeInspectedRow = computed(() => {
 }
 
 .dot.mem {
-  background: #2f5568;
+  background: var(--rvs-accent);
 }
 
 .dot.alu {
@@ -940,7 +940,7 @@ const activeInspectedRow = computed(() => {
 }
 
 .c-cell {
-  border-left: 3.5px solid #2f5568;
+  border-left: 3.5px solid var(--rvs-accent);
 }
 
 .ln-tag {

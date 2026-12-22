@@ -882,7 +882,7 @@ onUnmounted(() => {
 
 .today-btn {
   background: #eaf1f6 !important;
-  border-color: #2f5568 !important;
+  border-color: var(--rvs-accent) !important;
   color: #1e3a5f !important;
   font-weight: 600;
 }
@@ -935,8 +935,8 @@ onUnmounted(() => {
 }
 
 .wd-pill.active {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
   font-weight: 600;
 }
@@ -1150,7 +1150,7 @@ onUnmounted(() => {
 }
 
 .ht-hour-head.midnight-left {
-  border-left: 2px solid #2f5568 !important;
+  border-left: 2px solid var(--rvs-accent) !important;
 }
 
 .ht-hour-head.major {
@@ -1199,7 +1199,7 @@ onUnmounted(() => {
 }
 
 .ht-half-cell.midnight-border {
-  border-left: 2px solid #2f5568 !important;
+  border-left: 2px solid var(--rvs-accent) !important;
 }
 
 .ht-half-cell:first-child {
@@ -1403,7 +1403,7 @@ onUnmounted(() => {
 
 .modal {
   background: #ffffff;
-  border-top: 3px solid #2f5568;
+  border-top: 3px solid var(--rvs-accent);
   padding: 20px 22px;
   border-radius: 6px;
   width: 400px;
@@ -1469,7 +1469,7 @@ onUnmounted(() => {
 }
 
 .btn-ok {
-  background: #2f5568 !important;
+  background: var(--rvs-accent) !important;
   color: #ffffff !important;
   border: none !important;
   padding: 6px 14px;

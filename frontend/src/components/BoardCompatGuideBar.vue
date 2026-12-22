@@ -401,15 +401,15 @@ function quickPickActivePreset() {
 }
 
 .gp-pill.active {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
   font-weight: 600;
 }
 
 .gp-apply-btn {
   margin-left: auto;
-  border: 1px solid #2f5568;
+  border: 1px solid var(--rvs-accent);
   background: #eaf1f6;
   color: #1e3a5f;
   font-size: 11px;

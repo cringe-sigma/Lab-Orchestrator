@@ -23,6 +23,7 @@ import {
 const emit = defineEmits<{
   (e: 'switch-desktop'): void
   (e: 'open-access'): void
+  (e: 'open-theme'): void
 }>()
 
 const router = useRouter()
@@ -655,6 +656,9 @@ onUnmounted(() => {
       </div>
 
       <div class="mpc-top-actions">
+        <button type="button" class="mpc-top-btn accent" title="切换界面配色方案" @click="emit('open-theme')">
+          配色
+        </button>
         <button type="button" class="mpc-top-btn" title="刷新实时状态" @click="loadAll(false)">
           刷新
         </button>
@@ -1406,8 +1410,8 @@ onUnmounted(() => {
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
-  background: #eef1f4;
-  color: #1f2a36;
+  background: var(--rvs-bg-canvas, #f4f7fc);
+  color: var(--rvs-text-main, #0f1d33);
   padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
 }
 
@@ -1417,8 +1421,8 @@ onUnmounted(() => {
   z-index: 60;
   height: 50px;
   padding: 0 12px;
-  background: #e5ebf0;
-  border-bottom: 1px solid #c4d0dc;
+  background: var(--rvs-bg-topbar, #ffffff);
+  border-bottom: 1px solid var(--rvs-topbar-border, #d8e3f2);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1435,8 +1439,8 @@ onUnmounted(() => {
 .mpc-logo {
   width: 26px;
   height: 26px;
-  border-radius: 4px;
-  background: #2f5568;
+  border-radius: 5px;
+  background: var(--rvs-accent, #0154d0);
   color: #ffffff;
   font-size: 12px;
   font-weight: 800;
@@ -1454,12 +1458,12 @@ onUnmounted(() => {
 }
 .mpc-title-col strong {
   font-size: 14px;
-  color: #1f2a36;
+  color: var(--rvs-topbar-text, #0f1f38);
   white-space: nowrap;
 }
 .mpc-online-sub {
   font-size: 11px;
-  color: #4b5b6b;
+  color: var(--rvs-topbar-muted, #526580);
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1478,7 +1482,7 @@ onUnmounted(() => {
   background: #386b5e;
 }
 .dot.busy {
-  background: #b8624b;
+  background: var(--rvs-contention);
 }
 
 .mpc-top-actions {
@@ -1490,18 +1494,23 @@ onUnmounted(() => {
 
 .mpc-top-btn {
   height: 32px;
-  padding: 0 9px;
+  padding: 0 8px;
   border-radius: 4px;
-  border: 1px solid #b9c7d4;
-  background: #fcfdfd;
-  color: #263849;
+  border: 1px solid var(--rvs-topbar-btn-border, #c2d7f8);
+  background: var(--rvs-topbar-btn-bg, #f2f7ff);
+  color: var(--rvs-topbar-btn-text, #0154d0);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
+.mpc-top-btn.accent {
+  background: var(--rvs-accent, #0154d0);
+  border-color: var(--rvs-accent, #0154d0);
+  color: #ffffff;
+}
 .mpc-top-btn.muted {
   background: transparent;
-  color: #566473;
+  color: var(--rvs-topbar-muted, #526580);
 }
 
 .mpc-banner {
@@ -1527,7 +1536,7 @@ onUnmounted(() => {
   padding: 10px 12px;
   background: #f9eee9;
   border: 1px solid #dfb6a9;
-  border-left: 4px solid #b8624b;
+  border-left: 4px solid var(--rvs-contention);
   border-radius: 4px;
   display: flex;
   align-items: center;
@@ -1544,7 +1553,7 @@ onUnmounted(() => {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: #b8624b;
+  background: var(--rvs-contention);
   flex-shrink: 0;
 }
 .mrs-info strong {
@@ -1601,10 +1610,10 @@ onUnmounted(() => {
   gap: 10px;
 }
 .mpc-kpi-card {
-  background: #fcfdfd;
-  border: 1px solid #cfd8e1;
-  border-top: 2px solid #2f5568;
-  border-radius: 5px;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
+  border-top: 2px solid var(--rvs-accent-bright, var(--rvs-accent));
+  border-radius: var(--rvs-radius, 6px);
   padding: 11px 13px;
   display: flex;
   flex-direction: column;
@@ -1612,21 +1621,21 @@ onUnmounted(() => {
 }
 .mpc-kpi-card span {
   font-size: 12px;
-  color: #566473;
+  color: var(--rvs-text-muted);
   font-weight: 600;
 }
 .mpc-kpi-card strong {
   font-size: 21px;
   font-weight: 700;
-  color: #1f2a36;
+  color: var(--rvs-text-main);
   font-family: 'Consolas', 'Segoe UI', sans-serif;
 }
 .mpc-kpi-card strong em.ok {
   font-style: normal;
-  color: #386b5e;
+  color: var(--rvs-ok);
 }
 .mpc-kpi-card strong.accent {
-  color: #b8624b;
+  color: var(--rvs-contention);
 }
 .mpc-kpi-card strong small {
   font-size: 12px;
@@ -1648,7 +1657,7 @@ onUnmounted(() => {
 .mpc-link-btn {
   background: none;
   border: none;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
@@ -1765,8 +1774,8 @@ onUnmounted(() => {
   color: #253544;
 }
 .mpc-btn.primary {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 .mpc-btn.full {
@@ -1785,7 +1794,7 @@ onUnmounted(() => {
 .mpc-verdict-card {
   background: #fcfdfd;
   border: 1px solid #cfd8e1;
-  border-left: 4px solid #2f5568;
+  border-left: 4px solid var(--rvs-accent);
   border-radius: 6px;
   padding: 12px 13px;
   display: flex;
@@ -1801,7 +1810,7 @@ onUnmounted(() => {
   color: #566473;
 }
 .mlc-more {
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-weight: 700;
 }
 .mpc-latest-card h4 {
@@ -1827,7 +1836,7 @@ onUnmounted(() => {
   font-family: 'Consolas', sans-serif;
 }
 .mlc-metrics strong.accent {
-  color: #b8624b;
+  color: var(--rvs-contention);
 }
 .mlc-metrics strong.danger {
   color: #9e4736;
@@ -1842,7 +1851,7 @@ onUnmounted(() => {
   justify-content: space-between;
   align-items: center;
   text-decoration: none;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-size: 13px;
   font-weight: 700;
 }
@@ -1899,9 +1908,9 @@ onUnmounted(() => {
   cursor: pointer;
 }
 .mpc-board-pill.active {
-  background: #e6eff5;
-  border: 2px solid #2f5568;
-  color: #1e3b4b;
+  background: var(--rvs-accent-soft);
+  border: 2px solid var(--rvs-accent);
+  color: var(--rvs-accent);
 }
 .mpc-board-pill small {
   font-size: 11.5px;
@@ -1929,7 +1938,7 @@ onUnmounted(() => {
   padding: 0 4px;
 }
 .mpc-seg-bar button.active {
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -1952,8 +1961,8 @@ onUnmounted(() => {
   cursor: pointer;
 }
 .mpc-victim-btn.selected {
-  background: #e8f1f6;
-  border: 2px solid #2f5568;
+  background: var(--rvs-accent-soft);
+  border: 2px solid var(--rvs-accent);
 }
 .mpc-victim-btn strong {
   font-size: 13px;
@@ -1982,8 +1991,8 @@ onUnmounted(() => {
   cursor: pointer;
 }
 .mpc-scheme-btn.selected {
-  background: #ebf3f7;
-  border: 2px solid #2f5568;
+  background: var(--rvs-accent-soft);
+  border: 2px solid var(--rvs-accent);
 }
 .msb-head {
   display: flex;
@@ -2001,7 +2010,7 @@ onUnmounted(() => {
   padding: 2px 7px;
   border-radius: 3px;
   background: #e2ebf2;
-  color: #2f5568;
+  color: var(--rvs-accent);
   white-space: nowrap;
 }
 .msb-check {
@@ -2037,8 +2046,8 @@ onUnmounted(() => {
   min-height: 48px;
   width: 100%;
   border-radius: 6px;
-  border: 1px solid #274859;
-  background: #2f5568;
+  border: 1px solid var(--rvs-accent);
+  background: var(--rvs-accent);
   color: #ffffff;
   font-size: 15px;
   font-weight: 700;
@@ -2095,7 +2104,7 @@ onUnmounted(() => {
 .mrc-ratio {
   font-size: 18px;
   font-weight: 800;
-  color: #b8624b;
+  color: var(--rvs-contention);
   font-family: 'Consolas', sans-serif;
 }
 .mrc-state {
@@ -2112,7 +2121,7 @@ onUnmounted(() => {
 }
 .mrc-state.running {
   background: #f9eee9;
-  color: #b8624b;
+  color: var(--rvs-contention);
 }
 
 .mrc-kpis {
@@ -2134,7 +2143,7 @@ onUnmounted(() => {
   font-family: 'Consolas', sans-serif;
 }
 .mrc-kpis strong.accent {
-  color: #b8624b;
+  color: var(--rvs-contention);
 }
 
 .mrc-detail {
@@ -2172,10 +2181,10 @@ onUnmounted(() => {
 }
 .mpb-fill {
   height: 100%;
-  background: #2f5568;
+  background: var(--rvs-accent);
 }
 .mpb-fill.hot {
-  background: #b8624b;
+  background: var(--rvs-contention);
 }
 
 .mrc-sub-ttl {
@@ -2209,10 +2218,10 @@ onUnmounted(() => {
   border-radius: 2px;
 }
 .mrr-bar.solo {
-  background: #2f5568;
+  background: var(--rvs-accent);
 }
 .mrr-bar.corun {
-  background: #b8624b;
+  background: var(--rvs-contention);
 }
 .mrr-val {
   text-align: right;
@@ -2237,7 +2246,7 @@ onUnmounted(() => {
   border-bottom: 1px solid #eef2f6;
 }
 .mpc-mini-row strong {
-  color: #b8624b;
+  color: var(--rvs-contention);
   font-family: 'Consolas', monospace;
 }
 
@@ -2291,15 +2300,15 @@ onUnmounted(() => {
   z-index: 70;
   height: calc(58px + env(safe-area-inset-bottom, 0px));
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  background: #fcfdfd;
-  border-top: 1px solid #c4d0dc;
+  background: var(--rvs-bg-panel, #ffffff);
+  border-top: 1px solid var(--rvs-border, #d8e2ef);
   display: grid;
   grid-template-columns: repeat(4, 1fr);
 }
 .mpc-tab-item {
   border: none;
   background: transparent;
-  color: #5b6b7a;
+  color: var(--rvs-text-muted);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2308,8 +2317,8 @@ onUnmounted(() => {
   cursor: pointer;
 }
 .mpc-tab-item.active {
-  color: #2f5568;
-  background: #edf3f7;
+  color: var(--rvs-accent);
+  background: var(--rvs-accent-soft);
   font-weight: 800;
 }
 .mti-ico {

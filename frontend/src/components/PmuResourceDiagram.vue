@@ -632,7 +632,7 @@ const treeLayout = computed(() => {
 .pt-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 10px; margin-bottom: 14px; border-bottom: 1px solid #e6ecf2; }
 .pth-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pt-head h4 { font-size: 13px; color: #1e293b; margin: 0 4px 0 0; font-weight: 700; }
-.ch-tag { background: #f1f5f9; color: #2f5568; padding: 1.5px 7px; border-radius: 2px; font-size: 10.5px; font-weight: 600; }
+.ch-tag { background: #f1f5f9; color: var(--rvs-accent); padding: 1.5px 7px; border-radius: 2px; font-size: 10.5px; font-weight: 600; }
 .bn-tag { color: #8c3727; background: #faf1ef; padding: 1.5px 7px; border-radius: 2px; font-size: 10.5px; font-weight: 600; }
 .bn-tag code { font-family: 'Consolas', monospace; font-weight: 700; }
 
@@ -644,7 +644,7 @@ const treeLayout = computed(() => {
 .sub-tabs { display: inline-flex; gap: 14px; }
 .sub-tabs button { background: none; border: none; border-bottom: 2px solid transparent; padding: 3px 2px 5px; font-size: 12px; font-weight: 600; color: #64748b; cursor: pointer; }
 .sub-tabs button:hover { color: #1e293b; }
-.sub-tabs button.active { color: #1e293b; border-bottom-color: #2f5568; font-weight: 700; }
+.sub-tabs button.active { color: #1e293b; border-bottom-color: var(--rvs-accent); font-weight: 700; }
 
 .tx-expr-box { margin-top: 6px; background: #f8fafc; border-radius: 3px; padding: 8px 10px; font-size: 11.2px; color: #334155; display: flex; flex-direction: column; gap: 4px; }
 .te-row code { font-family: 'Consolas', monospace; color: #1e293b; background: #fff; padding: 1px 5px; border-radius: 2px; border: 1px solid #e5ebf1; word-break: break-all; }
@@ -655,7 +655,7 @@ const treeLayout = computed(() => {
 .pr-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 5px; font-size: 12px; color: #1e293b; }
 .pr-top small { display: block; font-size: 10.5px; color: #64748b; margin-top: 1px; }
 .pr-delta { font-family: 'Consolas', monospace; font-size: 11.2px; font-weight: 600; color: #475569; }
-.pr-delta.mid { color: #2f5568; }
+.pr-delta.mid { color: var(--rvs-accent); }
 .pr-delta.high { color: #8c3727; }
 .pr-track { position: relative; height: 5px; background: #e6ecf2; border-radius: 2px; overflow: hidden; }
 .pr-fill { height: 100%; border-radius: 2px; transition: width 0.22s ease, background-color 0.22s ease; }

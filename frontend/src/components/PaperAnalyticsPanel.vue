@@ -803,7 +803,7 @@ function onPaDutyLeave() {
 </template>
 
 <style scoped>
-.card { background: #fbfcfd; border-radius: 2px; padding: 12px 14px; border: 1px solid #cfd6e0; border-top: 2px solid #2b4c7e; box-shadow: none; margin-bottom: 12px; }
+.card { background: #fbfcfd; border-radius: 2px; padding: 12px 14px; border: 1px solid #cfd6e0; border-top: 2px solid var(--rvs-accent); box-shadow: none; margin-bottom: 12px; }
 .pa-eyebrow { font-family: 'Consolas', monospace; font-size: 9.8px; font-weight: 700; color: #64748b; letter-spacing: 0.6px; margin-bottom: 2px; }
 .pa-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; background: #ffffff; border-top: 3px solid #1e3a5f; }
 .pat-left h3 { font-size: 15.5px; color: #0f172a; margin-bottom: 4px; }

@@ -200,7 +200,7 @@ function activeStepObj(): GuideStepItem | undefined {
 }
 
 .csr-node.current .csn-num {
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -226,7 +226,7 @@ function activeStepObj(): GuideStepItem | undefined {
 .csr-fold-btn {
   border: none;
   background: transparent;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-size: 11.2px;
   font-weight: 600;
   padding: 2px 4px;
@@ -261,7 +261,7 @@ function activeStepObj(): GuideStepItem | undefined {
   padding: 1px 5px;
   border-radius: 2px;
   background: #edf2f7;
-  color: #2f5568;
+  color: var(--rvs-accent);
 }
 
 .cab-title {
@@ -290,14 +290,14 @@ function activeStepObj(): GuideStepItem | undefined {
   cursor: pointer;
 }
 .cab-act-pill.primary {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 .cab-nav-btn.next {
   background: #f0f5f9;
-  border-color: #2f5568;
-  color: #2f5568;
+  border-color: var(--rvs-accent);
+  color: var(--rvs-accent);
 }
 .cab-nav-btn:disabled {
   opacity: 0.4;

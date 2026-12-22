@@ -1001,7 +1001,7 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
   font-family: 'Consolas', monospace;
   font-size: 10.5px;
   font-weight: 700;
-  color: #2f5568;
+  color: var(--rvs-accent);
   background: #eaf1f6;
   padding: 2px 6px;
   border-radius: 3px;
@@ -1034,7 +1034,7 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
 }
 .pcfg-kappa button.active {
   background: #eaf1f6;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-weight: 700;
 }
 .pcfg-corun-sel {
@@ -1063,7 +1063,7 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
 .pcfg-mode-tabs button.active {
   background: none;
   color: #1e293b;
-  border-bottom-color: #2f5568;
+  border-bottom-color: var(--rvs-accent);
 }
 
 .pcfg-legend-strip {
@@ -1137,7 +1137,7 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
   font-style: italic;
   font-weight: 700;
   font-size: 13px;
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
   padding: 0 6px;
   border-radius: 2px;
@@ -1185,7 +1185,7 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
   font-family: 'Consolas', monospace;
   font-size: 10px;
   font-weight: 700;
-  color: #2f5568;
+  color: var(--rvs-accent);
   background: #e4eef3;
   padding: 1px 5px;
   border-radius: 2px;
@@ -1250,7 +1250,7 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
   font-family: 'Consolas', monospace;
   font-size: 10.5px;
   font-weight: 700;
-  color: #2f5568;
+  color: var(--rvs-accent);
   background: #e6eef3;
   padding: 0 5px;
   border-radius: 2px;
@@ -1318,7 +1318,7 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
   padding: 7px 10px;
   background: #f3f6f9;
   border: 1px solid #c9d5e2;
-  border-left: 3px solid #2f5568;
+  border-left: 3px solid var(--rvs-accent);
   border-radius: 2px;
   display: flex;
   justify-content: space-between;
@@ -1334,7 +1334,7 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
   flex-wrap: wrap;
 }
 .pi-badge {
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
   font-size: 10.5px;
   font-weight: 700;

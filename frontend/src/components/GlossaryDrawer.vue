@@ -416,7 +416,7 @@ defineExpose({
 .glossary-sel-pill {
   position: fixed;
   z-index: 3200;
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
   border: 1px solid #213e4d;
   border-radius: 3px;
@@ -428,7 +428,7 @@ defineExpose({
 }
 
 .glossary-sel-pill:hover {
-  background: #234150;
+  background: var(--rvs-accent-hover);
 }
 
 .glossary-backdrop {
@@ -526,15 +526,15 @@ defineExpose({
 }
 
 .gds-btn.active {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 
 .gds-rescan {
   background: #f8fafc;
   border: 1px solid #bcc7d4;
-  color: #2f5568;
+  color: var(--rvs-accent);
   padding: 5px 8px;
   border-radius: 2px;
   font-size: 11px;
@@ -590,8 +590,8 @@ defineExpose({
 }
 
 .gd-cats button.active {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -616,8 +616,8 @@ defineExpose({
 
 .btn-switch-all {
   margin-top: 8px;
-  background: #2f5568;
-  border: 1px solid #2f5568;
+  background: var(--rvs-accent);
+  border: 1px solid var(--rvs-accent);
   color: #ffffff;
   padding: 5px 12px;
   border-radius: 2px;
@@ -643,8 +643,8 @@ defineExpose({
 }
 
 .gd-item.highlighted {
-  border-color: #2f5568;
-  border-left: 4px solid #2f5568;
+  border-color: var(--rvs-accent);
+  border-left: 4px solid var(--rvs-accent);
   background: #f2f7fa;
 }
 
@@ -736,6 +736,6 @@ defineExpose({
 
 .gdi-note span {
   font-weight: 700;
-  color: #2f5568;
+  color: var(--rvs-accent);
 }
 </style>

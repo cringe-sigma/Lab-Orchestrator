@@ -4,9 +4,19 @@ import { useUserStore } from './store'
 import { useRouter, useRoute } from 'vue-router'
 import GlossaryDrawer from './components/GlossaryDrawer.vue'
 import PublicAccessModal from './components/PublicAccessModal.vue'
+import {
+  applyLabTheme,
+  getSavedDensityId,
+  getSavedThemeId,
+  type LabDensityId,
+  type LabThemeId,
+} from './utils/labThemes'
 
 const MobilePocketConsole = defineAsyncComponent(
   () => import('./components/MobilePocketConsole.vue'),
+)
+const ThemeDesignerModal = defineAsyncComponent(
+  () => import('./components/ThemeDesignerModal.vue'),
 )
 
 const user = useUserStore()
@@ -16,6 +26,21 @@ const sidebarCollapsed = ref(false)
 const opsExpanded = ref(false)
 const glossaryOpen = ref(false)
 const accessModalOpen = ref(false)
+const themeModalOpen = ref(false)
+
+const currentThemeId = ref<LabThemeId>(getSavedThemeId())
+const currentDensityId = ref<LabDensityId>(getSavedDensityId())
+applyLabTheme(currentThemeId.value, currentDensityId.value)
+
+function handleSelectTheme(id: LabThemeId) {
+  currentThemeId.value = id
+  applyLabTheme(id, currentDensityId.value)
+}
+
+function handleSelectDensity(id: LabDensityId) {
+  currentDensityId.value = id
+  applyLabTheme(currentThemeId.value, id)
+}
 
 // 移动端自动适配 + 手动桌面/移动模式切换
 const isMobileViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 820 : false)
@@ -219,6 +244,7 @@ const activeBreadcrumb = computed(() => {
       v-if="useMobileConsole"
       @switch-desktop="setViewMode('desktop')"
       @open-access="accessModalOpen = true"
+      @open-theme="themeModalOpen = true"
     />
 
     <template v-else>
@@ -242,6 +268,14 @@ const activeBreadcrumb = computed(() => {
       </div>
 
       <div class="tb-right">
+        <button
+          type="button"
+          class="tb-theme-btn"
+          title="切换界面配色与排版密度方案（含晴空钴蓝、极地天青、青松护眼、牛津纸本、深海工控、暗夜示波器）"
+          @click="themeModalOpen = true"
+        >
+          配色与外观
+        </button>
         <button
           type="button"
           class="tb-mobile-btn"
@@ -284,6 +318,14 @@ const activeBreadcrumb = computed(() => {
         <span class="tb-crumb">使用手册</span>
       </div>
       <div class="tb-right">
+        <button
+          type="button"
+          class="tb-theme-btn"
+          title="切换界面配色与排版密度方案"
+          @click="themeModalOpen = true"
+        >
+          配色与外观
+        </button>
         <button
           type="button"
           class="tb-dict-btn"
@@ -341,30 +383,59 @@ const activeBreadcrumb = computed(() => {
     <GlossaryDrawer v-model:open="glossaryOpen" />
     <!-- 本机双栈直连二维码与免 ZeroTier 校外公网穿透面板 -->
     <PublicAccessModal v-model:open="accessModalOpen" />
+    <!-- 实验室配色与排版质感实时切换中心 -->
+    <ThemeDesignerModal
+      v-model:open="themeModalOpen"
+      :current-theme="currentThemeId"
+      :current-density="currentDensityId"
+      @select-theme="handleSelectTheme"
+      @select-density="handleSelectDensity"
+    />
   </div>
 </template>
 
 <style>
 :root {
-  --rvs-bg-canvas: #eef1f4;
-  --rvs-bg-panel: #fcfdfd;
-  --rvs-bg-sub: #f3f6f8;
-  --rvs-bg-titlebar: #e5ebf0;
-  --rvs-border: #cfd8e1;
-  --rvs-border-strong: #b5c2cf;
-  --rvs-accent: #2f5568;
-  --rvs-accent-hover: #234150;
-  --rvs-accent-soft: #e5eef3;
-  --rvs-contention: #b8624b;
-  --rvs-contention-soft: #f9eee9;
-  --rvs-text-main: #1f2a36;
-  --rvs-text-muted: #566473;
-  --rvs-ok: #386b5e;
-  --rvs-ok-bg: #ebf4f1;
-  --rvs-warn: #865f2d;
-  --rvs-warn-bg: #f6f0e4;
-  --rvs-danger: #9e4736;
-  --rvs-danger-bg: #f8ece9;
+  --rvs-ramp-darker: #0154d0;
+  --rvs-ramp-dark: #2079fe;
+  --rvs-ramp-base: #6ca6fe;
+  --rvs-ramp-light: #b8d4ff;
+  --rvs-ramp-lighter: #ebf3ff;
+  --rvs-bg-canvas: #f4f7fc;
+  --rvs-bg-panel: #ffffff;
+  --rvs-bg-sub: #f0f5fc;
+  --rvs-bg-sidebar: #fbfdff;
+  --rvs-bg-titlebar: #eaf1fb;
+  --rvs-bg-topbar: #ffffff;
+  --rvs-topbar-border: #d8e3f2;
+  --rvs-topbar-text: #0f1f38;
+  --rvs-topbar-muted: #526580;
+  --rvs-topbar-btn-bg: #f2f7ff;
+  --rvs-topbar-btn-border: #c2d7f8;
+  --rvs-topbar-btn-text: #0154d0;
+  --rvs-border: #d8e2ef;
+  --rvs-border-strong: #b8cae2;
+  --rvs-accent: #0154d0;
+  --rvs-accent-hover: #0041a8;
+  --rvs-accent-bright: #2079fe;
+  --rvs-accent-mid: #6ca6fe;
+  --rvs-accent-border: #b8d4ff;
+  --rvs-accent-soft: #ebf3ff;
+  --rvs-contention: #d9480f;
+  --rvs-contention-soft: #fff3ed;
+  --rvs-text-main: #0f1d33;
+  --rvs-text-muted: #516278;
+  --rvs-ok: #0d7a5f;
+  --rvs-ok-bg: #e7f7f2;
+  --rvs-warn: #b45309;
+  --rvs-warn-bg: #fef5e7;
+  --rvs-danger: #c92a2a;
+  --rvs-danger-bg: #fff0f0;
+  --rvs-card-shadow: 0 1px 3px rgba(1, 84, 208, 0.05);
+  --rvs-radius: 6px;
+  --rvs-page-pad: 20px 24px 36px 24px;
+  --rvs-card-pad: 16px 19px;
+  --rvs-grid-gap: 14px;
 }
 
 * {
@@ -386,13 +457,13 @@ body {
   flex-direction: column;
 }
 
-/* 顶部柔和哑光炭灰标题栏（杜绝纯黑与荧光青刺眼反差） */
+/* 顶部自适应主题工具栏（支持晴空浅色顶栏与工控/示波器深色顶栏） */
 .rvs-topbar {
-  height: 40px;
-  background: #232e3a;
-  border-bottom: 1px solid #1a232c;
-  color: #dfe5ec;
-  padding: 0 14px;
+  height: 44px;
+  background: var(--rvs-bg-topbar);
+  border-bottom: 1px solid var(--rvs-topbar-border);
+  color: var(--rvs-topbar-text);
+  padding: 0 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -410,53 +481,53 @@ body {
 }
 
 .btn-sidebar-toggle {
-  background: #37404d;
-  border: 1px solid #4a5565;
-  color: #dcdfe5;
+  background: var(--rvs-topbar-btn-bg);
+  border: 1px solid var(--rvs-topbar-btn-border);
+  color: var(--rvs-topbar-text);
   font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 2px;
+  padding: 3px 8px;
+  border-radius: 4px;
   cursor: pointer;
 }
 .btn-sidebar-toggle:hover {
-  background: #434e5e;
+  border-color: var(--rvs-accent-bright);
 }
 
 .tb-brand {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   text-decoration: none;
 }
 
 .tb-mark {
-  background: #365e73;
-  color: #f4f8fa;
+  background: var(--rvs-accent);
+  color: #ffffff;
   font-family: 'Consolas', monospace;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 2px 5px;
-  border-radius: 2px;
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 4px;
 }
 
 .tb-name {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
-  color: #f1f5f9;
-  letter-spacing: 0.2px;
+  color: var(--rvs-topbar-text);
+  letter-spacing: 0.1px;
 }
 
 .tb-sep {
-  color: #556171;
+  color: var(--rvs-border-strong);
   font-size: 12px;
 }
 
 .tb-crumb {
   font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
-  font-size: 11.5px;
-  color: #aeb7c4;
+  font-size: 12px;
+  color: var(--rvs-topbar-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -465,125 +536,117 @@ body {
 .tb-right {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
-.tb-mobile-btn {
-  background: rgba(218, 165, 96, 0.22);
-  border: 1px solid rgba(226, 180, 118, 0.55);
-  color: #f9eedc;
-  padding: 3px 9px;
-  border-radius: 2px;
+.tb-theme-btn {
+  background: var(--rvs-accent);
+  border: 1px solid var(--rvs-accent);
+  color: #ffffff;
+  padding: 4px 10px;
+  border-radius: 4px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   cursor: pointer;
 }
-.tb-mobile-btn:hover {
-  background: rgba(218, 165, 96, 0.36);
-  color: #ffffff;
+.tb-theme-btn:hover {
+  background: var(--rvs-accent-hover);
+  border-color: var(--rvs-accent-hover);
 }
 
-.tb-access-btn {
-  background: rgba(88, 152, 134, 0.22);
-  border: 1px solid rgba(114, 180, 162, 0.5);
-  color: #e4f3ef;
-  padding: 3px 9px;
-  border-radius: 2px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.tb-access-btn:hover {
-  background: rgba(88, 152, 134, 0.36);
-  color: #ffffff;
-}
+.tb-mobile-btn,
+.tb-access-btn,
 .tb-dict-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  background: rgba(142, 174, 212, 0.16);
-  border: 1px solid rgba(142, 174, 212, 0.42);
-  color: #e2ecf7;
-  padding: 3px 9px;
-  border-radius: 2px;
+  background: var(--rvs-topbar-btn-bg);
+  border: 1px solid var(--rvs-topbar-btn-border);
+  color: var(--rvs-topbar-btn-text);
+  padding: 4px 10px;
+  border-radius: 4px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
+.tb-mobile-btn:hover,
+.tb-access-btn:hover,
 .tb-dict-btn:hover {
-  background: rgba(142, 174, 212, 0.28);
-  color: #ffffff;
+  border-color: var(--rvs-accent-bright);
 }
 .tb-kbd {
   font-family: 'Consolas', monospace;
   font-size: 10px;
   font-weight: 700;
   padding: 0 4px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  color: #dbe7f4;
+  border-radius: 3px;
+  background: rgba(1, 84, 208, 0.08);
+  border: 1px solid var(--rvs-topbar-btn-border);
+  color: var(--rvs-topbar-btn-text);
 }
 
 .glossary-locate-flash {
-  outline: 2px solid #2f5568 !important;
+  outline: 2px solid var(--rvs-accent) !important;
   outline-offset: 2px;
-  background-color: rgba(47, 85, 104, 0.14) !important;
+  background-color: var(--rvs-accent-soft) !important;
   transition: background-color 0.25s ease;
 }
 .tb-help-link {
-  color: #cbd5e1;
+  color: var(--rvs-topbar-text);
   font-size: 12.5px;
+  font-weight: 600;
   text-decoration: none;
-  padding: 2px 8px;
-  border-radius: 2px;
+  padding: 4px 8px;
+  border-radius: 4px;
 }
 .tb-help-link:hover {
-  background: #37404d;
-  color: #ffffff;
+  background: var(--rvs-topbar-btn-bg);
+  color: var(--rvs-accent);
 }
 
 .tb-user {
   font-size: 12.5px;
-  color: #d5dce6;
+  font-weight: 600;
+  color: var(--rvs-topbar-muted);
 }
 
 .tb-logout,
 .tb-login-link {
-  background: #37404d;
-  color: #e2e8f0;
-  border: 1px solid #4c5869;
-  padding: 3px 10px;
-  border-radius: 2px;
+  background: var(--rvs-topbar-btn-bg);
+  color: var(--rvs-topbar-text);
+  border: 1px solid var(--rvs-topbar-btn-border);
+  padding: 4px 10px;
+  border-radius: 4px;
   cursor: pointer;
   font-size: 12px;
+  font-weight: 600;
   text-decoration: none;
 }
 .tb-logout:hover,
 .tb-login-link:hover {
-  background: #465263;
+  border-color: var(--rvs-accent-bright);
 }
 
 /* 主体左右分栏桌面工作台 */
 .rvs-body {
   flex: 1;
   display: grid;
-  grid-template-columns: 204px 1fr;
-  min-height: calc(100vh - 40px);
+  grid-template-columns: 208px 1fr;
+  min-height: calc(100vh - 44px);
 }
 .rvs-body.no-sidebar {
   grid-template-columns: 1fr;
 }
 
 .rvs-sidebar {
-  background: #f6f8fa;
-  border-right: 1px solid #cfd8e1;
+  background: var(--rvs-bg-sidebar);
+  border-right: 1px solid var(--rvs-border);
   display: flex;
   flex-direction: column;
   position: sticky;
-  top: 40px;
-  height: calc(100vh - 40px);
+  top: 44px;
+  height: calc(100vh - 44px);
   overflow-y: auto;
 }
 
@@ -603,7 +666,7 @@ body {
 .sbg-title {
   font-size: 11.5px;
   font-weight: 700;
-  color: #64748b;
+  color: var(--rvs-text-muted);
   padding: 3px 10px 5px 10px;
 }
 .sbg-title.collapsible {
@@ -614,33 +677,33 @@ body {
   justify-content: space-between;
   align-items: center;
   cursor: pointer;
-  border-radius: 3px;
+  border-radius: 4px;
   text-align: left;
 }
 .sbg-title.collapsible:hover {
-  background: #e9eef4;
-  color: #1e293b;
+  background: var(--rvs-bg-sub);
+  color: var(--rvs-text-main);
 }
 
 .sb-item {
   display: flex;
   align-items: center;
   text-decoration: none;
-  color: #2f3b4c;
+  color: var(--rvs-text-main);
   font-size: 13.2px;
   font-weight: 500;
   padding: 7px 11px;
   border-left: 3px solid transparent;
-  border-radius: 3px;
+  border-radius: 4px;
 }
 .sb-item:hover {
-  background: #e9eef4;
-  color: #111827;
+  background: var(--rvs-bg-sub);
+  color: var(--rvs-accent);
 }
 .sb-item.active {
-  background: #e3edf2;
-  border-left-color: #2f5568;
-  color: #1d3947;
+  background: var(--rvs-accent-soft);
+  border-left-color: var(--rvs-accent);
+  color: var(--rvs-accent);
   font-weight: 700;
 }
 
@@ -652,7 +715,7 @@ body {
 .rvs-content-inner {
   max-width: 1420px;
   margin: 0 auto;
-  padding: 20px 24px 36px 24px;
+  padding: var(--rvs-page-pad, 20px 24px 36px 24px);
 }
 
 @media (max-width: 820px) {
@@ -686,13 +749,10 @@ body {
   max-width: none;
   margin: 0;
   padding: 0;
-  min-height: calc(100vh - 40px);
-  background: #ffffff;
+  min-height: calc(100vh - 44px);
+  background: var(--rvs-bg-panel);
 }
 
-/* =====================================================================
-   全局视觉减负组件库：1) 鼠标悬停详情浮层 (Hover Popover)  2) 点击展开折叠抽屉 (Fold)
-   ===================================================================== */
 .rvs-info-dot {
   display: inline-flex;
   align-items: center;
@@ -700,17 +760,17 @@ body {
   padding: 1px 6px;
   font-size: 11px;
   font-weight: 600;
-  color: #2f5568;
-  background: #e8f0f4;
-  border: 1px solid #c4d4df;
+  color: var(--rvs-accent);
+  background: var(--rvs-accent-soft);
+  border: 1px solid var(--rvs-accent-border);
   border-radius: 10px;
   cursor: help;
   user-select: none;
   line-height: 1.35;
 }
 .rvs-info-dot:hover {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -723,10 +783,10 @@ body {
   top: calc(100% + 6px);
   min-width: 240px;
   max-width: 340px;
-  background: #ffffff;
-  color: #1e293b;
-  border: 1px solid #aebbc9;
-  border-top: 2px solid #2b4c7e;
+  background: var(--rvs-bg-panel);
+  color: var(--rvs-text-main);
+  border: 1px solid var(--rvs-border-strong);
+  border-top: 2px solid var(--rvs-accent);
   border-radius: 3px;
   padding: 9px 12px;
   font-size: 12px;
@@ -837,7 +897,7 @@ details.rvs-fold > summary::-webkit-details-marker {
 }
 details.rvs-fold > summary::before {
   content: '▸';
-  color: #2b4c7e;
+  color: var(--rvs-accent);
   font-size: 12px;
   margin-right: 7px;
 }
@@ -878,5 +938,24 @@ details.rvs-fold[open] > summary::before {
     flex-direction: row;
     flex-wrap: wrap;
   }
+}
+
+/* 暗夜示波器主题全局面板与表单适配，避免子页面局部白底刺眼 */
+html[data-lab-dark='1'] .card,
+html[data-lab-dark='1'] .board-card,
+html[data-lab-dark='1'] .stat-card,
+html[data-lab-dark='1'] .quick-card,
+html[data-lab-dark='1'] .login-card,
+html[data-lab-dark='1'] details.rvs-fold {
+  background: var(--rvs-bg-panel) !important;
+  border-color: var(--rvs-border) !important;
+  color: var(--rvs-text-main) !important;
+}
+html[data-lab-dark='1'] input,
+html[data-lab-dark='1'] select,
+html[data-lab-dark='1'] textarea {
+  background: var(--rvs-bg-sub);
+  border-color: var(--rvs-border-strong);
+  color: var(--rvs-text-main);
 }
 </style>

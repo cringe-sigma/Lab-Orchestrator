@@ -86,12 +86,12 @@ async function handleSubmit() {
 }
 
 .login-card {
-  background: #fcfdfd;
-  border: 1px solid #cfd8e1;
-  border-top: 3px solid #2f5568;
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1px solid var(--rvs-border, #d8e2ef);
+  border-top: 3px solid var(--rvs-accent, #0154d0);
   padding: 36px 34px;
-  border-radius: 8px;
-  box-shadow: 0 2px 10px rgba(31, 42, 54, 0.06);
+  border-radius: var(--rvs-radius, 8px);
+  box-shadow: var(--rvs-card-shadow, 0 2px 10px rgba(1, 84, 208, 0.06));
   width: min(400px, 100%);
 }
 
@@ -99,12 +99,12 @@ h2 {
   text-align: center;
   margin-bottom: 4px;
   font-size: 22px;
-  color: #1f2a36;
+  color: var(--rvs-text-main, #0f1d33);
 }
 
 .subtitle {
   text-align: center;
-  color: #566473;
+  color: var(--rvs-text-muted, #516278);
   font-size: 13.5px;
   line-height: 1.45;
   margin-bottom: 22px;
@@ -125,26 +125,26 @@ h2 {
 .form-group label {
   font-size: 13.5px;
   font-weight: 600;
-  color: #334354;
+  color: var(--rvs-text-main, #334354);
 }
 
 .form-group input {
   padding: 11px 12px;
-  border: 1px solid #c5d1dc;
+  border: 1px solid var(--rvs-border-strong, #b8cae2);
   border-radius: 5px;
   font-size: 16px;
   outline: none;
-  background: #ffffff;
-  color: #1f2a36;
+  background: var(--rvs-bg-panel, #ffffff);
+  color: var(--rvs-text-main, #0f1d33);
   transition: border-color 0.15s;
 }
 
 .form-group input:focus {
-  border-color: #2f5568;
+  border-color: var(--rvs-accent-bright, #2079fe);
 }
 
 .btn-primary {
-  background: #2f5568;
+  background: var(--rvs-accent, #0154d0);
   color: #fff;
   border: none;
   min-height: 46px;
@@ -157,7 +157,7 @@ h2 {
 }
 
 .btn-primary:hover {
-  background: #234150;
+  background: var(--rvs-accent-hover, #0041a8);
 }
 
 @media (max-width: 600px) {

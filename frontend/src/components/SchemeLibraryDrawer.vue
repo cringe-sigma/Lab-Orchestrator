@@ -707,7 +707,7 @@ defineExpose({
 .scheme-drawer {
   background: #f7f9fb;
   border: 1px solid #c5cfdc;
-  border-top: 2px solid #2b4c7e;
+  border-top: 2px solid var(--rvs-accent);
   border-radius: 3px;
   padding: 12px 14px;
   margin-bottom: 12px;
@@ -742,13 +742,13 @@ defineExpose({
 }
 
 .sd-scopes button:hover {
-  border-color: #2b4c7e;
+  border-color: var(--rvs-accent);
   background: #eef3f8;
 }
 
 .sd-scopes button.active {
-  background: #2b4c7e;
-  border-color: #2b4c7e;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -783,12 +783,12 @@ defineExpose({
 
 .sd-btn:hover:not(:disabled) {
   background: #eef2f6;
-  border-color: #2b4c7e;
+  border-color: var(--rvs-accent);
 }
 
 .sd-btn.primary {
-  background: #2b4c7e;
-  border-color: #2b4c7e;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -852,7 +852,7 @@ defineExpose({
 }
 
 .sc-card.platform {
-  border-left-color: #2b4c7e;
+  border-left-color: var(--rvs-accent);
 }
 
 .sc-card.shared {
@@ -877,7 +877,7 @@ defineExpose({
 
 .vis-pill.platform {
   background: #e6eef8;
-  color: #2b4c7e;
+  color: var(--rvs-accent);
   border: 1px solid #bfd0e6;
 }
 
@@ -948,12 +948,12 @@ defineExpose({
 
 .sc-act:hover {
   background: #e8eef5;
-  border-color: #2b4c7e;
+  border-color: var(--rvs-accent);
 }
 
 .sc-act.primary {
-  background: #2b4c7e;
-  border-color: #2b4c7e;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -983,7 +983,7 @@ defineExpose({
 .sm-dialog {
   background: #ffffff;
   border: 1px solid #94a3b8;
-  border-top: 3px solid #2b4c7e;
+  border-top: 3px solid var(--rvs-accent);
   border-radius: 3px;
   width: 620px;
   max-width: 94vw;
@@ -1088,8 +1088,8 @@ defineExpose({
 
 .vis-opt.active {
   background: #eaeff6;
-  border-color: #2b4c7e;
-  border-top: 2px solid #2b4c7e;
+  border-color: var(--rvs-accent);
+  border-top: 2px solid var(--rvs-accent);
 }
 
 .peer-picker-box {
@@ -1137,7 +1137,7 @@ defineExpose({
 
 .pp-item.checked {
   background: #eaeff6;
-  border-color: #2b4c7e;
+  border-color: var(--rvs-accent);
 }
 
 .pp-item small {

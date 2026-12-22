@@ -837,7 +837,7 @@ watch(
 .mb-sc-tab.active {
   color: #0f172a;
   font-weight: 700;
-  border-bottom-color: #2f5568;
+  border-bottom-color: var(--rvs-accent);
 }
 
 .mbt-controls {
@@ -866,7 +866,7 @@ watch(
 }
 
 .mb-btn.primary {
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -1065,7 +1065,7 @@ watch(
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 9.4px;
   font-weight: 700;
-  fill: #2f5568;
+  fill: var(--rvs-accent);
 }
 
 .mb-node-editor {
@@ -1075,7 +1075,7 @@ watch(
   gap: 10px;
   padding: 6px 10px;
   background: #f8fafc;
-  border-left: 3px solid #2f5568;
+  border-left: 3px solid var(--rvs-accent);
   font-size: 11.8px;
 }
 
@@ -1104,7 +1104,7 @@ watch(
 
 .mb-range {
   width: 84px;
-  accent-color: #2f5568;
+  accent-color: var(--rvs-accent);
 }
 
 .mb-gantt-legend {
@@ -1126,7 +1126,7 @@ watch(
 }
 
 .g-sw.solo {
-  background: #2f5568;
+  background: var(--rvs-accent);
 }
 
 .g-sw.net {
@@ -1201,7 +1201,7 @@ watch(
 }
 
 .mb-clean-table a {
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-size: 11px;
 }
 </style>

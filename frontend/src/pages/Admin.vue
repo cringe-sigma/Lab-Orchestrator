@@ -363,7 +363,7 @@ async function reviewRequest(reqId: number, action: string) {
 
 .tabs { display: flex; gap: 4px; margin-bottom: 14px; background: #f1f4f8; border: 1px solid #c8d1dd; padding: 4px; border-radius: 3px; }
 .tabs button { flex: 1; padding: 7px 10px; border: none; background: transparent; border-radius: 2px; font-size: 13px; font-weight: 600; cursor: pointer; color: #475569; }
-.tabs button.active { background: #2b4c7e; color: #fff; }
+.tabs button.active { background: var(--rvs-accent); color: #fff; }
 
 .card { background: #fbfcfd; border: 1px solid #cfd6e0; border-radius: 3px; padding: 14px 16px; margin-bottom: 10px; }
 .user-table { width: 100%; border-collapse: collapse; background: #fbfcfd; border: 1px solid #cfd6e0; border-radius: 3px; overflow: hidden; }

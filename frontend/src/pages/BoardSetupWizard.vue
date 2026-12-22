@@ -447,8 +447,8 @@ sudo systemctl status lab-agent    # 确认运行中</pre>
   gap: 3px;
 }
 
-.mode-tabs button:hover { border-color: #2b4c7e; }
-.mode-tabs button.active { border-color: #2b4c7e; border-top: 2px solid #2b4c7e; background: #eef3f8; }
+.mode-tabs button:hover { border-color: var(--rvs-accent); }
+.mode-tabs button.active { border-color: var(--rvs-accent); border-top: 2px solid var(--rvs-accent); background: #eef3f8; }
 
 .mode-icon { font-size: 32px; }
 .mode-label { font-size: 15px; font-weight: 600; color: #333; }
@@ -486,7 +486,7 @@ sudo systemctl status lab-agent    # 确认运行中</pre>
 }
 
 .step-dot.done .dot-num { background: #3d6b66; color: #fff; }
-.step-dot.active .dot-num { background: #2b4c7e; color: #fff; }
+.step-dot.active .dot-num { background: var(--rvs-accent); color: #fff; }
 .step-dot.pending .dot-num { background: #e2e8f0; color: #94a3b8; }
 
 .dot-label { font-size: 13px; white-space: nowrap; }

@@ -441,7 +441,7 @@ function copyStr(txt: string, tag: string) {
 .pam-modal {
   background: #fcfdfd;
   border: 1px solid #b5c3d0;
-  border-top: 3px solid #2f5568;
+  border-top: 3px solid var(--rvs-accent);
   border-radius: 4px;
   width: 940px;
   max-width: 95vw;
@@ -591,8 +591,8 @@ function copyStr(txt: string, tag: string) {
   cursor: pointer;
 }
 .pam-tabs button.active {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 .pam-loading {
@@ -624,8 +624,8 @@ function copyStr(txt: string, tag: string) {
   cursor: pointer;
 }
 .pam-ep-card.active {
-  border-color: #2f5568;
-  border-left: 3px solid #2f5568;
+  border-color: var(--rvs-accent);
+  border-left: 3px solid var(--rvs-accent);
   background: #f6fafc;
 }
 .pam-ep-card.https_tunnel.active,
@@ -646,7 +646,7 @@ function copyStr(txt: string, tag: string) {
   padding: 1px 6px;
   border-radius: 2px;
   background: #e5eef3;
-  color: #2f5568;
+  color: var(--rvs-accent);
 }
 .pec-badge.public_https_tunnel {
   background: #2f6b5c;
@@ -665,7 +665,7 @@ function copyStr(txt: string, tag: string) {
   margin-left: auto;
   background: #f3f6f8;
   border: 1px solid #c3cfd9;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-size: 11px;
   font-weight: 700;
   padding: 2px 8px;
@@ -673,8 +673,8 @@ function copyStr(txt: string, tag: string) {
   cursor: pointer;
 }
 .btn-copy:hover {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 .pec-url {
@@ -727,7 +727,7 @@ function copyStr(txt: string, tag: string) {
   margin-top: 7px;
   font-family: 'Consolas', monospace;
   font-size: 10.5px;
-  color: #2f5568;
+  color: var(--rvs-accent);
   word-break: break-all;
 }
 .pqr-tip {
@@ -770,7 +770,7 @@ function copyStr(txt: string, tag: string) {
   background: #fafcfd;
 }
 .pfc-radio.active {
-  border-color: #2f5568;
+  border-color: var(--rvs-accent);
   background: #f1f6f9;
 }
 .pfc-radio input {
@@ -822,8 +822,8 @@ function copyStr(txt: string, tag: string) {
   justify-content: flex-end;
 }
 .btn-save-tunnel {
-  background: #2f5568;
-  border: 1px solid #2f5568;
+  background: var(--rvs-accent);
+  border: 1px solid var(--rvs-accent);
   color: #ffffff;
   padding: 6px 15px;
   border-radius: 2px;
@@ -832,13 +832,13 @@ function copyStr(txt: string, tag: string) {
   cursor: pointer;
 }
 .btn-save-tunnel:hover {
-  background: #234150;
+  background: var(--rvs-accent-hover);
 }
 
 .pam-more-guides summary {
   font-size: 12px;
   font-weight: 600;
-  color: #2f5568;
+  color: var(--rvs-accent);
   cursor: pointer;
   padding: 5px 2px;
 }

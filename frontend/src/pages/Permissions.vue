@@ -149,14 +149,14 @@ const sourceLabel: Record<string,string> = { role:'角色默认', grant:'额外�
 <style scoped>
 .role-card { display:flex; align-items:center; gap:16px; }
 .role-badge { padding:6px 16px; border-radius:20px; font-size:14px; font-weight:600; }
-.role-badge.admin { background:#2b4c7e; color:#fff; }
+.role-badge.admin { background:var(--rvs-accent); color:#fff; }
 .role-badge.user { background:#d4edda; color:#155724; }
 .role-badge.viewer { background:#e2e3e5; color:#383d41; }
 .role-desc { color:#666; font-size:14px; }
 
 .tabs { display:flex; gap:4px; margin:14px 0; background:#f1f4f8; border:1px solid #c8d1dd; padding:4px; border-radius:3px; }
 .tabs button { flex:1; padding:8px; border:none; background:transparent; border-radius:2px; font-size:13px; font-weight:600; cursor:pointer; color:#475569; }
-.tabs button.active { background:#2b4c7e; color:#fff; }
+.tabs button.active { background:var(--rvs-accent); color:#fff; }
 
 .card { background:#fbfcfd; border:1px solid #cfd6e0; border-radius:3px; padding:14px 16px; margin-bottom:12px; }
 
@@ -180,7 +180,7 @@ const sourceLabel: Record<string,string> = { role:'角色默认', grant:'额外�
 .form-group label { font-size:13px; color:#666; }
 .form-group select,.form-group textarea { padding:8px 10px; border:1px solid #ddd; border-radius:6px; font-size:14px; }
 
-.btn-primary { background:#2b4c7e; color:#fff; border:none; padding:8px 18px; border-radius:3px; cursor:pointer; font-size:13px; font-weight:600; }
+.btn-primary { background:var(--rvs-accent); color:#fff; border:none; padding:8px 18px; border-radius:3px; cursor:pointer; font-size:13px; font-weight:600; }
 .btn-primary:disabled { background:#ccc; cursor:not-allowed; }
 .success { color:#27ae60; font-size:14px; }
 .error { color:#e74c3c; font-size:14px; }

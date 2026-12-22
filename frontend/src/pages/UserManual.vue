@@ -729,7 +729,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 .toc-item.accent {
   font-weight: 700;
-  color: #2f5568;
+  color: var(--rvs-accent);
 }
 
 .toc-search-box {
@@ -776,7 +776,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .toc-cat-btn:hover,
 .toc-cat-btn.active {
   background: #e5eef3;
-  color: #234150;
+  color: var(--rvs-accent-hover);
   font-weight: 600;
 }
 
@@ -816,7 +816,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 .toc-op-link code {
   font-size: 10.2px;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-weight: 700;
   flex-shrink: 0;
 }
@@ -857,7 +857,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
-  color: #2f5568;
+  color: var(--rvs-accent);
   margin-bottom: 4px;
 }
 
@@ -880,7 +880,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   padding: 1px 5px;
   border-radius: 3px;
   font-size: 12px;
-  color: #234150;
+  color: var(--rvs-accent-hover);
 }
 
 .uh-actions {
@@ -911,13 +911,13 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .um-btn.primary {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 
 .um-btn.primary:hover {
-  background: #234150;
+  background: var(--rvs-accent-hover);
 }
 
 .um-btn.sm {
@@ -963,7 +963,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   gap: 14px;
   flex-wrap: wrap;
   padding-bottom: 11px;
-  border-bottom: 1.5px solid #2f5568;
+  border-bottom: 1.5px solid var(--rvs-accent);
   margin-bottom: 14px;
 }
 
@@ -1044,7 +1044,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .vcd-card:hover,
 .vcd-card.active {
   background: #e7f0f5;
-  border-color: #2f5568;
+  border-color: var(--rvs-accent);
 }
 
 .vcd-top {
@@ -1057,7 +1057,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .vcd-no {
   font-size: 11px;
   font-weight: 700;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-family: Consolas, monospace;
 }
 
@@ -1110,7 +1110,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 .stage-filter button.active,
 .mode-switch button.active {
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
   font-weight: 600;
 }
@@ -1188,7 +1188,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   padding: 2px 7px;
   font-size: 10.8px;
   font-weight: 700;
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
   border-radius: 2px;
   letter-spacing: 0.04em;
@@ -1208,7 +1208,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .ec-jump {
   font-size: 12px;
   font-weight: 600;
-  color: #2f5568;
+  color: var(--rvs-accent);
   text-decoration: none;
   white-space: nowrap;
 }
@@ -1239,7 +1239,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 .ec-block.highlight {
   background: #f4f8fa;
-  border-left: 3px solid #2f5568;
+  border-left: 3px solid var(--rvs-accent);
   padding: 8px 10px;
 }
 
@@ -1277,7 +1277,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 .ctrl-mini-table code {
   font-size: 11.2px;
-  color: #234150;
+  color: var(--rvs-accent-hover);
   font-weight: 600;
   background: #eef3f7;
   padding: 1px 4px;
@@ -1297,7 +1297,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   font-size: 11.3px;
   padding: 2.5px 7px;
   background: #ffffff;
-  color: #234150;
+  color: var(--rvs-accent-hover);
   border: 1px solid #c5d4df;
   border-radius: 3px;
   font-weight: 600;
@@ -1305,7 +1305,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 .btn-zoom-txt {
   font-size: 11.8px;
-  color: #2f5568;
+  color: var(--rvs-accent);
   background: none;
   border: none;
   cursor: pointer;
@@ -1346,7 +1346,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .ec-shot-bar em,
 .mco-shot-cap em {
   font-style: normal;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-weight: 600;
 }
 
@@ -1470,8 +1470,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .cfb-btn.active {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
   font-weight: 600;
 }
@@ -1503,12 +1503,12 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 .sos-chip code {
   font-weight: 700;
-  color: #2f5568;
+  color: var(--rvs-accent);
 }
 
 .sos-chip.active {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -1529,8 +1529,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .empty-match button {
   margin-left: 6px;
   padding: 3px 9px;
-  border: 1px solid #2f5568;
-  background: #2f5568;
+  border: 1px solid var(--rvs-accent);
+  background: var(--rvs-accent);
   color: #ffffff;
   border-radius: 3px;
   cursor: pointer;
@@ -1571,7 +1571,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   padding: 2px 8px;
   font-size: 11.5px;
   font-weight: 700;
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
   border-radius: 2px;
   font-family: Consolas, monospace;
@@ -1638,7 +1638,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   display: block;
   font-size: 11.3px;
   font-weight: 700;
-  color: #2f5568;
+  color: var(--rvs-accent);
   margin-bottom: 4px;
 }
 
@@ -1687,8 +1687,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   width: 100%;
   border-collapse: collapse;
   font-size: 12.1px;
-  border-top: 1.5px solid #2f5568;
-  border-bottom: 1.5px solid #2f5568;
+  border-top: 1.5px solid var(--rvs-accent);
+  border-bottom: 1.5px solid var(--rvs-accent);
 }
 
 .ctrl-ref-table th {
@@ -1724,7 +1724,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .ctrl-ref-table td code {
   font-size: 11.3px;
   background: #eff4f8;
-  color: #234150;
+  color: var(--rvs-accent-hover);
   padding: 1.5px 5px;
   border-radius: 2px;
   word-break: break-word;
@@ -1770,7 +1770,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   margin-right: 8px;
   font-size: 11px;
   font-weight: 700;
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
   border-radius: 2px;
 }
@@ -1791,8 +1791,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .uml-btns button.close {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 

@@ -1823,7 +1823,7 @@ function downloadExportFile() {
 
 <style scoped>
 .wb-root { display: flex; flex-direction: column; gap: 10px; }
-.card { background: #fbfcfd; border: 1px solid #cfd6e0; border-top: 2px solid #2b4c7e; border-radius: 2px; padding: 12px 14px; }
+.card { background: #fbfcfd; border: 1px solid #cfd6e0; border-top: 2px solid var(--rvs-accent); border-radius: 2px; padding: 12px 14px; }
 .eyebrow { font-family: 'Consolas', monospace; font-size: 9.5px; font-weight: 700; color: #64748b; letter-spacing: 0.5px; display: block; margin-bottom: 2px; }
 
 /* 顶部低眩光灰蓝遥测栏 */
@@ -1832,7 +1832,7 @@ function downloadExportFile() {
   grid-template-columns: repeat(6, 1fr);
   background: #f2f5f9;
   border: 1px solid #c8d1dd;
-  border-top: 2px solid #2b4c7e;
+  border-top: 2px solid var(--rvs-accent);
   border-radius: 2px;
   color: #1f2937;
 }
@@ -1866,7 +1866,7 @@ function downloadExportFile() {
 
 .wb-subtabs { display: flex; gap: 5px; flex-wrap: wrap; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 5px 8px; border-radius: 3px; }
 .wb-subtabs button { background: #ffffff; border: 1px solid #cbd5e1; color: #1e293b; padding: 5px 11px; border-radius: 2px; font-size: 12px; font-weight: 700; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; cursor: pointer; }
-.wb-subtabs button.active { background: #2b4c7e; border-color: #2b4c7e; color: #ffffff; }
+.wb-subtabs button.active { background: var(--rvs-accent); border-color: var(--rvs-accent); color: #ffffff; }
 
 .btn-xs { background: #f8fafc; border: 1px solid #cbd5e1; color: #1e293b; padding: 3px 9px; border-radius: 2px; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .btn-xs:hover { background: #eef2f6; border-color: #64748b; }
@@ -1900,13 +1900,13 @@ function downloadExportFile() {
 .src-chip { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 2px; background: #e8ecf2; color: #374151; white-space: nowrap; }
 .src-chip.SINGLE { background: #e6f2ef; color: #1f5c52; border: 1px solid #a7d0c8; }
 .src-chip.BATCH { background: #ebf3f1; color: #2d5e56; border: 1px solid #a7d0c8; }
-.src-chip.AUTOTUNE { background: #eaeff6; color: #2b4c7e; border: 1px solid #b8c9e0; }
+.src-chip.AUTOTUNE { background: #eaeff6; color: var(--rvs-accent); border: 1px solid #b8c9e0; }
 .src-chip.IMPORT { background: #ececf4; color: #4e4c73; }
 .src-chip.REF { background: #f5efe4; color: #7c5829; border: 1px solid #d9c5a0; }
 .wb-plain-guide {
   background: #f1f5f9;
   border: 1px solid #d5dde8;
-  border-left: 3px solid #2b4c7e;
+  border-left: 3px solid var(--rvs-accent);
   border-radius: 2px;
   padding: 8px 12px;
   margin-bottom: 9px;
@@ -1981,7 +1981,7 @@ function downloadExportFile() {
 .exp-options select { margin-left: 4px; padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 2px; font-size: 12px; }
 .fmt-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
 .fmt-tabs button { background: #f8fafc; border: 1px solid #cbd5e1; color: #1e293b; padding: 4px 9px; border-radius: 2px; font-size: 11.5px; font-weight: 700; cursor: pointer; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; }
-.fmt-tabs button.active { background: #2b4c7e; border-color: #2b4c7e; color: #ffffff; }
+.fmt-tabs button.active { background: var(--rvs-accent); border-color: var(--rvs-accent); color: #ffffff; }
 .exp-preview { background: #232830; color: #d5dce4; padding: 10px 12px; border-radius: 2px; font-family: 'Consolas', monospace; font-size: 11px; line-height: 1.5; max-height: 255px; overflow: auto; white-space: pre; }
 
 .modal-mask { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.48); display: flex; align-items: center; justify-content: center; z-index: 1000; }

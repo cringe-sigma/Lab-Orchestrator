@@ -273,7 +273,7 @@ function onKeydown(e: KeyboardEvent) {
 /* 浅色蓝图模式覆盖 */
 .theme-light .hl-code-surface .hl-kw,
 .hl-light-surface .hl-kw {
-  color: #2b4c7e;
+  color: var(--rvs-accent);
   font-weight: 700;
 }
 .theme-light .hl-code-surface .hl-type,
@@ -303,7 +303,7 @@ function onKeydown(e: KeyboardEvent) {
 }
 .theme-light .hl-code-surface .hl-label,
 .hl-light-surface .hl-label {
-  color: #2b4c7e;
+  color: var(--rvs-accent);
   font-weight: 700;
 }
 .theme-light .hl-code-surface .hl-str,

@@ -1059,7 +1059,7 @@ const activeModeSummary = computed(() => {
   padding: 2px 6px;
   border-radius: 2px;
   background: #edf2f7;
-  color: #2f5568;
+  color: var(--rvs-accent);
 }
 
 .mch-right {
@@ -1093,13 +1093,13 @@ const activeModeSummary = computed(() => {
 
 .mc-btn.next {
   background: #f0f5f9;
-  border-color: #2f5568;
-  color: #2f5568;
+  border-color: var(--rvs-accent);
+  color: var(--rvs-accent);
 }
 
 .mc-btn.primary {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -1120,15 +1120,15 @@ const activeModeSummary = computed(() => {
 
 .mc-pill.active,
 .mc-pill.primary {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 
 .mc-link {
   border: none;
   background: transparent;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-size: 10.8px;
   font-weight: 600;
   cursor: pointer;
@@ -1166,9 +1166,9 @@ const activeModeSummary = computed(() => {
   border-color: #94a3b8;
 }
 .fw-card.active {
-  border-color: #2f5568;
+  border-color: var(--rvs-accent);
   background: #f8fafc;
-  box-shadow: inset 0 2px 0 #2f5568;
+  box-shadow: inset 0 2px 0 var(--rvs-accent);
 }
 
 .fwc-top {
@@ -1237,7 +1237,7 @@ const activeModeSummary = computed(() => {
 }
 
 .rds-chip.warn { background: #fffbeb; border-left-color: #d97706; }
-.rds-chip.info { background: #f4f8fb; border-left-color: #2f5568; }
+.rds-chip.info { background: #f4f8fb; border-left-color: var(--rvs-accent); }
 .rds-chip span { font-size: 10px; color: #64748b; }
 .rds-chip strong { font-size: 11.2px; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -1314,7 +1314,7 @@ const activeModeSummary = computed(() => {
 }
 
 .cmt-role-tag.victim { background: #e7f0ee; color: #386b5e; }
-.cmt-role-tag.interferer { background: #edf2f7; color: #2f5568; }
+.cmt-role-tag.interferer { background: #edf2f7; color: var(--rvs-accent); }
 .cmt-role-tag.idle { background: #f1f5f9; color: #64748b; }
 
 .cmt-seg {
@@ -1411,7 +1411,7 @@ const activeModeSummary = computed(() => {
 }
 
 .vdl-col.active {
-  border-color: #2f5568;
+  border-color: var(--rvs-accent);
   background: #ffffff;
 }
 
@@ -1447,11 +1447,11 @@ const activeModeSummary = computed(() => {
 }
 
 .prog-pick-chip:hover {
-  border-color: #2f5568;
+  border-color: var(--rvs-accent);
 }
 
 .prog-pick-chip.selected {
-  border-color: #2f5568;
+  border-color: var(--rvs-accent);
   background: #eef4f8;
 }
 
@@ -1552,7 +1552,7 @@ const activeModeSummary = computed(() => {
 }
 
 .bnm-dot.llc { background: #0284c7; }
-.bnm-dot.bus { background: #2f5568; }
+.bnm-dot.bus { background: var(--rvs-accent); }
 .bnm-dot.dram { background: #d97706; }
 .bnm-dot.tlb { background: #7c3aed; }
 .bnm-dot.coh { background: #0d9488; }
@@ -1575,7 +1575,7 @@ const activeModeSummary = computed(() => {
 
 .inj-pill.syn {
   background: #f5f8fb;
-  color: #2f5568;
+  color: var(--rvs-accent);
 }
 
 .inj-pill.real {
@@ -1750,7 +1750,7 @@ const activeModeSummary = computed(() => {
   font-weight: 700;
 }
 .msd-role.interferer {
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-weight: 600;
 }
 .msd-role.idle,

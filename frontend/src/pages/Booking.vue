@@ -267,7 +267,7 @@ function peerName(id: number): string {
 .action-btns { display: flex; gap: 8px; }
 .board-ref { font-size: 12px; color: #888; }
 
-.btn-primary { background: #2b4c7e; color: #fff; border: none; padding: 7px 14px; border-radius: 3px; cursor: pointer; font-size: 13px; font-weight: 600; }
+.btn-primary { background: var(--rvs-accent); color: #fff; border: none; padding: 7px 14px; border-radius: 3px; cursor: pointer; font-size: 13px; font-weight: 600; }
 .btn-primary:disabled { background: #aaa; cursor: not-allowed; }
 .btn-sm { background: #f0f2f5; border: 1px solid #ddd; padding: 4px 12px; border-radius: 4px; font-size: 13px; cursor: pointer; }
 .btn-cancel { background: #fff; border: 1px solid #e74c3c; color: #e74c3c; }

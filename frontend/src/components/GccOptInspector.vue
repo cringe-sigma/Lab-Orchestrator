@@ -864,7 +864,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
 }
 
 .gab-pill.active {
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -900,7 +900,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
 
 .gab-cmd-preview code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-weight: 600;
 }
 
@@ -946,7 +946,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
 }
 
 .q-pill.active {
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -993,7 +993,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
 }
 
 .ab-tag.b {
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -1059,7 +1059,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
 
 .gcb-btn.ghost {
   background: #edf2f7;
-  color: #2f5568;
+  color: var(--rvs-accent);
 }
 
 .gcb-btn.secondary {
@@ -1068,7 +1068,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
 }
 
 .gcb-btn.primary {
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -1106,7 +1106,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
 .gvb-utab.active {
   color: #0f172a;
   font-weight: 700;
-  border-bottom-color: #2f5568;
+  border-bottom-color: var(--rvs-accent);
 }
 
 .gvb-right {
@@ -1202,7 +1202,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
 }
 
 .gkpi-val.accent {
-  color: #2f5568;
+  color: var(--rvs-accent);
 }
 
 .gcc-bench-section {
@@ -1295,12 +1295,12 @@ function fmtDelta(a: number, b: number, unit = ''): string {
   font-size: 10.5px;
   padding: 1px 5px;
   border-radius: 3px;
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #fff;
 }
 
 .vec-hi {
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-weight: 700;
 }
 
@@ -1337,7 +1337,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
 .if-fill {
   display: block;
   height: 100%;
-  background: #2f5568;
+  background: var(--rvs-accent);
 }
 
 .beh-col {
@@ -1352,7 +1352,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
 .tbl-link {
   border: none;
   background: transparent;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-weight: 600;
   font-size: 11.4px;
   cursor: pointer;
@@ -1411,7 +1411,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
 }
 
 .gds-badge.target {
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
 }
 
@@ -1423,7 +1423,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
 .gds-use-btn {
   border: none;
   background: #edf2f7;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-size: 11.4px;
   font-weight: 600;
   padding: 3px 8px;

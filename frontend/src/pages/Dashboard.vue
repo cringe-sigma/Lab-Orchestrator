@@ -269,12 +269,12 @@ onMounted(fetchOverview)
 .dash-header h1 {
   font-size: 21px;
   font-weight: 700;
-  color: #1e293b;
+  color: var(--rvs-text-main);
   letter-spacing: -0.2px;
 }
 .dash-subtitle {
   font-size: 13.5px;
-  color: #556272;
+  color: var(--rvs-text-muted);
   margin-top: 4px;
 }
 .dash-header-actions {
@@ -284,39 +284,42 @@ onMounted(fetchOverview)
 }
 
 .btn-primary {
-  background: #2b4c7e;
+  background: var(--rvs-accent);
   color: #ffffff;
-  border: 1px solid #24406b;
+  border: 1px solid var(--rvs-accent);
   padding: 8px 16px;
-  border-radius: 3px;
+  border-radius: var(--rvs-radius, 6px);
   font-size: 13.5px;
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
 }
 .btn-primary:hover {
-  background: #203a61;
+  background: var(--rvs-accent-hover);
+  border-color: var(--rvs-accent-hover);
 }
 .btn-ghost {
-  background: #f8fafc;
-  color: #2b3440;
-  border: 1px solid #c3cdd9;
+  background: var(--rvs-bg-panel);
+  color: var(--rvs-text-main);
+  border: 1px solid var(--rvs-border-strong);
   padding: 8px 14px;
-  border-radius: 3px;
+  border-radius: var(--rvs-radius, 6px);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
 .btn-ghost:hover:not(:disabled) {
-  background: #eef2f7;
+  background: var(--rvs-accent-soft);
+  border-color: var(--rvs-accent-border);
+  color: var(--rvs-accent);
 }
 
 .err-strip {
-  background: #f6eceb;
-  border: 1px solid #ddbdbc;
-  color: #7f2d2a;
+  background: var(--rvs-danger-bg);
+  border: 1px solid var(--rvs-danger);
+  color: var(--rvs-danger);
   padding: 10px 14px;
-  border-radius: 3px;
+  border-radius: var(--rvs-radius, 6px);
   font-size: 13px;
 }
 
@@ -324,7 +327,7 @@ onMounted(fetchOverview)
 .stat-cards {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 14px;
+  gap: var(--rvs-grid-gap, 14px);
 }
 @media (max-width: 900px) {
   .stat-cards {
@@ -332,18 +335,19 @@ onMounted(fetchOverview)
   }
 }
 .stat-card {
-  background: #fbfcfd;
-  border: 1px solid #c9d2de;
-  border-top: 2px solid #2b4c7e;
-  border-radius: 3px;
-  padding: 16px 20px;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
+  border-top: 3px solid var(--rvs-accent-bright, var(--rvs-accent));
+  border-radius: var(--rvs-radius, 6px);
+  box-shadow: var(--rvs-card-shadow, none);
+  padding: var(--rvs-card-pad, 16px 20px);
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 .stat-label {
   font-size: 13px;
-  color: #556272;
+  color: var(--rvs-text-muted);
   font-weight: 600;
 }
 .stat-value {
@@ -354,16 +358,16 @@ onMounted(fetchOverview)
 .stat-value strong {
   font-size: 28px;
   font-weight: 700;
-  color: #1e293b;
+  color: var(--rvs-text-main);
   font-family: 'Consolas', 'Segoe UI', sans-serif;
   line-height: 1;
 }
 .stat-value strong.ok {
-  color: #2e6258;
+  color: var(--rvs-ok);
 }
 .stat-value small {
   font-size: 13px;
-  color: #64748b;
+  color: var(--rvs-text-muted);
 }
 
 /* 分区容器 */
@@ -380,12 +384,12 @@ onMounted(fetchOverview)
 .sec-head h2 {
   font-size: 15.5px;
   font-weight: 700;
-  color: #1e293b;
+  color: var(--rvs-text-main);
 }
 .sec-link {
   font-size: 13px;
   font-weight: 600;
-  color: #2b4c7e;
+  color: var(--rvs-accent);
   text-decoration: none;
 }
 .sec-link:hover {
@@ -393,20 +397,20 @@ onMounted(fetchOverview)
 }
 
 .empty-box {
-  background: #fbfcfd;
-  border: 1px dashed #c3cdd9;
+  background: var(--rvs-bg-panel);
+  border: 1px dashed var(--rvs-border-strong);
   padding: 28px;
   text-align: center;
-  color: #556272;
+  color: var(--rvs-text-muted);
   font-size: 13.5px;
-  border-radius: 3px;
+  border-radius: var(--rvs-radius, 6px);
 }
 
 /* 开发板卡片网格 */
 .board-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-  gap: 16px;
+  gap: var(--rvs-grid-gap, 16px);
 }
 @media (max-width: 640px) {
   .board-grid {
@@ -414,10 +418,11 @@ onMounted(fetchOverview)
   }
 }
 .board-card {
-  background: #fbfcfd;
-  border: 1px solid #c9d2de;
-  border-radius: 3px;
-  padding: 18px 20px;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
+  border-radius: var(--rvs-radius, 6px);
+  box-shadow: var(--rvs-card-shadow, none);
+  padding: var(--rvs-card-pad, 18px 20px);
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -441,15 +446,16 @@ onMounted(fetchOverview)
 .bc-title h3 {
   font-size: 15.5px;
   font-weight: 700;
-  color: #1e293b;
+  color: var(--rvs-text-main);
 }
 .bc-host {
   font-family: 'Consolas', monospace;
   font-size: 12.5px;
-  color: #556272;
-  background: #eef2f6;
+  color: var(--rvs-text-muted);
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border);
   padding: 2px 8px;
-  border-radius: 2px;
+  border-radius: 4px;
 }
 .status-dot {
   width: 9px;
@@ -458,35 +464,35 @@ onMounted(fetchOverview)
   background: #94a3b8;
 }
 .status-dot.online {
-  background: #2e6258;
+  background: var(--rvs-ok);
 }
 .status-dot.busy {
-  background: #876240;
+  background: var(--rvs-contention);
 }
 .status-pill {
   font-size: 12px;
   font-weight: 600;
   padding: 3px 10px;
-  border-radius: 2px;
-  background: #eef2f6;
-  color: #556272;
+  border-radius: 4px;
+  background: var(--rvs-bg-sub);
+  color: var(--rvs-text-muted);
 }
 .status-pill.online {
-  background: #e8f2ef;
-  color: #2e6258;
+  background: var(--rvs-ok-bg);
+  color: var(--rvs-ok);
 }
 .status-pill.locked {
-  background: #f5efe6;
-  color: #7c5829;
+  background: var(--rvs-warn-bg);
+  color: var(--rvs-warn);
 }
 
 .bc-metrics {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 10px;
-  background: #f2f5f9;
-  border: 1px solid #dce3ec;
-  border-radius: 2px;
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border);
+  border-radius: 5px;
   padding: 12px 14px;
 }
 @media (max-width: 640px) {
@@ -501,18 +507,18 @@ onMounted(fetchOverview)
 }
 .bcm-item span {
   font-size: 11.5px;
-  color: #64748b;
+  color: var(--rvs-text-muted);
 }
 .bcm-item strong {
   font-size: 13.5px;
-  color: #1e293b;
+  color: var(--rvs-text-main);
   font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
 }
 .bcm-item strong.ok {
-  color: #2e6258;
+  color: var(--rvs-ok);
 }
 .bcm-item strong.warn {
-  color: #823832;
+  color: var(--rvs-danger);
 }
 
 .bc-actions {
@@ -521,33 +527,36 @@ onMounted(fetchOverview)
   flex-wrap: wrap;
 }
 .btn-card {
-  background: #f4f7fa;
-  border: 1px solid #c3cdd9;
-  color: #2b3440;
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border-strong);
+  color: var(--rvs-text-main);
   padding: 6px 13px;
-  border-radius: 2px;
+  border-radius: 5px;
   font-size: 12.5px;
   font-weight: 600;
   text-decoration: none;
 }
 .btn-card:hover {
-  background: #e8eef5;
-  border-color: #9aa7b8;
+  background: var(--rvs-accent-soft);
+  border-color: var(--rvs-accent-bright, var(--rvs-accent));
+  color: var(--rvs-accent);
 }
 .btn-card.primary {
-  background: #2b4c7e;
-  border-color: #2b4c7e;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 .btn-card.primary:hover {
-  background: #203a61;
+  background: var(--rvs-accent-hover);
+  border-color: var(--rvs-accent-hover);
+  color: #ffffff;
 }
 
 /* 快速入口四卡片 */
 .quick-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 14px;
+  gap: var(--rvs-grid-gap, 14px);
 }
 @media (max-width: 1024px) {
   .quick-grid {
@@ -560,10 +569,11 @@ onMounted(fetchOverview)
   }
 }
 .quick-card {
-  background: #fbfcfd;
-  border: 1px solid #c9d2de;
-  border-radius: 3px;
-  padding: 16px 18px;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
+  border-radius: var(--rvs-radius, 6px);
+  box-shadow: var(--rvs-card-shadow, none);
+  padding: var(--rvs-card-pad, 16px 18px);
   text-decoration: none;
   display: flex;
   flex-direction: column;
@@ -571,8 +581,8 @@ onMounted(fetchOverview)
   transition: border-color 0.15s, background 0.15s;
 }
 .quick-card:hover {
-  border-color: #2b4c7e;
-  background: #f4f8fc;
+  border-color: var(--rvs-accent-bright, var(--rvs-accent));
+  background: var(--rvs-accent-soft);
 }
 .qc-top {
   display: flex;
@@ -582,16 +592,16 @@ onMounted(fetchOverview)
 .qc-top h3 {
   font-size: 15px;
   font-weight: 700;
-  color: #1e293b;
+  color: var(--rvs-text-main);
 }
 .qc-arrow {
-  color: #2b4c7e;
+  color: var(--rvs-accent);
   font-weight: 700;
   font-size: 14px;
 }
 .quick-card p {
   font-size: 13px;
-  color: #556272;
+  color: var(--rvs-text-muted);
   line-height: 1.5;
 }
 </style>

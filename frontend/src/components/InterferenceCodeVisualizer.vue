@@ -1124,7 +1124,7 @@ const meta = computed<VisualMeta>(() => {
   color: #0f172a;
 }
 .icv-core-tag {
-  background: var(--icv-accent, #2f5568);
+  background: var(--icv-accent, var(--rvs-accent));
   color: #fff;
   font-size: 10px;
   font-weight: 700;
@@ -1165,7 +1165,7 @@ const meta = computed<VisualMeta>(() => {
 .icv-view-tabs button.active {
   background: none;
   color: #1e293b;
-  border-bottom-color: #2f5568;
+  border-bottom-color: var(--rvs-accent);
 }
 
 .icv-grid {
@@ -1446,7 +1446,7 @@ const meta = computed<VisualMeta>(() => {
   font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
   font-size: 10.5px;
   font-weight: 700;
-  color: #2b4c7e;
+  color: var(--rvs-accent);
   background: #eaeff6;
   border: 1px solid #b9c8dc;
   padding: 1px 6px;

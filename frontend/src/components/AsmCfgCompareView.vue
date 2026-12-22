@@ -1306,7 +1306,7 @@ function truncateInsn(txt: string, maxLen = 28): string {
 }
 
 .mode-toggle button.active {
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #ffffff;
   font-weight: 600;
 }

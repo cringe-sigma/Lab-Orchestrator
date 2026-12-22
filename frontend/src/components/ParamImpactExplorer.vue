@@ -1932,7 +1932,7 @@ function exportExplorerPng() {
 .pie-root {
   background: #fbfcfd;
   border: 1px solid #cfd6e0;
-  border-top: 2px solid #2b4c7e;
+  border-top: 2px solid var(--rvs-accent);
   border-radius: 2px;
   padding: 11px 14px;
   display: flex;
@@ -2042,8 +2042,8 @@ function exportExplorerPng() {
   cursor: pointer;
 }
 .pie-pill.active {
-  background: #2b4c7e;
-  border-color: #2b4c7e;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 .pie-rec-banner {
@@ -2056,15 +2056,15 @@ function exportExplorerPng() {
   font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
   font-size: 10.5px;
   font-weight: 700;
-  color: #2b4c7e;
+  color: var(--rvs-accent);
   background: #eaeff6;
   border: 1px solid #b9c8dc;
   padding: 2px 7px;
   border-radius: 2px;
 }
 .btn-apply-rec {
-  background: #2b4c7e;
-  border: 1px solid #2b4c7e;
+  background: var(--rvs-accent);
+  border: 1px solid var(--rvs-accent);
   color: #ffffff;
   padding: 3px 9px;
   border-radius: 2px;
@@ -2073,7 +2073,7 @@ function exportExplorerPng() {
   cursor: pointer;
 }
 .btn-apply-rec:hover {
-  background: #203a61;
+  background: var(--rvs-accent-hover);
 }
 
 /* 五维参数敏感度龙卷风条 */
@@ -2166,7 +2166,7 @@ function exportExplorerPng() {
 .btn-mini-sweep {
   background: #f2f5f9;
   border: 1px solid #b8c7db;
-  color: #2b4c7e;
+  color: var(--rvs-accent);
   padding: 2px 7px;
   border-radius: 2px;
   font-size: 10px;
@@ -2176,8 +2176,8 @@ function exportExplorerPng() {
 }
 .btn-tn-sweep:hover,
 .btn-mini-sweep:hover {
-  background: #2b4c7e;
-  border-color: #2b4c7e;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 

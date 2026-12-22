@@ -188,7 +188,7 @@ function buildTagHoverTip(t: CodeParamTag): string {
 .cpt-box {
   background: #f5f8fa;
   border: 1px solid #cdd7e1;
-  border-left: 3px solid #2f5568;
+  border-left: 3px solid var(--rvs-accent);
   border-radius: 3px;
   padding: 8px 11px;
   margin-top: 8px;
@@ -214,7 +214,7 @@ function buildTagHoverTip(t: CodeParamTag): string {
   font-family: 'Consolas', monospace;
   font-size: 10.5px;
   font-weight: 700;
-  background: #2f5568;
+  background: var(--rvs-accent);
   color: #f8fafc;
   padding: 1px 6px;
   border-radius: 2px;
@@ -232,7 +232,7 @@ function buildTagHoverTip(t: CodeParamTag): string {
 .cpt-snip-btn {
   background: #ffffff;
   border: 1px solid #b9c8d6;
-  color: #2f5568;
+  color: var(--rvs-accent);
   font-size: 11px;
   font-weight: 600;
   padding: 2px 7px;
@@ -240,8 +240,8 @@ function buildTagHoverTip(t: CodeParamTag): string {
   cursor: pointer;
 }
 .cpt-snip-btn:hover {
-  background: #2f5568;
-  border-color: #2f5568;
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
   color: #ffffff;
 }
 .cpt-reset-btn {
@@ -290,7 +290,7 @@ function buildTagHoverTip(t: CodeParamTag): string {
 .cpt-lbl-text code {
   font-family: 'Consolas', monospace;
   font-size: 10px;
-  color: #2f5568;
+  color: var(--rvs-accent);
   background: #e6eef3;
   padding: 0 4px;
   border-radius: 2px;
@@ -299,7 +299,7 @@ function buildTagHoverTip(t: CodeParamTag): string {
   font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
   font-size: 9.8px;
   font-weight: 700;
-  color: #2f5568;
+  color: var(--rvs-accent);
   background: #e6eef3;
   border: 1px solid #c6d6e2;
   padding: 0 4px;
@@ -325,7 +325,7 @@ function buildTagHoverTip(t: CodeParamTag): string {
 }
 .cpt-inp:focus {
   outline: none;
-  border-color: #2f5568;
+  border-color: var(--rvs-accent);
 }
 .cpt-unit {
   font-family: 'Consolas', monospace;
@@ -339,7 +339,7 @@ function buildTagHoverTip(t: CodeParamTag): string {
 }
 .cpt-empty code {
   font-family: 'Consolas', monospace;
-  color: #2f5568;
+  color: var(--rvs-accent);
   background: #e6eef3;
   padding: 0 4px;
   border-radius: 2px;

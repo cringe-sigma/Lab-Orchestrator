@@ -1115,7 +1115,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 
 .board-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .title-left { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.board-name { font-size: 16px; font-weight: 700; color: #1a1a2e; }
+.board-name { font-size: 16px; font-weight: 700; color: var(--rvs-text-main); }
 .board-id { font-size: 12px; color: #999; }
 .src-badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #f0f2f5; color: #555; }
 .src-badge.ssh_config { background: #e8f0fe; color: #1967d2; font-weight: 500; }
@@ -1185,7 +1185,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 .btn-lock { background: #eef6ff; color: #1565c0; border-color: #90caf9; font-weight: 600; }
 .btn-unlock { background: #e8f5e9; color: #1b5e20; border-color: #a5d6a7; font-weight: 600; }
 .btn-force-unlock { background: #fff3e0; color: #e65100; border-color: #ffb74d; font-weight: 600; }
-.btn-terminal { background: #1a1a2e; color: #fff; text-decoration: none; border-color: #1a1a2e; }
+.btn-terminal { background: var(--rvs-accent); color: #fff; text-decoration: none; border-color: var(--rvs-accent); }
 .btn-terminal:hover { background: #2d2d52; }
 .btn-maint { font-size: 11px; color: #2e7d32; border-color: #c8e6c9; background: #f9fdf9; }
 .btn-maint.off { color: #888; border-color: #ddd; background: #f5f5f5; }
@@ -1199,7 +1199,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 .term-input input { flex: 1; background: transparent; border: none; color: #fff; font-family: 'Consolas', monospace; font-size: 13px; outline: none; padding: 4px 0; }
 .term-input .btn-sm { background: #333; color: #0f0; border: 1px solid #555; }
 
-.btn-primary { background: #1a1a2e; color: #fff; border: none; padding: 8px 18px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600; }
+.btn-primary { background: var(--rvs-accent); color: #fff; border: none; padding: 8px 18px; border-radius: var(--rvs-radius, 6px); cursor: pointer; font-size: 13px; font-weight: 600; }
 .loading, .empty { text-align: center; padding: 44px 20px; color: #888; }
 .empty-actions { display: flex; justify-content: center; gap: 12px; margin-top: 14px; }
 .board-desc { font-size: 12px; color: #777; }
