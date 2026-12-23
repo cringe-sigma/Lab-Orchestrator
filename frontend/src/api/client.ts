@@ -198,6 +198,12 @@ export interface BoardData {
 
 export const boardApi = {
   list: () => api.get<BoardData[]>('/boards/'),
+  autoDetected: () =>
+    api.get<{
+      updated_at: string | null
+      unmanaged_ssh: LanDeviceCandidate[]
+      unmanaged_usb_serial: LocalSerialCandidate[]
+    }>('/boards/auto-detected'),
   get: (id: number) => api.get<BoardData>(`/boards/${id}`),
   create: (data: BoardCreatePayload) => api.post<BoardData>('/boards/', data),
   update: (id: number, data: BoardUpdatePayload) => api.put<BoardData>(`/boards/${id}`, data),

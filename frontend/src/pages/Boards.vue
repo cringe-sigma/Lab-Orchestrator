@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import {
   boardApi,
   bookingApi,
@@ -116,10 +116,109 @@ function createEmptyForm() {
 
 const form = ref(createEmptyForm())
 
-// 快捷命令面板
+// 快捷单条命令执行面板（结构化记录 + 发送/返回双重自动贴底滚动 + 历史命令回溯）
+interface QuickExecEntry {
+  id: number
+  ts: string
+  cmd: string
+  status: 'running' | 'ok' | 'err'
+  output: string
+  durationMs?: number
+}
+
 const execBoardId = ref<number | null>(null)
 const execCommand = ref('')
-const execHistory = ref<string[]>([])
+const execRunningId = ref<number | null>(null)
+const latestExecEntryId = ref<number>(0)
+const execEntriesByBoard = ref<Record<number, QuickExecEntry[]>>({})
+const execCmdHistory = ref<string[]>([])
+const execHistoryCursor = ref<number>(-1)
+const termOutputRefs = new Map<number, HTMLElement>()
+const termInputRefs = new Map<number, HTMLInputElement>()
+let execSeq = 1
+
+function setTermOutputRef(boardId: number, el: unknown) {
+  if (el instanceof HTMLElement) termOutputRefs.set(boardId, el)
+  else termOutputRefs.delete(boardId)
+}
+
+function setTermInputRef(boardId: number, el: unknown) {
+  if (el instanceof HTMLInputElement) termInputRefs.set(boardId, el)
+  else termInputRefs.delete(boardId)
+}
+
+function getBoardExecEntries(boardId: number): QuickExecEntry[] {
+  return execEntriesByBoard.value[boardId] || []
+}
+
+function clearBoardExecEntries(boardId: number) {
+  execEntriesByBoard.value = {
+    ...execEntriesByBoard.value,
+    [boardId]: [],
+  }
+}
+
+async function scrollExecToLatest(boardId: number, focusInput = false) {
+  await nextTick()
+  const scrollNow = () => {
+    const outEl = termOutputRefs.get(boardId)
+    if (outEl) {
+      outEl.scrollTop = outEl.scrollHeight
+    }
+    const inpEl = termInputRefs.get(boardId)
+    if (inpEl) {
+      inpEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      if (focusInput) inpEl.focus({ preventScroll: true })
+    }
+  }
+  scrollNow()
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => scrollNow())
+  }
+}
+
+async function toggleQuickExecPanel(boardId: number) {
+  if (execBoardId.value === boardId) {
+    execBoardId.value = null
+    return
+  }
+  execBoardId.value = boardId
+  execHistoryCursor.value = -1
+  await scrollExecToLatest(boardId, true)
+}
+
+function onExecInputKeydown(ev: KeyboardEvent, boardId: number) {
+  if (ev.key === 'Enter') {
+    ev.preventDefault()
+    execOnBoard(boardId)
+  } else if (ev.key === 'ArrowUp') {
+    ev.preventDefault()
+    if (!execCmdHistory.value.length) return
+    if (execHistoryCursor.value < 0) {
+      execHistoryCursor.value = execCmdHistory.value.length - 1
+    } else if (execHistoryCursor.value > 0) {
+      execHistoryCursor.value--
+    }
+    execCommand.value = execCmdHistory.value[execHistoryCursor.value] || ''
+  } else if (ev.key === 'ArrowDown') {
+    ev.preventDefault()
+    if (execHistoryCursor.value < 0) return
+    if (execHistoryCursor.value < execCmdHistory.value.length - 1) {
+      execHistoryCursor.value++
+      execCommand.value = execCmdHistory.value[execHistoryCursor.value] || ''
+    } else {
+      execHistoryCursor.value = -1
+      execCommand.value = ''
+    }
+  }
+}
+
+// 后台自动感知到的未纳管新设备
+const autoDetectedSsh = ref<LanDeviceCandidate[]>([])
+const autoDetectedSerial = ref<LocalSerialCandidate[]>([])
+const totalAutoDetectedNew = computed(
+  () => autoDetectedSsh.value.length + autoDetectedSerial.value.length,
+)
 
 // 顶部态势统计指标
 const stats = computed(() => {
@@ -147,6 +246,11 @@ async function loadData(silent = false) {
   } finally {
     if (!silent) loading.value = false
   }
+  try {
+    const adRes = await boardApi.autoDetected()
+    autoDetectedSsh.value = adRes.data.unmanaged_ssh || []
+    autoDetectedSerial.value = adRes.data.unmanaged_usb_serial || []
+  } catch {}
   try {
     const bkRes = await bookingApi.list()
     const set = new Set<number>()
@@ -372,16 +476,82 @@ async function handleUnlock(board: BoardData, force = false) {
   }
 }
 
-async function execOnBoard(id: number) {
-  const cmd = execCommand.value.trim()
-  if (!cmd) return
-  execHistory.value.push(`$ ${cmd}`)
-  execCommand.value = ''
+async function execOnBoard(id: number, presetCmd?: string) {
+  const cmd = (presetCmd ?? execCommand.value).trim()
+  if (!cmd || execRunningId.value === id) return
+
+  if (cmd === 'clear' || cmd === 'cls') {
+    clearBoardExecEntries(id)
+    if (presetCmd === undefined) execCommand.value = ''
+    return
+  }
+
+  execCmdHistory.value.push(cmd)
+  execHistoryCursor.value = -1
+  if (presetCmd === undefined) {
+    execCommand.value = ''
+  }
+
+  const nowStr = new Date().toTimeString().slice(0, 8)
+  const entryId = execSeq++
+  const prevList = execEntriesByBoard.value[id] || []
+  const newEntry: QuickExecEntry = {
+    id: entryId,
+    ts: nowStr,
+    cmd,
+    status: 'running',
+    output: '正在板端执行...',
+  }
+  execEntriesByBoard.value = {
+    ...execEntriesByBoard.value,
+    [id]: [...prevList, newEntry],
+  }
+  latestExecEntryId.value = entryId
+  execRunningId.value = id
+  await scrollExecToLatest(id, true)
+
+  const t0 = performance.now()
   try {
     const res = await boardApi.exec(id, cmd)
-    execHistory.value.push(res.data.output || '(无输出)')
+    const dur = Math.max(1, Math.round(performance.now() - t0))
+    const rawOut = (res.data.output ?? '').replace(/\n+$/, '')
+    execEntriesByBoard.value = {
+      ...execEntriesByBoard.value,
+      [id]: (execEntriesByBoard.value[id] || []).map((e) =>
+        e.id === entryId
+          ? {
+              ...e,
+              status: 'ok',
+              output: rawOut || '(命令已执行完成，无标准输出)',
+              durationMs: dur,
+            }
+          : e,
+      ),
+    }
+    // 若该板卡此前显示离线/熔断，命令执行成功说明实际已连通，同步刷新状态
+    const targetBoard = boards.value.find((b) => b.id === id)
+    if (targetBoard && targetBoard.status === 'offline') {
+      checkSingleBoard(id)
+    }
   } catch (err: any) {
-    execHistory.value.push('❌ ' + (err.response?.data?.detail || '执行失败'))
+    const dur = Math.max(1, Math.round(performance.now() - t0))
+    execEntriesByBoard.value = {
+      ...execEntriesByBoard.value,
+      [id]: (execEntriesByBoard.value[id] || []).map((e) =>
+        e.id === entryId
+          ? {
+              ...e,
+              status: 'err',
+              output: '❌ ' + (err.response?.data?.detail || err.message || '执行失败'),
+              durationMs: dur,
+            }
+          : e,
+      ),
+    }
+  } finally {
+    execRunningId.value = null
+    latestExecEntryId.value = entryId
+    await scrollExecToLatest(id, true)
   }
 }
 
@@ -564,6 +734,16 @@ function formatHeartbeatAgo(isoStr: string | null): string {
         </div>
       </div>
 
+      <div v-if="totalAutoDetectedNew > 0" class="sync-banner" style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap">
+        <span>
+          [自动感知] 后台检测到本机新接入 <strong>{{ totalAutoDetectedNew }}</strong> 台未纳管开发板
+          <template v-if="autoDetectedSsh.length">（SSH: {{ autoDetectedSsh.map((d) => d.hostname || d.ip).join(', ') }}）</template>
+          <template v-if="autoDetectedSerial.length">（USB串口: {{ autoDetectedSerial.map((s) => `${s.device} ${s.chip_vendor}`).join(', ') }}）</template>
+        </span>
+        <button type="button" class="btn-sync" style="padding: 4px 10px; font-size: 12px" @click="openLanScanner">
+          查看并一键纳管 →
+        </button>
+      </div>
       <div v-if="syncBanner" class="sync-banner">[OK] {{ syncBanner }}</div>
       <div v-if="apiErrorBanner" class="error-banner">
         <span>[ERR] {{ apiErrorBanner }}</span>
@@ -804,7 +984,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
           <div class="guard-left">
             <span v-if="isLockedByMe(board)" class="lock-text me">当前用户独占锁定 · 后台巡检已静默</span>
             <span v-else-if="isLockedByOther(board)" class="lock-text other">{{ board.locked_by_name || '成员' }} 独占实验中</span>
-            <span v-else-if="board.hw_info?.retry_halted" class="lock-text halted">连接失败已熔断</span>
+            <span v-else-if="board.hw_info?.retry_halted" class="lock-text halted" title="后台每 20s 轻量检测端口握手，板卡上电连通后自动自愈恢复在线">离线待机 · 上电后自动恢复</span>
             <span v-else-if="!board.auto_maintain" class="lock-text paused">已暂停自动巡检</span>
             <span v-else class="lock-text free">空闲就绪 · 20s 周期巡检</span>
           </div>
@@ -868,9 +1048,10 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             </router-link>
             <button
               class="btn-sm"
-              @click="execBoardId = execBoardId === board.id ? null : board.id; execHistory = []"
+              :class="{ 'btn-maint': execBoardId === board.id }"
+              @click="toggleQuickExecPanel(board.id)"
             >
-              快捷命令
+              {{ execBoardId === board.id ? '▾ 收起命令' : '快捷命令' }}
             </button>
           </template>
 
@@ -912,19 +1093,87 @@ function formatHeartbeatAgo(isoStr: string | null): string {
           </button>
         </div>
 
-        <!-- 内嵌快捷命令执行面板 -->
+        <!-- 内嵌快捷单条命令执行面板（自动贴底跟随最新输出 + 执行耗时反馈 + 历史回溯） -->
         <div v-if="execBoardId === board.id && !isLockedByOther(board)" class="exec-panel">
-          <div class="term-output" v-if="execHistory.length">
-            <pre>{{ execHistory.join('\n') }}</pre>
+          <div class="exec-toolbar">
+            <span class="et-title">单条命令控制台 · 发送后自动滚至最新结果（支持 ↑/↓ 历史命令）</span>
+            <div class="et-quick-actions">
+              <button
+                v-if="board.conn_type === 'ssh'"
+                type="button"
+                class="et-chip"
+                :disabled="execRunningId === board.id"
+                @click="execOnBoard(board.id, 'uname -a && uptime')"
+              >
+                内核/负载
+              </button>
+              <button
+                v-if="board.conn_type === 'ssh'"
+                type="button"
+                class="et-chip"
+                :disabled="execRunningId === board.id"
+                @click="execOnBoard(board.id, 'lscpu | head -n 16')"
+              >
+                lscpu
+              </button>
+              <button
+                v-if="getBoardExecEntries(board.id).length > 0"
+                type="button"
+                class="et-chip clear"
+                @click="clearBoardExecEntries(board.id)"
+              >
+                清空 ({{ getBoardExecEntries(board.id).length }})
+              </button>
+            </div>
           </div>
+
+          <div
+            v-if="getBoardExecEntries(board.id).length > 0"
+            :ref="(el) => setTermOutputRef(board.id, el)"
+            class="term-output"
+          >
+            <div
+              v-for="item in getBoardExecEntries(board.id)"
+              :key="item.id"
+              class="term-entry"
+              :class="{
+                latest: latestExecEntryId === item.id,
+                running: item.status === 'running',
+                err: item.status === 'err',
+              }"
+            >
+              <div class="te-head">
+                <span class="te-cmd"><i class="te-prompt">$</i> {{ item.cmd }}</span>
+                <span class="te-meta">
+                  <template v-if="item.status === 'running'">⏳ 执行中...</template>
+                  <template v-else>
+                    {{ item.ts }} · {{ item.durationMs }}ms ·
+                    <strong :class="item.status === 'ok' ? 'ok' : 'err'">
+                      {{ item.status === 'ok' ? 'OK' : 'ERR' }}
+                    </strong>
+                  </template>
+                </span>
+              </div>
+              <pre class="te-out">{{ item.output }}</pre>
+            </div>
+          </div>
+
           <div class="term-input">
             <span class="prompt">$</span>
             <input
+              :ref="(el) => setTermInputRef(board.id, el)"
               v-model="execCommand"
-              placeholder="输入单条 shell 命令回车执行..."
-              @keyup.enter="execOnBoard(board.id)"
+              :disabled="execRunningId === board.id"
+              placeholder="输入单条 shell 命令回车执行（clear 清屏）..."
+              @keydown="onExecInputKeydown($event, board.id)"
             />
-            <button class="btn-sm" @click="execOnBoard(board.id)">执行</button>
+            <button
+              class="btn-sm"
+              :disabled="execRunningId === board.id || !execCommand.trim()"
+              @click="execOnBoard(board.id)"
+            >
+              {{ execRunningId === board.id ? '执行中...' : '执行' }}
+            </button>
           </div>
         </div>
       </div>
@@ -1418,10 +1667,80 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 .btn-maint.off { color: #888; border-color: #ddd; background: #f5f5f5; }
 .btn-delete { color: #e74c3c; border-color: #f5b7b1; background: #fff; margin-left: auto; }
 
-.exec-panel { margin-top: 4px; padding-top: 8px; border-top: 1px solid #eee; }
-.term-output { width: 100%; background: #1a1a2e; color: #a8d8ff; padding: 8px 12px; border-radius: 6px 6px 0 0; font-size: 12px; font-family: 'Consolas', monospace; min-height: 60px; max-height: 220px; overflow-y: auto; }
-.term-output pre { margin: 0; white-space: pre-wrap; word-break: break-all; }
-.term-input { display: flex; align-items: center; gap: 6px; background: #1a1a2e; padding: 6px 12px; border-radius: 0 0 6px 6px; border-top: 1px solid #333; }
+.exec-panel { margin-top: 4px; padding-top: 8px; border-top: 1px solid #e2e8f0; }
+.exec-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: #232938;
+  color: #cbd5e1;
+  padding: 5px 10px;
+  border-radius: 6px 6px 0 0;
+  border-bottom: 1px solid #334155;
+  font-size: 11px;
+}
+.et-title { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; color: #94a3b8; }
+.et-quick-actions { display: inline-flex; gap: 5px; align-items: center; }
+.et-chip {
+  background: #334155;
+  color: #e2e8f0;
+  border: 1px solid #475569;
+  border-radius: 3px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  cursor: pointer;
+}
+.et-chip:hover:not(:disabled) { background: #475569; color: #ffffff; }
+.et-chip.clear { background: #3b282a; border-color: #6b3b3e; color: #fca5a5; }
+.term-output {
+  width: 100%;
+  background: #141824;
+  color: #dbeafe;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-family: 'Consolas', monospace;
+  min-height: 70px;
+  max-height: 250px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.term-entry {
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: rgba(30, 41, 59, 0.52);
+  border-left: 2px solid #475569;
+}
+.term-entry.latest {
+  background: rgba(30, 58, 95, 0.45);
+  border-left: 3px solid #34d399;
+}
+.term-entry.running {
+  border-left-color: #fbbf24;
+}
+.term-entry.err {
+  border-left-color: #f87171;
+  background: rgba(127, 29, 29, 0.25);
+}
+.te-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 11.5px;
+}
+.te-cmd { color: #f8fafc; font-weight: 700; word-break: break-all; }
+.te-prompt { color: #34d399; font-style: normal; margin-right: 4px; }
+.te-meta { color: #94a3b8; font-size: 10.5px; white-space: nowrap; }
+.te-meta strong.ok { color: #34d399; }
+.te-meta strong.err { color: #f87171; }
+.te-out { margin: 0; white-space: pre-wrap; word-break: break-all; color: #cbd5e1; line-height: 1.45; }
+.term-input { display: flex; align-items: center; gap: 6px; background: #1a2030; padding: 6px 12px; border-radius: 0 0 6px 6px; border-top: 1px solid #334155; }
 .term-input .prompt { color: #0f0; font-weight: bold; font-family: 'Consolas', monospace; }
 .term-input input { flex: 1; background: transparent; border: none; color: #fff; font-family: 'Consolas', monospace; font-size: 13px; outline: none; padding: 4px 0; }
 .term-input .btn-sm { background: #333; color: #0f0; border: 1px solid #555; }

@@ -402,11 +402,32 @@ async def probe_single_ssh_board(
 ) -> Board:
     """探测单块板卡连通性与硬件遥测画像。
     - 锁定期内静默跳过防计时抖动；
-    - 一旦探测失败，记录具体错误原因并立即熔断暂停后台自动重试（仅用户手动点击探测/同步时才重测一次）。
+    - 若上次连接失败处于 retry_halted 熔断态，后台巡检仅执行零登录开销的轻量物理连通嗅探
+      （SSH 仅测 0.6s TCP SSH-2.0 握手头，串口仅核对本机端口枚举），一旦设备通电上线自动自愈恢复 ONLINE！
     """
     prev_info = parse_hw_info_json(board.hw_info)
 
     if board.conn_type != ConnType.SSH.value:
+        if board.conn_type == ConnType.SERIAL.value and not manual_trigger:
+            # 轻量枚举物理串口是否存在，不抢占已打开的串口句柄
+            present_ports = {
+                p["device"].upper()
+                for p in await asyncio.to_thread(_scan_local_serial_ports_sync, set())
+            }
+            target_dev = (board.serial_port or "").strip().upper()
+            if target_dev and target_dev in present_ports:
+                board.status = BoardStatus.BUSY.value if board.locked_by else BoardStatus.ONLINE.value
+                board.last_heartbeat = utc_now_naive()
+                prev_info.pop("last_error", None)
+                prev_info.pop("error_at", None)
+                prev_info["retry_halted"] = False
+            else:
+                board.status = BoardStatus.OFFLINE.value
+                prev_info = _mark_probe_failure(prev_info, f"本机未检测到串口设备 {board.serial_port}（可能已拔出）")
+            board.hw_info = json.dumps(prev_info, ensure_ascii=False)
+            await db.commit()
+            return board
+
         if not manual_trigger and prev_info.get("retry_halted"):
             return board
         st, err_reason = await board_manager.check_health_detail(board, board.ssh_password or "")
@@ -431,9 +452,20 @@ async def probe_single_ssh_board(
         await db.commit()
         return board
 
-    # 熔断保护：上次连接失败的板卡不再由后台守护协程每 20s 重复重试，等待用户排查后手动点击「探测」恢复
+    # 离线熔断态的轻量自愈嗅探：不发起 SSH 登录认证，仅用 0.6s 检查 TCP SSH-2.0 握手头是否已恢复上线
     if not manual_trigger and prev_info.get("retry_halted"):
-        return board
+        if board.jump_host:
+            return board
+        r_host_chk, _, r_port_chk, _ = await asyncio.to_thread(
+            _resolve_openssh_params,
+            board.host or "",
+            board.username,
+            board.port,
+        )
+        recovered_ok, _ = await _verify_tcp_ssh_handshake(r_host_chk, r_port_chk, timeout=0.6)
+        if not recovered_ok:
+            return board
+        print(f"[BoardMaintenance] 检测到离线板卡 #{board.id} ({board.name}) 重新上线，自动解除熔断并恢复遥测...")
 
     failure_reason = ""
     try:
@@ -498,21 +530,54 @@ async def probe_single_ssh_board(
     return board
 
 
+# 后台轻量热插拔自动感知缓存（每 20s 更新一次 ARP 邻居 / mDNS / 本机映射端口 / USB 串口中的未纳管开发板）
+_AUTO_DETECTED_CACHE: dict[str, Any] = {
+    "updated_at": None,
+    "unmanaged_ssh": [],
+    "unmanaged_usb_serial": [],
+}
+
+
+def get_auto_detected_unmanaged_snapshot() -> dict[str, Any]:
+    return dict(_AUTO_DETECTED_CACHE)
+
+
 async def maintain_all_ssh_boards(db: AsyncSession) -> None:
-    """后台一轮自动维护：同步 ~/.ssh/config + 仅刷新健康在线且未熔断的未锁定板卡（失败板卡不自动重试）"""
+    """后台一轮全自动检测与维护（每 20s）：
+    1) 自动同步本机 ~/.ssh/config 新增主机；
+    2) 刷新在线未锁定 SSH 板卡硬件/温控/定频遥测，并对离线板卡做轻量 TCP SSH-2.0 上线自愈检测；
+    3) 同步已纳管 USB 串口板卡在位状态；
+    4) 零洪泛轻量嗅探本机新接入的未纳管 SSH 设备（ARP + mDNS + 端口转发）与 USB 串口开发板。
+    """
     await sync_ssh_config_boards(db)
 
     res = await db.execute(
         select(Board).where(
             Board.is_active == True,
-            Board.auto_maintain == True,
-            Board.conn_type == ConnType.SSH.value,
         )
     )
     boards = list(res.scalars().all())
 
     for b in boards:
-        await probe_single_ssh_board(db, b, force_even_if_locked=False, manual_trigger=False)
+        if b.conn_type == ConnType.SSH.value and b.auto_maintain:
+            await probe_single_ssh_board(db, b, force_even_if_locked=False, manual_trigger=False)
+        elif b.conn_type == ConnType.SERIAL.value:
+            await probe_single_ssh_board(db, b, force_even_if_locked=False, manual_trigger=False)
+
+    # 轻量级后台热插拔嗅探（deep_subnet=False，不扫 /24 全网段，仅耗时 <0.5s 查 ARP + mDNS + 转发端口 + USB 串口）
+    try:
+        quick_disc = await discover_local_boards(db, deep_subnet=False)
+        _AUTO_DETECTED_CACHE["updated_at"] = format_utc_iso(utc_now_naive())
+        _AUTO_DETECTED_CACHE["unmanaged_ssh"] = [
+            d for d in quick_disc.get("ssh_devices", []) if not d.get("already_managed")
+        ]
+        _AUTO_DETECTED_CACHE["unmanaged_usb_serial"] = [
+            p
+            for p in quick_disc.get("serial_ports", [])
+            if p.get("category") == "usb_board" and not p.get("already_managed")
+        ]
+    except Exception:
+        pass
 
 
 # ================================================================

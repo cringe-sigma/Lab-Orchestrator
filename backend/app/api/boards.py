@@ -24,6 +24,7 @@ from app.services.board_discovery import (
     probe_single_ssh_board,
     scan_lan_ssh_devices,
     discover_local_boards,
+    get_auto_detected_unmanaged_snapshot,
 )
 from app.services.scheduler import (
     Scheduler,
@@ -180,6 +181,14 @@ async def _build_board_responses(
             )
         )
     return items
+
+
+@router.get("/auto-detected")
+async def get_auto_detected_candidates(
+    _user: User = Depends(require_permission("boards:read")),
+):
+    """返回后台守护协程自动感知到的本机未纳管 SSH / USB 串口开发板快照"""
+    return get_auto_detected_unmanaged_snapshot()
 
 
 @router.get("/", response_model=list[BoardResponse])
