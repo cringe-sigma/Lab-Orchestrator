@@ -46,8 +46,31 @@ def create_token(user_id: int, username: str, role: str) -> str:
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
+AI_ANALYST_ALLOWED_PERMISSIONS: set[str] = {
+    "boards:read",
+    "experiments:read",
+    "bookings:read",
+    "ai:analyze",
+}
+
+
+def create_ai_subuser_token(parent_user_id: int, parent_username: str, expires_hours: int = 24) -> str:
+    """签发权限严格低于普通用户的 AI 只读分析子用户令牌 (token_scope=ai_sub_analyst)"""
+    hours = max(1, min(168, int(expires_hours)))
+    payload = {
+        "sub": str(parent_user_id),
+        "username": f"{parent_username}@ai-readonly",
+        "parent_username": parent_username,
+        "role": "ai_analyst",
+        "token_scope": "ai_sub_analyst",
+        "readonly": True,
+        "exp": datetime.now(timezone.utc) + timedelta(hours=hours),
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
 # ================================================================
-#  角色权限定义
+#  角色权限定义（层级：admin > user > viewer > ai_analyst）
 # ================================================================
 
 ROLE_PERMISSIONS: dict[str, set[str]] = {
@@ -57,13 +80,13 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "bookings:read", "bookings:create", "bookings:cancel",
         "users:read", "users:manage",
         "permissions:read", "permissions:approve",
-        "ai:chat",
+        "ai:chat", "ai:analyze",
     },
     "user": {
         "boards:read", "boards:exec",
         "experiments:read", "experiments:create", "experiments:run",
         "bookings:read", "bookings:create", "bookings:cancel",
-        "ai:chat",
+        "ai:chat", "ai:analyze",
         "permissions:read",
     },
     "viewer": {
@@ -71,10 +94,17 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "experiments:read",
         "bookings:read",
         "permissions:read",
+        "ai:analyze",
     },
+    "ai_analyst": set(AI_ANALYST_ALLOWED_PERMISSIONS),
 }
 
-ROLE_LABELS = {"admin": "管理员", "user": "普通用户", "viewer": "观察者"}
+ROLE_LABELS = {
+    "admin": "管理员",
+    "user": "普通用户",
+    "viewer": "观察者",
+    "ai_analyst": "AI 只读分析子用户（最低权限）",
+}
 
 PERMISSION_LABELS: dict[str, str] = {
     "boards:read": "查看板子列表",
@@ -92,13 +122,14 @@ PERMISSION_LABELS: dict[str, str] = {
     "permissions:read": "查看权限信息",
     "permissions:approve": "审批权限申请",
     "ai:chat": "使用AI助手",
+    "ai:analyze": "只读调用AI数据分析接口",
 }
 
 ALL_PERMISSIONS = sorted(PERMISSION_LABELS.keys())
 
 
 async def get_effective_permissions(user: User, db: AsyncSession) -> set[str]:
-    """计算用户的有效权限 = 角色默认 + 个人 grants - 个人 revokes"""
+    """计算用户的有效权限；若当前凭证为 AI 只读子用户，则强制求交集收敛至只读分析白名单"""
     base = ROLE_PERMISSIONS.get(user.role, set()).copy()
 
     result = await db.execute(
@@ -111,10 +142,14 @@ async def get_effective_permissions(user: User, db: AsyncSession) -> set[str]:
             base.add(override.permission_key)
         elif override.action == "revoke":
             base.discard(override.permission_key)
+
+    if getattr(user, "_is_ai_subuser", False) or user.role == "ai_analyst":
+        return (base | {"ai:analyze"}) & AI_ANALYST_ALLOWED_PERMISSIONS
     return base
 
 
 async def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: AsyncSession = Depends(get_db),
 ) -> User:
@@ -128,6 +163,23 @@ async def get_current_user(
     user = await db.get(User, user_id)
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户不存在或已禁用")
+
+    is_ai_sub = bool(
+        payload.get("token_scope") == "ai_sub_analyst"
+        or payload.get("role") == "ai_analyst"
+        or payload.get("readonly") is True
+    )
+    setattr(user, "_is_ai_subuser", is_ai_sub)
+
+    if is_ai_sub:
+        # 协议层硬性只读栅栏：AI 分析子用户严禁发起任何写操作、SSH 下发、实验启动或令牌再签发
+        path = request.url.path
+        is_allowed_readonly_chat = request.method == "POST" and path == "/api/ai-analyst/chat"
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not is_allowed_readonly_chat:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="AI 只读分析子用户 (ai_analyst) 权限低于普通用户：仅允许调用只读分析接口，严禁执行任何修改、创建或板卡下发操作",
+            )
     return user
 
 
@@ -395,10 +447,47 @@ async def list_roles(user: User = Depends(get_current_user)):
                 role=role_name,
                 label=ROLE_LABELS.get(role_name, role_name),
                 permissions=sorted(perms),
-                can_apply=role_name != user.role,
+                can_apply=role_name not in (user.role, "ai_analyst"),
             )
         )
     return roles
+
+
+class AiSubTokenRequest(BaseModel):
+    expires_hours: int = 24
+
+
+@router.post("/ai-sub-token")
+async def issue_ai_subuser_token(
+    body: AiSubTokenRequest = AiSubTokenRequest(),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """由当前登录用户派生一枚权限严格受限的『AI 只读分析子用户 (ai_analyst)』令牌，供外部或内置 AI 模型安全调用分析接口"""
+    if getattr(user, "_is_ai_subuser", False):
+        raise HTTPException(status_code=403, detail="AI 子用户令牌不能再次派生新令牌")
+
+    parent_perms = await get_effective_permissions(user, db)
+    sub_perms = sorted((parent_perms | {"ai:analyze"}) & AI_ANALYST_ALLOWED_PERMISSIONS)
+    hours = max(1, min(168, int(body.expires_hours)))
+    sub_tok = create_ai_subuser_token(user.id, user.username, expires_hours=hours)
+    return {
+        "access_token": sub_tok,
+        "token_type": "bearer",
+        "sub_role": "ai_analyst",
+        "sub_role_label": ROLE_LABELS["ai_analyst"],
+        "parent_user_id": user.id,
+        "parent_username": user.username,
+        "expires_hours": hours,
+        "allowed_permissions": sub_perms,
+        "blocked_actions": [
+            "禁止在开发板上执行任何 SSH / Shell 命令或串口写入 (无 boards:exec)",
+            "禁止加锁、解锁、新增、修改或删除开发板",
+            "禁止创建、启动、停止或删除任何压测任务、批量矩阵与自动调参",
+            "禁止修改受测 C 程序库、干扰方案库与大模型 API 密钥",
+            "禁止创建或取消开发板预约时段，禁止读取用户与权限管理表",
+        ],
+    }
 
 
 @router.get("/my-permissions")

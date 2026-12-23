@@ -318,12 +318,12 @@ function providerLabel(ptype: string): string {
   <div class="ai-page">
     <div class="page-header">
       <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
-        <h2 style="margin: 0">节点诊断与 AI 助手</h2>
+        <h2 style="margin: 0">AI 只读分析助手与大模型配置</h2>
         <span
           class="rvs-info-dot"
-          data-hover-tip="支持 DeepSeek / 通义千问 Qwen / Google Gemini / OpenAI / 本地 Ollama 等大模型调用受控板端诊断工具。"
+          data-hover-tip="AI 模型严格受限于只读子用户 (ai_analyst < 普通用户) 权限：仅可调用只读分析接口与界面导引，禁止执行板端命令或修改实验。全站按 Alt+A 随时呼出悬浮助手。"
         >
-          支持模型
+          只读子用户模式 · 快捷键 Alt+A
         </span>
       </div>
 
@@ -363,22 +363,22 @@ function providerLabel(ptype: string): string {
         <div class="chat-messages" ref="msgContainer">
           <div v-if="messages.length === 0" class="chat-hint">
             <div v-if="!hasAnyModel" class="no-model-banner">
-              <strong>尚未接入大模型 API：</strong>
-              请点击右上角 <button class="inline-btn" @click="openSettingsModal">模型设置</button> 选择模型并保存。
+              <strong>当前已启用内置本地只读分析引擎（免 API Key 即时可用）：</strong>
+              如需接入 DeepSeek / Gemini / Qwen / 本地 Ollama 进行自由多轮深度分析，可点击右上角 <button class="inline-btn" @click="openSettingsModal">模型设置</button> 录入密钥；在全站任意实验页按 <code>Alt+A</code>（对话）或 <code>Alt+H</code>（本页按钮提示）即可弹出悬浮 AI 助手。
             </div>
-            <p>快捷诊断指令：</p>
+            <p>只读分析与操作导引快捷提问：</p>
             <div class="quick-prompts">
-              <button @click="sendPromptText(`诊断板子 #${selectedBoardId} 当前是否被其他外部应用、SSH 会话或高负载进程占用`)">
-                诊断外部应用与 CPU 占用
+              <button @click="sendPromptText(`分析板子 #${selectedBoardId} 最近一次多核干扰实测的耗时分布、同步开销与波动情况`)">
+                分析最近多核实测耗时与同步开销
               </button>
-              <button @click="sendPromptText(`检查板子 #${selectedBoardId} 的 CPU 核数、调频策略 (governor) 与当前芯片温度`)">
-                检查定频策略与实时温度
+              <button @click="sendPromptText(`解读最新实测记录中的 PMU 硬件性能计数器倍率与缓存/TLB 缺失率`)">
+                解读最新 PMU 硬件计数与 MPKI
               </button>
-              <button @click="sendPromptText(`读取板子 #${selectedBoardId} 的片上各级缓存 (LLC) 容量与 /dev/shm 可用空间`)">
-                查看 LLC 缓存与 /dev/shm
+              <button @click="sendPromptText(`查询板子 #${selectedBoardId} 的只读遥测快照（核数、LLC容量、调频策略、温度与外部负载）`)">
+                查询板卡硬件遥测与外部负载快照
               </button>
-              <button @click="sendPromptText(`帮我在板子 #${selectedBoardId} 上创建一个多核争用前环境预检实验计划`)">
-                生成争用环境预检计划
+              <button @click="sendPromptText(`查看最坏干扰搜索 Top 候选并提示如何在多板协同测试中配置按钮`)">
+                查询最坏干扰搜索结果与操作指引
               </button>
             </div>
           </div>
@@ -435,13 +435,13 @@ function providerLabel(ptype: string): string {
 
         <details class="rvs-fold" style="margin-top: 10px">
           <summary>
-            <span class="rvs-fold-title">多模型切换与安全控制说明</span>
+            <span class="rvs-fold-title">只读子用户权限边界与快捷键说明</span>
           </summary>
           <div class="rvs-fold-body">
             <ul style="margin: 0; padding-left: 16px; font-size: 12px; color: #475569; line-height: 1.55">
-              <li>支持随时在多个大模型间切换，共享当前会话上下文。</li>
-              <li>内置外部进程占用诊断工具，可排查外部程序占用 CPU。</li>
-              <li>高危操作自动拦截，需在<router-link to="/experiments">脚本流水线</router-link>手动二次确认。</li>
+              <li><strong>最低权限子用户 (`ai_analyst`)</strong>：AI 权限严格低于普通用户，仅开放 7 类只读分析接口，禁止执行板端 SSH 命令、加解锁板卡或创建/修改任何实验数据。</li>
+              <li><strong>全局快捷键</strong>：在任意页面按 <code>Alt+A</code> 弹出悬浮 AI 对话助手，按 <code>Alt+H</code> 直接查看当前页面按钮位置与配置提示。</li>
+              <li><strong>外部 AI 接入</strong>：在 <code>Alt+A</code> 悬浮窗「只读接口与子令牌」页签可一键生成受限只读 Token 供外部模型调用。</li>
             </ul>
           </div>
         </details>

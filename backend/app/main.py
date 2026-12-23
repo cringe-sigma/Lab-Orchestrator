@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from app.config import settings
 from app.db.database import init_db, async_session_factory
-from app.api import auth, boards, experiments, bookings, llm, contention, ws_boards, ws_terminal, ws_ssh_terminal, ws_bridge_terminal
+from app.api import ai_analyst, auth, boards, experiments, bookings, llm, contention, ws_boards, ws_terminal, ws_ssh_terminal, ws_bridge_terminal
 from app.services.network_access import build_public_access_info
 from app.services.tunnel_manager import tunnel_manager
 
@@ -112,6 +112,7 @@ app.include_router(boards.router)
 app.include_router(experiments.router)
 app.include_router(bookings.router)
 app.include_router(llm.router)
+app.include_router(ai_analyst.router)
 app.include_router(contention.router)
 app.include_router(ws_terminal.router)
 app.include_router(ws_ssh_terminal.router)

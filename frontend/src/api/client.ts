@@ -67,6 +67,18 @@ export interface AuditLogData {
   created_at: string
 }
 
+export interface AiSubTokenResponse {
+  access_token: string
+  token_type: string
+  sub_role: string
+  sub_role_label: string
+  parent_user_id: number
+  parent_username: string
+  expires_hours: number
+  allowed_permissions: string[]
+  blocked_actions: string[]
+}
+
 export const authApi = {
   login: (data: LoginData) => api.post<AuthResult>('/auth/login', data),
   register: (data: LoginData & { display_name?: string }) =>
@@ -75,6 +87,8 @@ export const authApi = {
   peers: () => api.get<PeerUser[]>('/auth/peers'),
   auditLogs: (params?: { board_id?: number; limit?: number }) =>
     api.get<AuditLogData[]>('/auth/audit-logs', { params }),
+  issueAiSubToken: (expiresHours = 24) =>
+    api.post<AiSubTokenResponse>('/auth/ai-sub-token', { expires_hours: expiresHours }),
 }
 
 // ===== Boards & Auto-Discovery =====
@@ -1717,6 +1731,62 @@ export const systemApi = {
   configureTunnel: (data: PublicTunnelConfigureInput) =>
     api.post<PublicTunnelStatus>('/public-tunnel/configure', data),
   restartTunnel: () => api.post<PublicTunnelStatus>('/public-tunnel/restart'),
+}
+
+// ===== AI Read-Only Sub-User Analyst & Global Copilot =====
+export interface UiKeyButtonGuide {
+  label: string
+  button_text: string
+  route: string
+  tip: string
+}
+
+export interface UiPageOperationGuide {
+  key: string
+  route: string
+  page_title: string
+  summary: string
+  recommended_configs: string[]
+  key_buttons: UiKeyButtonGuide[]
+}
+
+export interface AiAnalystCapabilities {
+  role: string
+  role_hierarchy: string
+  security_guarantee: string
+  caller_is_ai_subuser?: boolean
+  readonly_endpoints: Array<{ method: string; path: string; desc: string }>
+  function_calling_tools: Array<{ name: string; description: string; input_schema: Record<string, any> }>
+}
+
+export const aiAnalystApi = {
+  capabilities: () => api.get<AiAnalystCapabilities>('/ai-analyst/capabilities'),
+  uiGuide: (routeHint: string) =>
+    api.get<{
+      current_page: UiPageOperationGuide
+      parameter_cheat_sheet: string[]
+      all_modules_index: Array<{ key: string; page_title: string; route: string; summary: string }>
+    }>('/ai-analyst/ui-guide', { params: { route_hint: routeHint } }),
+  chat: (data: {
+    message: string
+    board_id?: number | null
+    current_route?: string
+    llm_config_id?: number | null
+  }) =>
+    api.post<{
+      reply: string
+      model_used: string
+      permission_role: string
+      readonly_enforced: boolean
+      suggested_buttons?: UiKeyButtonGuide[]
+    }>('/ai-analyst/chat', data),
+  history: (boardId = 0) =>
+    api.get<{ messages: Array<{ role: 'user' | 'assistant'; content: string; model?: string }> }>(
+      '/ai-analyst/chat/history',
+      { params: { board_id: boardId } },
+    ),
+  clearHistory: (boardId = 0) =>
+    api.delete('/ai-analyst/chat/history', { params: { board_id: boardId } }),
 }
 
 // ===== Health =====

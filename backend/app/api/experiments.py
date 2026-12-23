@@ -360,228 +360,51 @@ async def ai_chat(
     board_id: int,
     data: AIChatPayload,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(require_permission("ai:chat")),
+    user: User = Depends(require_permission("ai:analyze")),
 ):
-    """与 AI Agent 对话（请求级独立工具上下文，强制执行排他锁、高危拦截与操作审计）"""
+    """与 AI 助手对话（严格运行在 ai_analyst 只读分析子用户权限下：仅开放只读数据分析与界面操作指引，严禁执行任何板端命令或写库操作）"""
+    from app.services.ai_analyst_service import (
+        build_readonly_tool_handlers,
+        run_local_readonly_fallback_analysis,
+    )
+
     message = data.message.strip()
     if not message:
         raise HTTPException(status_code=400, detail="消息内容不能为空")
 
     session_id = f"user_{user.id}_board_{board_id}"
-
-    async def _guard_board(target_board_id: int) -> Board:
-        board = await db.get(Board, target_board_id)
-        if not board or not board.is_active:
-            raise ValueError(f"板子 #{target_board_id} 不存在或已停用")
-        await verify_board_exclusive_access(db, board, user, require_booking=True)
-        return board
-
-    async def handle_exec_command(board_id: int, command: str) -> dict:
-        hit = ExperimentValidator.is_command_dangerous(command)
-        if hit:
-            return {
-                "warning": "高危命令已被后端安全层拦截",
-                "detail": f"检测到高危关键词 '{hit}'。请改用 create_experiment_plan 创建实验计划并交由用户在界面输入 '{CONFIRM_PHRASE}' 确认后执行。",
-            }
-        try:
-            board = await _guard_board(board_id)
-        except (HTTPException, ValueError) as exc:
-            err_msg = exc.detail if isinstance(exc, HTTPException) else str(exc)
-            return {"error": err_msg, "abort_retry": True}
-
-        output = await bm.exec_on_board(board, command)
-        is_err = output.startswith("错误:")
-        await record_audit_log(
-            db,
-            user.id,
-            user.username,
-            "ai:exec_failed" if is_err else "ai:exec_command",
-            board_id=board.id,
-            board_name=board.name,
-            details=f"cmd: {command}" + (f" | {output}" if is_err else ""),
-        )
-        if is_err:
-            return {"error": output, "abort_retry": True}
-        return {"output": output}
-
-    async def handle_list_boards() -> dict:
-        result = await db.execute(select(Board).where(Board.is_active == True))
-        boards = result.scalars().all()
-        return {
-            "boards": [
-                {"id": b.id, "name": b.name, "status": b.status, "locked_by": b.locked_by}
-                for b in boards
-            ]
-        }
-
-    async def handle_check_board_status(board_id: int) -> dict:
-        board = await db.get(Board, board_id)
-        if not board or not board.is_active:
-            return {"error": f"板子 #{board_id} 不存在", "abort_retry": True}
-        st, err_reason = await bm.check_health_detail(board)
-        board.status = st.value
-        await db.commit()
-        res: dict[str, Any] = {
-            "id": board.id,
-            "name": board.name,
-            "status": board.status,
-            "locked_by": board.locked_by,
-        }
-        if err_reason:
-            res["error"] = f"板卡 {board.name} 连通性检查失败: {err_reason}"
-            res["abort_retry"] = True
-        return res
-
-    async def handle_create_experiment_plan(
-        board_id: int,
-        name: str,
-        steps: list,
-        description: str = "",
-    ) -> dict:
-        board = await db.get(Board, board_id)
-        if not board or not board.is_active:
-            return {"error": "板子不存在"}
-        warnings = ExperimentValidator.detect_dangerous_raw_steps(steps)
-        exp = Experiment(
-            user_id=user.id,
-            board_id=board_id,
-            name=name,
-            description=description,
-            steps=json.dumps(steps, ensure_ascii=False),
-            status="pending",
-            is_ai_driven=1,
-            created_at=utc_now_naive(),
-        )
-        db.add(exp)
-        await db.commit()
-        await db.refresh(exp)
-
-        await record_audit_log(
-            db,
-            user.id,
-            user.username,
-            "ai:create_plan",
-            board_id=board.id,
-            board_name=board.name,
-            details=f"AI 创建实验计划 #{exp.id} '{name}' ({len(steps)} 步)",
-        )
-        return {
-            "experiment_id": exp.id,
-            "name": name,
-            "step_count": len(steps),
-            "dangerous_warnings": warnings,
-            "status": "待用户在实验页面确认执行" if warnings else "已创建待执行",
-        }
-
-    async def handle_compile_source(board_id: int, source_path: str, build_command: str) -> dict:
-        hit = ExperimentValidator.is_command_dangerous(build_command)
-        if hit:
-            return {"error": f"编译指令包含高危关键词 '{hit}'，已阻止"}
-        try:
-            board = await _guard_board(board_id)
-        except (HTTPException, ValueError) as exc:
-            err_msg = exc.detail if isinstance(exc, HTTPException) else str(exc)
-            return {"error": err_msg, "abort_retry": True}
-
-        safe_dir = shlex.quote(source_path)
-        output = await bm.exec_on_board(board, f"cd {safe_dir} && {build_command}")
-        is_err = output.startswith("错误:")
-        await record_audit_log(
-            db,
-            user.id,
-            user.username,
-            "ai:compile_source",
-            board_id=board.id,
-            board_name=board.name,
-            details=f"path={source_path} build={build_command}",
-        )
-        if is_err:
-            return {"error": output, "abort_retry": True}
-        return {"output": output}
-
-    async def handle_flash_firmware(board_id: int, firmware_path: str, tool: str = "") -> dict:
-        return {
-            "warning": "高危操作已阻止",
-            "message": f"固件烧录属于高危操作，请先使用 create_experiment_plan 生成烧录计划，由用户在实验管理页手动输入 '{CONFIRM_PHRASE}' 确认后执行。",
-        }
-
-    async def handle_read_log(board_id: int, file_path: str) -> dict:
-        try:
-            board = await _guard_board(board_id)
-        except (HTTPException, ValueError) as exc:
-            err_msg = exc.detail if isinstance(exc, HTTPException) else str(exc)
-            return {"error": err_msg, "abort_retry": True}
-
-        safe_file = shlex.quote(file_path)
-        output = await bm.exec_on_board(board, f"cat {safe_file}")
-        is_err = output.startswith("错误:")
-        await record_audit_log(
-            db,
-            user.id,
-            user.username,
-            "ai:read_log",
-            board_id=board.id,
-            board_name=board.name,
-            details=f"file={file_path}",
-        )
-        if is_err:
-            return {"error": output, "abort_retry": True}
-        return {"content": output}
-
-    async def handle_run_experiment_step(experiment_id: int, step_index: int) -> dict:
-        exp = await db.get(Experiment, experiment_id)
-        if not exp:
-            return {"error": "实验不存在", "abort_retry": True}
-        try:
-            _check_dangerous_confirmation(exp, "")
-        except HTTPException as exc:
-            return {"error": exc.detail, "abort_retry": True}
-        engine = ExperimentEngine(db)
-        res = await engine.run_step(experiment_id, step_index, user=user, allow_dangerous=False)
-        if not res.get("success") and str(res.get("output", "")).startswith("错误:"):
-            res["error"] = res["output"]
-            res["abort_retry"] = True
-        return res
-
-    async def handle_inspect_board_usage(board_id: int) -> dict:
-        board = await db.get(Board, board_id)
-        if not board or not board.is_active:
-            return {"error": f"板子 #{board_id} 不存在", "abort_retry": True}
-        diag_cmd = (
-            "echo '=== Uptime & Load ==='; uptime; "
-            "echo '=== Active SSH / Login Sessions ==='; who 2>/dev/null || ss -tnp 2>/dev/null | grep ':22 '; "
-            "echo '=== Top CPU Processes ==='; ps -eo pid,user,pcpu,pmem,comm --sort=-pcpu 2>/dev/null | head -n 10"
-        )
-        output = await bm.exec_on_board(board, diag_cmd, timeout=12)
-        if output.startswith("错误:"):
-            return {"error": output, "abort_retry": True}
-        return {
-            "board_id": board.id,
-            "board_name": board.name,
-            "platform_locked_by": board.locked_by,
-            "diagnostics": output,
-        }
-
-    request_handlers = {
-        "exec_command": handle_exec_command,
-        "list_boards": handle_list_boards,
-        "check_board_status": handle_check_board_status,
-        "create_experiment_plan": handle_create_experiment_plan,
-        "compile_source": handle_compile_source,
-        "flash_firmware": handle_flash_firmware,
-        "read_log": handle_read_log,
-        "run_experiment_step": handle_run_experiment_step,
-        "inspect_board_usage": handle_inspect_board_usage,
-    }
-
     active_spec = await get_active_llm_spec(db, data.llm_config_id)
+    if active_spec is None:
+        reply, _ = await run_local_readonly_fallback_analysis(
+            db=db,
+            user=user,
+            message=message,
+            board_id=board_id,
+            current_route="/ai-agent",
+        )
+        ai_agent._record_display_turn(session_id, message, reply, "内置只读分析引擎 (ai_analyst)")
+        return {
+            "reply": reply,
+            "model_used": "内置只读分析引擎 (ai_analyst)",
+            "permission_role": "ai_analyst",
+            "readonly_enforced": True,
+        }
+
+    readonly_handlers = build_readonly_tool_handlers(
+        db=db,
+        user=user,
+        default_board_id=board_id,
+        current_route="/ai-agent",
+    )
     reply = await ai_agent.chat(
         session_id,
         message,
-        tool_handlers=request_handlers,
+        tool_handlers=readonly_handlers,
         spec=active_spec,
     )
     return {
         "reply": reply,
         "model_used": (active_spec.display_name or active_spec.model_name) if active_spec else None,
+        "permission_role": "ai_analyst",
+        "readonly_enforced": True,
     }

@@ -1,136 +1,105 @@
-"""AI Agent 可调用的工具函数"""
+"""AI 只读分析子用户 (ai_analyst) 可调用的纯只读分析工具集
+严格安全红线：
+- AI 模型作为比普通用户 (user) 权限更低的受限子角色 (ai_analyst)，仅拥有只读数据查询与界面操作指引能力。
+- 严禁包含任何板端命令执行 (exec_command)、编译、固件烧录、实验创建/启动/修改/删除工具。
+"""
 from __future__ import annotations
 
 from typing import Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class ToolDefinition(BaseModel):
-    """工具定义，用于告知 AI 可用的函数"""
     name: str
     description: str
     parameters: dict[str, Any]
 
 
-# ========== 工具定义（Anthropic Tool Use 格式） ==========
+# ========== 只读分析工具定义（兼容 OpenAI / Gemini Interactions / Anthropic Tool Use） ==========
 
-TOOLS = [
+TOOLS: list[dict[str, Any]] = [
     {
-        "name": "exec_command",
-        "description": "在指定板子上执行 shell 命令（只读操作，如 cat/ls/ps/gcc/test）",
+        "name": "get_ui_operation_guide",
+        "description": "查询平台当前页面（或目标功能模块）的按钮位置、操作步骤、干扰参数推荐范围及导航入口，用于指导用户点击哪个按钮或如何配置参数。",
         "input_schema": {
             "type": "object",
             "properties": {
-                "board_id": {"type": "integer", "description": "板子ID"},
-                "command": {"type": "string", "description": "要执行的 shell 命令"},
-            },
-            "required": ["board_id", "command"],
-        },
-    },
-    {
-        "name": "run_experiment_step",
-        "description": "执行实验的某个步骤（需要先创建实验计划）",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "experiment_id": {"type": "integer", "description": "实验ID"},
-                "step_index": {"type": "integer", "description": "步骤序号(从0开始)"},
-            },
-            "required": ["experiment_id", "step_index"],
-        },
-    },
-    {
-        "name": "flash_firmware",
-        "description": "烧录固件到板子（高危操作，需要用户二次确认）",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "board_id": {"type": "integer", "description": "板子ID"},
-                "firmware_path": {"type": "string", "description": "固件文件路径"},
-                "tool": {"type": "string", "description": "烧录工具"},
-            },
-            "required": ["board_id", "firmware_path"],
-        },
-    },
-    {
-        "name": "compile_source",
-        "description": "在板子上编译源代码",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "board_id": {"type": "integer", "description": "板子ID"},
-                "source_path": {"type": "string", "description": "源码路径"},
-                "build_command": {"type": "string", "description": "编译命令，如 'make' 或 'gcc main.c -o test'"},
-            },
-            "required": ["board_id", "source_path", "build_command"],
-        },
-    },
-    {
-        "name": "check_board_status",
-        "description": "检查板子在线状态和占用情况",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "board_id": {"type": "integer", "description": "板子ID"},
-            },
-            "required": ["board_id"],
-        },
-    },
-    {
-        "name": "list_boards",
-        "description": "列出用户可用的所有板子",
-        "input_schema": {
-            "type": "object",
-            "properties": {},
-        },
-    },
-    {
-        "name": "create_experiment_plan",
-        "description": "创建实验计划（步骤序列），创建后展示给用户确认",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "board_id": {"type": "integer", "description": "目标板子ID"},
-                "name": {"type": "string", "description": "实验名称"},
-                "description": {"type": "string", "description": "实验描述"},
-                "steps": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "step": {"type": "integer"},
-                            "action": {"type": "string"},
-                            "params": {"type": "object"},
-                            "note": {"type": "string"},
-                        },
-                    },
-                    "description": "实验步骤列表",
+                "route_hint": {
+                    "type": "string",
+                    "description": "页面路径或功能关键词，如 '/contention', 'pmu', 'multiboard', 'autotune', 'batch', 'boards', 'code_cfg', 'charts'",
                 },
             },
-            "required": ["board_id", "name", "steps"],
         },
     },
     {
-        "name": "read_log",
-        "description": "读取板子上指定文件的内容（如日志）",
+        "name": "get_boards_readonly_snapshot",
+        "description": "只读查询平台已纳管开发板的在线状态、CPU核数、LLC缓存容量、调频器(governor)、结温、缓存的外部负载 LoadAvg 及排他锁/预约状态（不向开发板发送任何SSH命令）。",
         "input_schema": {
             "type": "object",
             "properties": {
-                "board_id": {"type": "integer", "description": "板子ID"},
-                "file_path": {"type": "string", "description": "文件路径"},
+                "board_id": {
+                    "type": "integer",
+                    "description": "可选：指定开发板 ID；不填则返回全部活跃开发板快照",
+                },
             },
-            "required": ["board_id", "file_path"],
         },
     },
     {
-        "name": "inspect_board_usage",
-        "description": "诊断板子当前是否被其他外部应用/SSH会话或后台进程占用（返回活跃SSH连接、CPU负载与Top高负载进程）",
+        "name": "get_contention_runs_analysis",
+        "description": "只读查询单次多核干扰实测记录列表及统计摘要，包含单核基线 T_solo、同步开销 O_sync、多核并发均值 T_corun、净争用延迟 ΔT、分位数 P50/P95、实测最大耗时 T_max 及显著性判定。",
         "input_schema": {
             "type": "object",
             "properties": {
-                "board_id": {"type": "integer", "description": "板子ID"},
+                "board_id": {"type": "integer", "description": "可选：按开发板 ID 过滤"},
+                "limit": {"type": "integer", "description": "返回最近记录条数（默认 8，最大 20）"},
             },
-            "required": ["board_id"],
+        },
+    },
+    {
+        "name": "get_run_pmu_and_rounds_detail",
+        "description": "只读查询某一次具体多核实测记录的逐轮采样明细（R1..Rn）及硬件 PMU 性能计数器数据（cycles、instructions、IPC、LLC-load-misses、LLC MPKI、dTLB-load-misses、bus-cycles 的单核与并发对比倍率）。",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "run_id": {
+                    "type": "integer",
+                    "description": "实测记录 ID；若传 0 则自动读取最新一条完成的实测记录（优先含 PMU 数据的记录）",
+                },
+            },
+        },
+    },
+    {
+        "name": "get_worst_search_and_batch_summary",
+        "description": "只读查询『最坏干扰搜索 (AutoTune)』搜出的 Top 最坏干扰配置候选及『批量干扰测试』矩阵中的峰值减速程序对。",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "board_id": {"type": "integer", "description": "可选：按开发板 ID 过滤"},
+            },
+        },
+    },
+    {
+        "name": "get_c_program_library_analysis",
+        "description": "只读查询受测 C 程序库（内置与自定义基准）的共享硬件资源特征标签（Shared LLC / DRAM 行缓冲 / dTLB 页表 / 主存带宽）、@param 可调宏参数及目标开发板适配性预检状态。",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "board_id": {"type": "integer", "description": "可选：目标开发板 ID"},
+                "keyword": {"type": "string", "description": "可选：按程序名或资源通道关键词过滤"},
+            },
+        },
+    },
+    {
+        "name": "get_multiboard_pipeline_analysis",
+        "description": "只读查询多板协同测试（SLAM 流水线、车载舱驾一体、双机视觉惯导）的跨板 DAG 拓扑、阶段时限预算，以及『固定真实应用组』与『最坏干扰搜索结果』双模式配置方法。",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "scenario_key": {
+                    "type": "string",
+                    "description": "可选：场景键，如 'autoware_slam_pipeline'、'cockpit_adas_consolidation'、'euroc_multi_vio_swarm'",
+                },
+            },
         },
     },
 ]

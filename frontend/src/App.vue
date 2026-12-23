@@ -3,6 +3,7 @@ import { ref, computed, watch, onMounted, onUnmounted, defineAsyncComponent } fr
 import { useUserStore } from './store'
 import { useRouter, useRoute } from 'vue-router'
 import GlossaryDrawer from './components/GlossaryDrawer.vue'
+import GlobalAiCopilot from './components/GlobalAiCopilot.vue'
 import PublicAccessModal from './components/PublicAccessModal.vue'
 import {
   LAB_THEMES,
@@ -29,6 +30,7 @@ const sidebarExpandAll = ref(false)
 const manualOpenGroups = ref<Record<string, boolean>>({})
 const manualOpenSubs = ref<Record<string, boolean>>({})
 const glossaryOpen = ref(false)
+const aiCopilotOpen = ref(false)
 const accessModalOpen = ref(false)
 const themeModalOpen = ref(false)
 const settingsMenuOpen = ref(false)
@@ -327,7 +329,7 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
       },
       {
         id: 'load_diag',
-        label: '板卡负载排查',
+        label: 'AI 只读分析与模型',
         to: '/ai-agent',
         match: () => route.path === '/ai-agent',
       },
@@ -407,6 +409,16 @@ const activeBreadcrumb = computed(() => {
       </div>
 
       <div class="tb-right">
+        <button
+          type="button"
+          class="tb-dict-btn hide-on-narrow"
+          title="快捷键 Alt+A 对话分析 / Alt+H 提示当前页面按钮与配置（AI 运行在最低权限只读子用户模式）"
+          @click="aiCopilotOpen = !aiCopilotOpen"
+        >
+          <span>AI 助手</span>
+          <kbd class="tb-kbd">Alt+A</kbd>
+        </button>
+
         <button
           type="button"
           class="tb-dict-btn hide-on-narrow"
@@ -574,6 +586,15 @@ const activeBreadcrumb = computed(() => {
         <button
           type="button"
           class="tb-dict-btn"
+          title="快捷键 Alt+A 对话分析 / Alt+H 提示当前页面按钮与配置（只读子用户模式）"
+          @click="aiCopilotOpen = !aiCopilotOpen"
+        >
+          <span>AI 助手</span>
+          <kbd class="tb-kbd">Alt+A</kbd>
+        </button>
+        <button
+          type="button"
+          class="tb-dict-btn"
           title="鼠标指向任意术语按 Q（或 Alt+Q）即刻弹出释义卡；按 Alt+D / ? 展开当前页面完整术语词典"
           @click="glossaryOpen = !glossaryOpen"
         >
@@ -723,6 +744,8 @@ const activeBreadcrumb = computed(() => {
 
     <!-- 全局右侧滑出式计算机专业术语词典（支持双击/划词即时查词） -->
     <GlossaryDrawer v-model:open="glossaryOpen" />
+    <!-- 全局快捷键 Alt+A / Alt+H 只读 AI 分析与界面按钮导引助手 -->
+    <GlobalAiCopilot v-if="user.isLoggedIn" v-model:open="aiCopilotOpen" />
     <!-- 本机双栈直连二维码与免 ZeroTier 校外公网穿透面板 -->
     <PublicAccessModal v-model:open="accessModalOpen" />
     <!-- 实验室配色与排版质感实时切换中心 -->
