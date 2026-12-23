@@ -69,6 +69,7 @@ const activeSelectedSchemeKey = ref<string | null>(null)
 const expandedCardRemarks = ref<Record<string, boolean>>({})
 const hoveredCardKey = ref<string | null>(null)
 const jumpMenuOpen = ref(false)
+const rigToolsExpanded = ref(false)
 
 function toggleRemark(key: string) {
   expandedCardRemarks.value = {
@@ -370,57 +371,57 @@ interface SyntheticVictimItem {
 const SYNTHETIC_VICTIM_PROBES: SyntheticVictimItem[] = [
   {
     key: 'cache',
-    name: '共享缓存写入合成程序',
-    badge: '64B 步长循环读写',
+    name: '共享缓存写入',
+    badge: '64B 步长读写',
     resources: ['Shared LLC', '脏行回写'],
     desc: '按 64B 缓存行步长循环扫描可调工作集，可控测试共享末级缓存替换敏感度',
   },
   {
     key: 'row_buffer',
-    name: 'DRAM 跨行冲突合成程序',
-    badge: '≥8KiB 双区乒乓跨行',
+    name: 'DRAM 跨行冲突',
+    badge: '≥8KiB 双区跨行',
     resources: ['DRAM 行缓冲', '主存控制器'],
     desc: '将缓冲区拆分为前后双半区交替读写，直测同存储体 DRAM 行激活与预充电惩罚',
   },
   {
     key: 'tlb',
-    name: 'TLB 跨页表跳跃合成程序',
-    badge: '4096B 跨物理页步进',
-    resources: ['dTLB 页表', 'MMU 页表遍历'],
+    name: 'TLB 跨页访问',
+    badge: '4096B 跨页步进',
+    resources: ['dTLB 页表', 'MMU 遍历'],
     desc: '固定以 4KiB 物理页步长跨数百页跳跃访存，直测页表缓存击穿与多级页表遍历延迟',
   },
   {
     key: 'ss_ptr_chase',
-    name: '随机链表指针追逐合成程序',
-    badge: '单环依赖解引用 · 反预取',
-    resources: ['Shared LLC', '缓存缺失延迟'],
+    name: '随机链表指针',
+    badge: '单环解引用 · 反预取',
+    resources: ['Shared LLC', '缺失延迟'],
     desc: '前后访存存在严格指针数据依赖，彻底规避硬件顺序预取器，纯净测量各级存储真实延迟',
   },
   {
     key: 'memory',
-    name: '主存连续带宽流合成程序',
-    badge: '超 LLC 连续流式读写',
+    name: '主存连续带宽',
+    badge: '超 LLC 流式读写',
     resources: ['主存带宽', '片上总线'],
     desc: '以超末级缓存容量的大数组连续突发读写，测试内存控制器请求队列排队延迟',
   },
   {
     key: 'bus_coherency',
-    name: '多核原子锁总线争用合成程序',
-    badge: '原子读改写一致性请求',
+    name: '原子锁总线争用',
+    badge: '跨核原子读改写',
     resources: ['总线一致性', 'Shared LLC'],
     desc: '高频执行跨核共享缓存行原子累加操作，测量片上一致性窥探仲裁延迟',
   },
   {
     key: 'tim_duty_mixer',
-    name: '占空比受控混合访存合成程序',
-    badge: '突发访存 + 静默周期可调',
+    name: '占空比混合访存',
+    badge: '突发 + 静默可调',
     resources: ['主存带宽', 'DRAM 行缓冲'],
     desc: '按设定占空比交替执行跨行访存突发与空转留白，用于受控带宽比例下的实时响应测量',
   },
   {
     key: 'asm_micro',
-    name: '缓存行强制刷回合成程序',
-    badge: 'ARM64 dc civac + dsb',
+    name: '缓存行强制刷回',
+    badge: 'ARM64 dc civac',
     resources: ['总线一致性', '回写队列'],
     desc: '直接通过底层缓存清理失效指令将脏缓存行强制推向全局一致性点，测试确定性写回阻塞',
   },
@@ -510,21 +511,18 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
 
 <template>
   <div class="duo-hub-stage" :class="{ 'is-rig-home': hubNode === 'rig' }">
-    <!-- ==================== 默认中心首屏：非线性三模块就绪实验台（方案完全可选，随时一键开测） ==================== -->
+    <!-- ==================== 默认中心首屏：非线性三模块就绪实验台 ==================== -->
     <section v-if="hubNode === 'rig'" class="duo-center-container rig-home">
       <header class="duo-hero-head">
-        <div>
-          <h1>实时多核干扰实验台</h1>
-          <p>当前配置已就绪，可随时直接开始测试；下方三项无先后顺序限制，不选任何预设方案也可直接测单核基线或自由配核</p>
-        </div>
+        <h1>实时多核干扰实验台</h1>
         <div class="duo-pill-tabs">
           <button
             type="button"
             :class="{ active: activeInterfererList.length === 0 }"
-            title="关闭全部后台干扰核，仅纯净测量被测程序单核执行时间与 BCET/WCET"
+            title="关闭全部后台干扰核，仅纯净测量被测程序单核独立执行时间"
             @click="handleToggleSoloOrCorun('solo')"
           >
-            纯单核基线 (0干扰)
+            单核基线
           </button>
           <button
             type="button"
@@ -532,36 +530,40 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
             title="开启后台核心并发注入共享资源干扰"
             @click="handleToggleSoloOrCorun('corun')"
           >
-            多核并发压测 ({{ activeInterfererList.length || boardCores - 1 }}核)
+            多核并发
           </button>
           <button type="button" class="ghost-act" @click="emit('save-current-scheme')">
-            + 保存当前配置为方案
+            保存方案
           </button>
         </div>
       </header>
 
-      <!-- 三张并列平级的中心模块卡：1.被测任务  2.并发干扰(可0干扰)  3.快捷方案模板(完全可选) -->
+      <!-- 三张并列平级的中心模块卡：1.被测任务  2.并发干扰  3.快捷方案模板(可选) -->
       <div class="rig-cards-grid">
-        <!-- 模块 A：被测任务（支持合成程序与真实测试程序） -->
-        <article class="rig-facet-card" @click="openVictimSelector('all')">
+        <!-- 模块 A：被测任务 -->
+        <article
+          class="rig-facet-card"
+          :data-hover-tip="`被测核 ★CPU ${victimCid}：可选受控合成程序或真实业务程序\n当前工作集 ${victim.working_set_kb} KiB`"
+          @click="openVictimSelector('all')"
+        >
           <div class="rfc-top">
-            <span class="rfc-badge primary">★ CPU {{ victimCid }} · 被测任务</span>
+            <span class="rfc-badge primary">★ CPU {{ victimCid }} · 被测</span>
             <div class="rfc-mini-seg" @click.stop>
               <button
                 type="button"
                 :class="{ on: victimIsSynthetic }"
-                title="点击从合成程序列表中选择被测任务"
+                title="选择合成被测程序"
                 @click="openVictimSelector('synthetic')"
               >
-                合成程序
+                合成
               </button>
               <button
                 type="button"
                 :class="{ on: !victimIsSynthetic }"
-                title="点击从真实业务程序列表中选择被测任务"
+                title="选择真实被测程序"
                 @click="openVictimSelector('real')"
               >
-                真实程序
+                真实
               </button>
             </div>
           </div>
@@ -574,28 +576,35 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           </div>
           <div class="rfc-body">
             <strong>{{ victimTitle }}</strong>
-            <span>
-              {{ victimIsSynthetic ? '合成程序' : '真实程序' }} · 工作集 {{ victim.working_set_kb }} KiB ·
-              <template v-if="victimIsSynthetic">步长 {{ victim.stride_bytes || 64 }} B</template>
-              <template v-else>每轮 {{ victim.iterations }} 次迭代</template>
-              · GCC {{ victim.compile_flags || '-O2' }}
+            <span class="rfc-pill-meta">
+              {{ victim.working_set_kb }} KiB ·
+              <template v-if="victimIsSynthetic">步长 {{ victim.stride_bytes || 64 }}B</template>
+              <template v-else>{{ victim.iterations }} 次迭代</template>
             </span>
           </div>
           <div class="rfc-actions" @click.stop>
             <button type="button" class="rfc-link-btn" @click="openVictimSelector('all')">
-              选合成 / 真实程序 →
+              选程序 →
             </button>
             <button type="button" class="rfc-sub-btn" @click="emit('jump-view', 'code_cfg')">
-              源码与控制流
+              代码结构
             </button>
           </div>
         </article>
 
-        <!-- 模块 B：并发干扰（支持 0 干扰单核基线 或 自由逐核配置） -->
-        <article class="rig-facet-card" @click="emit('update:hubNode', 'cores')">
+        <!-- 模块 B：并发干扰 -->
+        <article
+          class="rig-facet-card"
+          :data-hover-tip="
+            activeInterfererList.length === 0
+              ? '后台核全部休眠，仅测量被测程序独立运行基线耗时'
+              : '点击可自由修改各后台核干扰类型（缓存 / 主存 / TLB）与参数'
+          "
+          @click="emit('update:hubNode', 'cores')"
+        >
           <div class="rfc-top">
             <span class="rfc-badge" :class="{ primary: activeInterfererList.length > 0 }">
-              并发干扰 (CPU 1~{{ boardCores - 1 }})
+              干扰核 (CPU 1~{{ boardCores - 1 }})
             </span>
             <div class="rfc-mini-seg" @click.stop>
               <button
@@ -623,33 +632,34 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           </div>
           <div class="rfc-body">
             <strong>{{ liveInterfererSummary }}</strong>
-            <span>
-              {{
-                activeInterfererList.length === 0
-                  ? '后台核全部休眠，仅测量被测程序独立运行耗时'
-                  : '点击可自由修改各核干扰类型（缓存 / 主存 / TLB）与步长'
-              }}
+            <span class="rfc-pill-meta">
+              {{ activeInterfererList.length === 0 ? '后台核静默' : `${activeInterfererList.length} 核激活` }}
             </span>
           </div>
           <div class="rfc-actions" @click.stop>
             <button type="button" class="rfc-link-btn" @click="emit('update:hubNode', 'cores')">
-              自由配置各核负载 →
+              配干扰 →
             </button>
             <button type="button" class="rfc-sub-btn" @click="emit('jump-view', 'topology')">
-              共享存储拓扑
+              存储拓扑
             </button>
           </div>
         </article>
 
-        <!-- 模块 C：测试方案模板（明确标注为可选快捷项，可随时取消） -->
+        <!-- 模块 C：测试方案模板（可选） -->
         <article
           class="rig-facet-card"
           :class="{ 'scheme-applied': Boolean(activeSelectedSchemeKey) }"
+          :data-hover-tip="
+            activeSchemeObj
+              ? activeSchemeObj.hoverSummary
+              : `不选方案可直接自由测试；需要多步顺序排查或核数递增时可从方案库 (${totalLibraryCount}) 一键套用`
+          "
           @click="emit('update:hubNode', 'schemes')"
         >
           <div class="rfc-top">
             <span class="rfc-badge" :class="{ primary: Boolean(activeSelectedSchemeKey) }">
-              {{ activeSelectedSchemeKey ? '已套用方案模板' : '测试方案模板（可选）' }}
+              {{ activeSelectedSchemeKey ? '已用方案' : '快捷方案' }}
             </span>
             <button
               v-if="activeSelectedSchemeKey"
@@ -658,9 +668,9 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
               title="取消套用方案，恢复自由配置"
               @click.stop="clearActiveScheme"
             >
-              ✕ 取消方案
+              ✕ 取消
             </button>
-            <span v-else class="rfc-meta">非必选</span>
+            <span v-else class="rfc-meta">可选</span>
           </div>
           <div class="dsc-diagram-box">
             <VisioSchematics
@@ -677,36 +687,39 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           </div>
           <div class="rfc-body">
             <strong>
-              {{ activeSelectedSchemeKey ? activeSchemeDisplayTitle : '未套用预设方案（自由测试）' }}
+              {{ activeSelectedSchemeKey ? activeSchemeDisplayTitle : '未用方案（自由测试）' }}
             </strong>
-            <span>
-              {{
-                activeSchemeObj
-                  ? activeSchemeObj.badge
-                  : `直接测试即可；需要逐通道排查或核数递增时可从方案库 (${totalLibraryCount}) 套用`
-              }}
+            <span class="rfc-pill-meta">
+              {{ activeSchemeObj ? activeSchemeObj.badge : `方案库 ${totalLibraryCount} 套` }}
             </span>
           </div>
           <div class="rfc-actions" @click.stop>
             <button type="button" class="rfc-link-btn" @click="emit('update:hubNode', 'schemes')">
-              {{ activeSelectedSchemeKey ? '切换或取消方案 →' : `浏览可选方案库 (${totalLibraryCount}) →` }}
+              {{ activeSelectedSchemeKey ? '换方案 →' : '选方案 →' }}
             </button>
           </div>
         </article>
       </div>
 
-      <!-- 居中主启动栏（紧随三张核心卡片下方，视线集中、无需跨屏寻找） -->
+      <!-- 居中主启动栏 + 默认收起的更多工具抽屉 -->
       <div class="rig-launch-panel">
         <div class="rlp-left">
-          <span class="rlp-tag">当前就绪</span>
+          <span class="rlp-tag">就绪</span>
           <strong>★CPU{{ victimCid }} {{ victimTitle }}</strong>
           <span class="dbd-times">×</span>
           <strong>{{ activeSelectedSchemeKey ? activeSchemeDisplayTitle : liveInterfererSummary }}</strong>
         </div>
 
         <div class="rlp-right">
+          <button
+            type="button"
+            class="rlp-more-btn"
+            :class="{ open: rigToolsExpanded }"
+            @click="rigToolsExpanded = !rigToolsExpanded"
+          >
+            更多工具 {{ rigToolsExpanded ? '▴' : '▾' }}
+          </button>
           <label class="dbd-rounds" title="配对重复测量轮次 (3~20轮)">
-            <span>采样</span>
             <input
               :value="rounds"
               type="number"
@@ -722,7 +735,7 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
               type="checkbox"
               @change="emit('update:collectPmu', ($event.target as HTMLInputElement).checked)"
             />
-            <span>采集 PMU</span>
+            <span>PMU</span>
           </label>
           <button
             v-if="activeSchemeObj?.stepCount"
@@ -730,7 +743,7 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
             class="dbd-run-btn"
             @click="emit('launch-sequence-scheme', activeSchemeObj.key)"
           >
-            ▶ 按方案顺序执行 ({{ activeSchemeObj.stepCount }}步)
+            ▶ 按序执行 ({{ activeSchemeObj.stepCount }}步)
           </button>
           <button
             v-else
@@ -739,72 +752,62 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
             :disabled="launching || !board"
             @click="emit('launch-run')"
           >
-            {{
-              launching
-                ? '实板测试中...'
-                : activeInterfererList.length === 0
-                  ? '▶ 开始单核基线实测'
-                  : '▶ 开始实板测试'
-            }}
+            {{ launching ? '测试中...' : '▶ 开始测试' }}
           </button>
         </div>
       </div>
 
-      <!-- 其它分析与批量工具：平铺轻量快捷入口，按需自由直达 -->
-      <div class="rig-quick-jumps">
-        <span class="rqj-lbl">按需直达工具：</span>
-        <button type="button" @click="emit('jump-view', 'code_cfg')">代码与汇编控制流</button>
-        <button type="button" @click="emit('jump-view', 'topology')">共享存储拓扑与 PMU</button>
+      <!-- 默认收起：仅在点击「更多工具 ▾」时展开 -->
+      <div v-if="rigToolsExpanded" class="rig-quick-jumps">
+        <button type="button" @click="emit('jump-view', 'code_cfg')">代码与控制流</button>
+        <button type="button" @click="emit('jump-view', 'topology')">存储拓扑与 PMU</button>
         <button type="button" @click="emit('jump-view', 'charts')">参数影响规律</button>
         <button type="button" @click="emit('jump-view', 'cli')">板端命令行</button>
-        <button type="button" @click="emit('enqueue-batch'); emit('jump-tab', 'batch')">送入批量测试</button>
-        <button type="button" @click="emit('jump-tab', 'autotune')">最坏干扰自动搜索</button>
-        <button type="button" @click="emit('load-demo')">查看实测参考结果</button>
+        <button type="button" @click="emit('enqueue-batch'); emit('jump-tab', 'batch')">批量测试</button>
+        <button type="button" @click="emit('jump-tab', 'autotune')">最坏干扰搜索</button>
+        <button type="button" @click="emit('load-demo')">实测参考结果</button>
       </div>
     </section>
 
-    <!-- ==================== 并列选配页：可选测试方案库（随时可套用，也随时可点「不使用方案」退出） ==================== -->
+    <!-- ==================== 并列选配页：可选测试方案库 ==================== -->
     <section v-else-if="hubNode === 'schemes'" class="duo-center-container">
       <header class="duo-hero-head">
-        <div>
-          <h1>可选测试方案库（非必选快捷模板）</h1>
-          <p>不想手动配置或多步排查时可一键套用方案；再次点击已选卡片或点「不使用方案」即可恢复自由配置</p>
-        </div>
+        <h1>测试方案库（可选）</h1>
         <div class="duo-pill-tabs">
           <button
             type="button"
             :class="{ active: activeSelectedSchemeKey === null }"
-            title="不套用任何固定方案模板，按自己的单核/多核配置自由测试"
+            title="不套用任何固定方案模板，按自由配置测试"
             @click="clearActiveScheme"
           >
-            {{ activeSelectedSchemeKey === null ? '✓ 当前未用方案 (自由模式)' : '✕ 不使用方案' }}
+            {{ activeSelectedSchemeKey === null ? '✓ 不选方案' : '✕ 取消方案' }}
           </button>
           <button
             type="button"
             :class="{ active: schemeGalleryTab === 'recommended' }"
-            title="从方案总库中精选的 4 套最高频常用方案（推荐方案 ⊂ 全部方案库）"
+            title="精选 4 套高频常用方案（推荐 ⊂ 全部）"
             @click="schemeGalleryTab = 'recommended'"
           >
-            推荐方案 ({{ recommendedSchemes.length }})
+            推荐 ({{ recommendedSchemes.length }})
           </button>
           <button
             type="button"
             :class="{ active: schemeGalleryTab === 'all' }"
-            title="方案总库全集：包含全部 7 套系统内置标准方案 + 用户保存与团队共享方案"
+            title="包含全部内置标准方案与自定义方案"
             @click="schemeGalleryTab = 'all'"
           >
-            全部方案库 ({{ totalLibraryCount }})
+            全部 ({{ totalLibraryCount }})
           </button>
           <button
             type="button"
             :class="{ active: schemeGalleryTab === 'custom' }"
-            title="仅查看自己保存或团队成员共享的自定义方案"
+            title="自己保存或团队共享的方案"
             @click="schemeGalleryTab = 'custom'"
           >
-            自定义与共享 ({{ customSchemeCount }})
+            自定义 ({{ customSchemeCount }})
           </button>
           <button type="button" class="ghost-act" @click="emit('update:hubNode', 'rig')">
-            ← 返回实验台
+            ← 返回
           </button>
         </div>
       </header>
@@ -971,13 +974,10 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
       </div>
     </section>
 
-    <!-- ==================== 并列选配页：选择被测核程序（简洁列表 + 按需展开论文代码块与控制流结构图） ==================== -->
+    <!-- ==================== 并列选配页：选择被测核程序（单行极简列表 + 悬停简介 + 按需展开结构图） ==================== -->
     <section v-else-if="hubNode === 'victim'" class="duo-center-container">
       <header class="duo-hero-head">
-        <div>
-          <h1>选择被测核 (★CPU {{ victimCid }}) 程序</h1>
-          <p>可选合成程序（微基准控制变量）或真实业务程序；点击行即可选中，点右侧「代码结构图 ▸」按需展开论文级代码块与循环控制流图</p>
-        </div>
+        <h1>选择被测核 (★CPU {{ victimCid }}) 程序</h1>
         <div class="duo-pill-tabs">
           <button
             type="button"
@@ -991,28 +991,17 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
             :class="{ active: victimGalleryTab === 'synthetic' }"
             @click="victimGalleryTab = 'synthetic'"
           >
-            合成程序 ({{ SYNTHETIC_VICTIM_PROBES.length }})
+            合成 ({{ SYNTHETIC_VICTIM_PROBES.length }})
           </button>
           <button
             type="button"
             :class="{ active: victimGalleryTab === 'real' }"
             @click="victimGalleryTab = 'real'"
           >
-            真实程序 ({{ cLibraryPrograms.length }})
+            真实 ({{ cLibraryPrograms.length }})
           </button>
-          <select
-            :value="victim.compile_flags || '-O2'"
-            class="duo-opt-sel"
-            title="被测程序 GCC 编译优化等级"
-            @change="emit('set-victim-opt', ($event.target as HTMLSelectElement).value)"
-          >
-            <option value="-O0">GCC -O0</option>
-            <option value="-O1">GCC -O1</option>
-            <option value="-O2">GCC -O2</option>
-            <option value="-O3">GCC -O3</option>
-          </select>
           <button type="button" class="ghost-act" @click="emit('update:hubNode', 'rig')">
-            ← 返回实验台
+            ← 返回
           </button>
         </div>
       </header>
@@ -1022,23 +1011,22 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           v-model="victimSearch"
           type="text"
           class="duo-search-inp"
-          placeholder="搜索合成程序或真实程序名称、访存特征、敏感硬件资源（如：合成、跨行、TLB、指针、滑窗、图遍历）..."
+          placeholder="搜索程序名称或影响资源（如：跨行、TLB、指针、滑窗、图遍历）..."
         />
         <button type="button" class="duo-pill-btn" @click="emit('edit-program-code')">
-          对照编辑源码 →
+          源码编辑器
         </button>
       </div>
 
-      <!-- 简洁统一列表：不预铺大图，点击行选中，按需展开论文级代码块 + Fig.1 控制流与缓存块复用结构图 -->
+      <!-- 单行极简列表：灰色说明全部收起，鼠标指向显示概括提示，点「结构图 ▸」或 Alt+E 展开论文代码块与控制流图 -->
       <div class="victim-list-wrap">
-        <!-- 分组一：合成程序列表 (8项微基准受控程序) -->
+        <!-- 分组一：合成程序列表 -->
         <div
           v-if="(victimGalleryTab === 'all' || victimGalleryTab === 'synthetic') && filteredSyntheticPrograms.length > 0"
           class="vlist-group"
         >
           <div class="vlist-group-hd">
-            <strong>合成程序（受控微基准 · {{ filteredSyntheticPrograms.length }} 项）</strong>
-            <span>单变量精准控制工作集、步长与读写方式，适合定性/定量剥离单类共享资源延迟</span>
+            <strong>合成程序 ({{ filteredSyntheticPrograms.length }})</strong>
           </div>
 
           <div class="vlist-rows">
@@ -1050,6 +1038,7 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
                 selected: isSyntheticItemSelected(pb.key),
                 expanded: !!expandedCardRemarks[`syn:${pb.key}`],
               }"
+              :data-hover-tip="expandedCardRemarks[`syn:${pb.key}`] ? '' : `${pb.name}\n${pb.desc}`"
               @mouseenter="hoveredCardKey = `syn:${pb.key}`"
               @mouseleave="hoveredCardKey = null"
             >
@@ -1058,19 +1047,16 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
                   {{ isSyntheticItemSelected(pb.key) ? '✓' : '' }}
                 </span>
 
-                <div class="vli-title-col">
-                  <div class="vli-name-line">
-                    <strong class="vli-name">{{ pb.name }}</strong>
-                    <span class="vli-kind-tag synth">合成程序</span>
-                    <span class="vli-spec-pill">
-                      {{
-                        isSyntheticItemSelected(pb.key)
-                          ? `${victim.working_set_kb} KiB · 步长 ${victim.stride_bytes || 64}B`
-                          : `默认 ${syntheticDefaultSpec(pb.key).wsDefault} KiB · 步长 ${syntheticDefaultSpec(pb.key).strideDefault}B`
-                      }}
-                    </span>
-                  </div>
-                  <span class="vli-desc">{{ pb.desc }}</span>
+                <div class="vli-name-line">
+                  <strong class="vli-name">{{ pb.name }}</strong>
+                  <span class="vli-kind-tag synth">合成</span>
+                  <span class="vli-spec-pill">
+                    {{
+                      isSyntheticItemSelected(pb.key)
+                        ? `${victim.working_set_kb}K · +${victim.stride_bytes || 64}B`
+                        : `${syntheticDefaultSpec(pb.key).wsDefault}K · +${syntheticDefaultSpec(pb.key).strideDefault}B`
+                    }}
+                  </span>
                 </div>
 
                 <div class="vli-res-col">
@@ -1082,27 +1068,27 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
                     type="button"
                     class="vli-cfg-btn"
                     :class="{ open: !!expandedCardRemarks[`syn:${pb.key}`] }"
-                    title="展开或收起论文级 C 代码块与循环控制流结构图 (Alt+E)"
+                    title="展开代码与控制流结构图 (Alt+E)"
                     @click="toggleRemark(`syn:${pb.key}`)"
                   >
-                    {{ expandedCardRemarks[`syn:${pb.key}`] ? '收起结构图 ▾' : '代码结构图 ▸' }}
+                    {{ expandedCardRemarks[`syn:${pb.key}`] ? '收起 ▾' : '结构图 ▸' }}
                   </button>
                   <button
                     type="button"
                     class="vli-edit-btn"
-                    title="将该合成程序载入被测核并打开源码编辑器自定义修改"
+                    title="编辑源码"
                     @click="emit('pick-victim-synthetic', pb.key); emit('inspect-core-code', victimCid)"
                   >
-                    改代码
+                    编辑
                   </button>
                 </div>
               </div>
 
-              <!-- 按需展开：论文级带 U_x / b_i 标注代码块 + Fig. 1 控制流与数据块复用结构图 -->
               <VictimCodeCfgDrawer
                 v-if="expandedCardRemarks[`syn:${pb.key}`]"
                 :uid-key="`syn-${pb.key}`"
                 :program-title="pb.name"
+                :program-desc="pb.desc"
                 :is-synthetic="true"
                 :synthetic-kind="pb.key"
                 :working-set-kb="isSyntheticItemSelected(pb.key) ? victim.working_set_kb : syntheticDefaultSpec(pb.key).wsDefault"
@@ -1120,14 +1106,13 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           </div>
         </div>
 
-        <!-- 分组二：真实测试程序列表 (业务算法与基准库) -->
+        <!-- 分组二：真实测试程序列表 -->
         <div
           v-if="(victimGalleryTab === 'all' || victimGalleryTab === 'real') && filteredRealPrograms.length > 0"
           class="vlist-group"
         >
           <div class="vlist-group-hd">
-            <strong>真实测试程序（业务与算法基准库 · {{ filteredRealPrograms.length }} 项）</strong>
-            <span>包含图像滑窗、矩阵运算、图遍历、页表散列等真实 C 程序，支持 @param 标签扩展参数</span>
+            <strong>真实程序 ({{ filteredRealPrograms.length }})</strong>
           </div>
 
           <div class="vlist-rows">
@@ -1139,6 +1124,7 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
                 selected: isVictimProgramSelected(lp),
                 expanded: !!expandedCardRemarks[`vp:${lp.key}`],
               }"
+              :data-hover-tip="expandedCardRemarks[`vp:${lp.key}`] ? '' : `${lp.name}\n${lp.description || ''}`"
               @mouseenter="hoveredCardKey = `vp:${lp.key}`"
               @mouseleave="hoveredCardKey = null"
             >
@@ -1147,18 +1133,15 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
                   {{ isVictimProgramSelected(lp) ? '✓' : '' }}
                 </span>
 
-                <div class="vli-title-col">
-                  <div class="vli-name-line">
-                    <strong class="vli-name">{{ lp.name.split(' ')[0] }}</strong>
-                    <span class="vli-kind-tag real">真实程序</span>
-                    <span class="vli-spec-pill">
-                      {{ lp.working_set_kb }} KiB · {{ lp.default_iters || 4 }} 次迭代
-                    </span>
-                    <span v-if="lp.compat?.run_status === 'verified'" class="vli-verified-tag">
-                      ✓ 已实板验证
-                    </span>
-                  </div>
-                  <span class="vli-desc">{{ lp.description || lp.name }}</span>
+                <div class="vli-name-line">
+                  <strong class="vli-name">{{ lp.name.split(' ')[0] }}</strong>
+                  <span class="vli-kind-tag real">真实</span>
+                  <span class="vli-spec-pill">
+                    {{ lp.working_set_kb }}K · {{ lp.default_iters || 4 }}轮
+                  </span>
+                  <span v-if="lp.compat?.run_status === 'verified'" class="vli-verified-tag">
+                    ✓ 已实测
+                  </span>
                 </div>
 
                 <div class="vli-res-col">
@@ -1176,27 +1159,27 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
                     type="button"
                     class="vli-cfg-btn"
                     :class="{ open: !!expandedCardRemarks[`vp:${lp.key}`] }"
-                    title="展开或收起论文级 C 代码块与循环控制流结构图 (Alt+E)"
+                    title="展开代码与控制流结构图 (Alt+E)"
                     @click="toggleRemark(`vp:${lp.key}`)"
                   >
-                    {{ expandedCardRemarks[`vp:${lp.key}`] ? '收起结构图 ▾' : '代码结构图 ▸' }}
+                    {{ expandedCardRemarks[`vp:${lp.key}`] ? '收起 ▾' : '结构图 ▸' }}
                   </button>
                   <button
                     type="button"
                     class="vli-edit-btn"
-                    title="打开左右对照源码编辑器修改此程序或添加 @param 参数标签"
+                    title="编辑源码"
                     @click="emit('edit-program-code', lp.key)"
                   >
-                    改代码
+                    编辑
                   </button>
                 </div>
               </div>
 
-              <!-- 按需展开：真实 C 程序的论文级代码块 + Fig. 1 控制流与缓存块复用结构图 -->
               <VictimCodeCfgDrawer
                 v-if="expandedCardRemarks[`vp:${lp.key}`]"
                 :uid-key="`real-${lp.key}`"
                 :program-title="lp.name.split(' ')[0]"
+                :program-desc="lp.description || lp.name"
                 :is-synthetic="false"
                 :c-code="lp.c_code || ''"
                 :working-set-kb="isVictimProgramSelected(lp) ? victim.working_set_kb : lp.working_set_kb"
@@ -1213,20 +1196,17 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
       </div>
     </section>
 
-    <!-- ==================== 节点 ③：干扰负载选择与逐核参数微调（TLB跨页/缓存写入/DRAM跨行等具体干扰负载归口于此） ==================== -->
+    <!-- ==================== 并列选配页：干扰配置 ==================== -->
     <section v-else class="duo-center-container">
       <header class="duo-hero-head">
-        <div>
-          <h1>选择具体干扰负载与逐核参数</h1>
-          <p>在这里指定干扰核具体注入哪类共享资源负载（如缓存写入、DRAM 跨行、TLB 跨页表访问）及各核参数</p>
-        </div>
+        <h1>并发干扰配置</h1>
         <div class="duo-pill-tabs">
-          <button type="button" @click="handleToggleSoloOrCorun('solo')">无干扰单核基线</button>
-          <button type="button" @click="emit('apply-role-template', 'std_1v3i')">1被测+3干扰</button>
-          <button type="button" @click="emit('apply-role-template', 'unsat_1v1i')">1+1单核干扰</button>
-          <button type="button" @click="emit('apply-role-template', 'swap_v_i')">⇄ 角色互换</button>
+          <button type="button" @click="handleToggleSoloOrCorun('solo')">无干扰</button>
+          <button type="button" @click="emit('apply-role-template', 'std_1v3i')">1+3满核</button>
+          <button type="button" @click="emit('apply-role-template', 'unsat_1v1i')">1+1单核</button>
+          <button type="button" @click="emit('apply-role-template', 'swap_v_i')">⇄ 换核</button>
           <button type="button" class="ghost-act" @click="emit('update:hubNode', 'rig')">
-            ← 返回实验台
+            ← 返回
           </button>
         </div>
       </header>
@@ -1678,21 +1658,26 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
 }
 .rfc-body {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .rfc-body strong {
-  font-size: 14.8px;
+  font-size: 14.6px;
   font-weight: 800;
   color: var(--rvs-text-main);
 }
-.rfc-body span {
-  font-size: 12px;
+.rfc-pill-meta {
+  font-size: 11.2px;
+  font-weight: 600;
   color: var(--rvs-text-muted);
-  line-height: 1.45;
+  background: var(--rvs-bg-sub);
+  padding: 2px 8px;
+  border-radius: 999px;
 }
 .rfc-actions {
+  margin-top: auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1758,8 +1743,24 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
 .rlp-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
+}
+.rlp-more-btn {
+  border: 1px solid var(--rvs-border);
+  background: var(--rvs-bg-sub);
+  color: var(--rvs-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 11px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.rlp-more-btn:hover,
+.rlp-more-btn.open {
+  border-color: var(--rvs-accent-bright);
+  background: var(--rvs-accent-soft);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
 }
 
 .rig-quick-jumps {
@@ -2077,7 +2078,7 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
   background: var(--rvs-bg-panel);
   border: 1.5px solid var(--rvs-border);
   border-radius: 10px;
-  padding: 10px 14px;
+  padding: 8px 13px;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 .vlist-item:hover {
@@ -2098,17 +2099,12 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
     flex-wrap: wrap;
   }
 }
-.vli-title-col {
-  flex: 1;
-  min-width: 220px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
 .vli-name-line {
+  flex: 1;
+  min-width: 200px;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .vli-name {

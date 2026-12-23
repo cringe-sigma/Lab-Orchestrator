@@ -14,6 +14,7 @@ const props = withDefaults(
   defineProps<{
     uidKey: string
     programTitle: string
+    programDesc?: string
     isSynthetic?: boolean
     syntheticKind?: string
     cCode?: string
@@ -27,6 +28,7 @@ const props = withDefaults(
     tagValues?: Record<string, number | string> | null
   }>(),
   {
+    programDesc: '',
     isSynthetic: false,
     syntheticKind: 'cache',
     cCode: '',
@@ -436,9 +438,11 @@ function onParamInput(
 
 <template>
   <div class="vcd-drawer" @click.stop>
-    <!-- 合成程序专属：内联单行参数速调条（修改后左侧代码块与右侧控制流图同步刷新） -->
+    <p v-if="programDesc" class="vcd-desc-note">{{ programDesc }}</p>
+
+    <!-- 合成程序专属：内联单行参数速调条 -->
     <div v-if="isSynthetic" class="vcd-synth-bar">
-      <span class="vsb-tag">合成程序参数（实时联动下方代码块与控制流图）</span>
+      <span class="vsb-tag">参数调节</span>
       <div class="vsb-fields">
         <label>
           <span>工作集(KiB)</span>
@@ -509,7 +513,7 @@ function onParamInput(
             <strong>核心访存循环与基本块映射</strong>
           </div>
           <button type="button" class="vph-edit-link" @click="emit('edit-code')">
-            打开对照编辑器 →
+            编辑源码 →
           </button>
         </div>
 
@@ -576,7 +580,7 @@ function onParamInput(
 
         <!-- 访存数据块基址颜色图例（同色 = 访问同一缓存数据块组 ω_i） -->
         <div v-if="parsedCfg.addressGroups.length > 0" class="vcd-omega-strip">
-          <span class="vos-lbl">同色同数据组 (悬停联动高亮)：</span>
+          <span class="vos-lbl">数据块组：</span>
           <span
             v-for="ag in parsedCfg.addressGroups"
             :key="ag.omegaId"
@@ -790,8 +794,14 @@ function onParamInput(
   border-top: 1px dashed var(--rvs-border-strong);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   cursor: default;
+}
+.vcd-desc-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--rvs-text-muted);
+  line-height: 1.45;
 }
 
 .vcd-synth-bar {
