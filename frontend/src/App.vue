@@ -76,6 +76,9 @@ watch(
   () => route.fullPath,
   () => {
     closeSettingsMenu()
+    if (typeof window !== 'undefined' && window.innerWidth <= 860) {
+      sidebarCollapsed.value = true
+    }
   },
 )
 
@@ -104,6 +107,7 @@ function detectAutoMobileViewport(): boolean {
 }
 
 const isMobileViewport = ref(detectAutoMobileViewport())
+const isNarrowDrawerViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 860 : false)
 const savedViewMode =
   typeof sessionStorage !== 'undefined'
     ? (sessionStorage.getItem('lo_view_mode') as 'auto' | 'mobile' | 'desktop' | null)
@@ -113,6 +117,11 @@ const viewModeOverride = ref<'auto' | 'mobile' | 'desktop'>(savedViewMode || 'au
 function updateViewportFlag() {
   if (typeof window !== 'undefined') {
     isMobileViewport.value = detectAutoMobileViewport()
+    const nowNarrow = window.innerWidth <= 860
+    if (nowNarrow !== isNarrowDrawerViewport.value) {
+      isNarrowDrawerViewport.value = nowNarrow
+      sidebarCollapsed.value = nowNarrow
+    }
   }
 }
 
@@ -136,7 +145,7 @@ const useMobileConsole = computed(() => {
 
 onMounted(() => {
   updateViewportFlag()
-  if (isMobileViewport.value) {
+  if (isMobileViewport.value || (typeof window !== 'undefined' && window.innerWidth <= 860)) {
     sidebarCollapsed.value = true
   }
   window.addEventListener('resize', updateViewportFlag)
@@ -643,6 +652,11 @@ const activeBreadcrumb = computed(() => {
 
     <!-- 主体：左侧清爽分组导航 + 右侧宽敞低眩光实验工作区 -->
     <div class="rvs-body" :class="{ 'no-sidebar': !user.isLoggedIn || sidebarCollapsed }">
+      <div
+        v-if="user.isLoggedIn && !sidebarCollapsed"
+        class="rvs-drawer-backdrop"
+        @click="sidebarCollapsed = true"
+      ></div>
       <aside v-if="user.isLoggedIn && !sidebarCollapsed" class="rvs-sidebar duo-rail">
         <nav class="duo-nav-list">
           <div
@@ -1311,12 +1325,32 @@ body {
   padding: var(--rvs-page-pad, 20px 24px 36px 24px);
 }
 
-@media (max-width: 820px) {
+.rvs-drawer-backdrop {
+  display: none;
+}
+
+@media (max-width: 1080px) and (min-width: 861px) {
+  .rvs-body {
+    grid-template-columns: 178px 1fr;
+  }
+  .rvs-body.no-sidebar {
+    grid-template-columns: 1fr;
+  }
+  .rvs-sidebar.duo-rail {
+    padding: 12px 8px;
+  }
+  .duo-nav-link {
+    padding: 9px 8px;
+    gap: 8px;
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 860px) {
   .rvs-topbar {
-    height: auto;
+    height: 44px;
     min-height: 44px;
-    padding: 6px 10px;
-    flex-wrap: wrap;
+    padding: 0 10px;
     gap: 6px;
   }
   .tb-sep,
@@ -1324,14 +1358,27 @@ body {
   .hide-on-narrow {
     display: none !important;
   }
-  .rvs-body {
+  .rvs-body,
+  .rvs-body.no-sidebar {
     grid-template-columns: 1fr;
   }
-  .rvs-sidebar {
-    position: static;
-    height: auto;
-    border-right: none;
-    border-bottom: 1px solid #cfd8e1;
+  .rvs-drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 44px 0 0 0;
+    background: rgba(15, 23, 42, 0.24);
+    z-index: 510;
+  }
+  .rvs-sidebar.duo-rail {
+    position: fixed;
+    left: 0;
+    top: 44px;
+    width: 224px;
+    height: calc(100vh - 44px);
+    z-index: 520;
+    border-right: 1px solid var(--rvs-border);
+    border-bottom: none;
+    box-shadow: 10px 0 28px rgba(15, 23, 42, 0.16);
   }
   .rvs-content-inner {
     padding: 12px 12px 28px 12px;
@@ -1521,21 +1568,7 @@ details.rvs-fold[open] > summary::before {
   padding: 14px 16px;
 }
 
-@media (max-width: 1024px) {
-  .rvs-body {
-    grid-template-columns: 1fr;
-  }
-  .rvs-sidebar {
-    position: static;
-    height: auto;
-    border-right: none;
-    border-bottom: 1px solid #cfd6e0;
-  }
-  .sb-tree {
-    flex-direction: row;
-    flex-wrap: wrap;
-  }
-}
+/* 已统一由上方 1080px / 860px 响应式布局接管，禁止窄屏下侧栏撑满 100vh 顶走主工作区 */
 
 /* 暗夜示波器主题全局面板与表单适配，避免子页面局部白底刺眼 */
 html[data-lab-dark='1'] .card,
