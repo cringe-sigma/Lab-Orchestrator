@@ -92,23 +92,85 @@ export const authApi = {
 }
 
 // ===== Boards & Auto-Discovery =====
+export interface BoardMemoryCoreDetail {
+  core_id: number
+  uarch: string
+  l1i_kb: number
+  l1d_kb: number
+  private_l2_kb: number
+}
+
+export interface BoardMemoryTopology {
+  profile_id: string
+  board_model: string
+  soc_name: string
+  isa_arch: string
+  uarch: string
+  has_mmu: boolean
+  is_heterogeneous: boolean
+  cpu_cores: number
+  freq_mhz: number
+  max_freq_mhz: number
+  numa_nodes: number
+  l1i_kb: number
+  l1i_ways: number
+  l1d_kb: number
+  l1d_ways: number
+  line_size_b: number
+  has_private_l2: boolean
+  private_l2_kb: number
+  private_l2_ways: number
+  llc_level: 'L2' | 'L3' | 'SRAM' | string
+  llc_kb: number
+  llc_ways: number
+  llc_sets: number
+  llc_shared_scope: string
+  page_size_b: number
+  hugepage_kb: number
+  l1_tlb_spec: string
+  l2_tlb_spec: string
+  interconnect_name: string
+  coherency_protocol: string
+  dram_total_mb: number
+  dram_type: string
+  dram_geometry: string
+  cores: BoardMemoryCoreDetail[]
+  provenance?: Record<string, 'probed' | 'datasheet' | 'override' | 'default' | string>
+  stats?: {
+    probed_count: number
+    datasheet_count: number
+    override_count: number
+    default_count: number
+    total_fields: number
+    completion_pct: number
+    mode_label: string
+  }
+}
+
 export interface BoardHwInfo {
   hostname?: string
   model?: string
+  soc_compatible?: string
   arch?: string
   kernel?: string
   is_rt_kernel?: boolean
   cpu_cores?: number
   cpu_name?: string
   llc_kb?: number
+  page_size_b?: number
+  hugepage_kb?: number
+  numa_nodes?: number
   governor?: string
   freq_mhz?: number
+  max_freq_mhz?: number
   temp_c?: number
   mem_total_mb?: number
   mem_avail_mb?: number
   shm_total_mb?: number
   shm_avail_mb?: number
   load_avg?: string
+  memory_topology?: BoardMemoryTopology
+  memory_topology_overrides?: Record<string, any>
   polling_paused_for_lock?: boolean
   retry_halted?: boolean
   last_error?: string
@@ -128,6 +190,7 @@ export interface LanDeviceCandidate {
   suggested_user: string
   has_local_key: boolean
   already_managed: boolean
+  inferred_topology?: BoardMemoryTopology
 }
 
 export interface LocalSerialCandidate {
@@ -141,6 +204,7 @@ export interface LocalSerialCandidate {
   suggested_baud: number
   suggested_name: string
   already_managed: boolean
+  inferred_topology?: BoardMemoryTopology
 }
 
 export interface LocalBoardDiscoveryResult {
@@ -222,6 +286,8 @@ export const boardApi = {
   create: (data: BoardCreatePayload) => api.post<BoardData>('/boards/', data),
   update: (id: number, data: BoardUpdatePayload) => api.put<BoardData>(`/boards/${id}`, data),
   check: (id: number) => api.post<BoardData>(`/boards/${id}/check`),
+  saveTopologyOverrides: (id: number, overrides: Record<string, any>, reset = false) =>
+    api.patch<BoardData>(`/boards/${id}/topology-overrides`, { overrides, reset }),
   syncSsh: (probe = true) =>
     api.post<{
       sync: { added: number; updated: number; total_config_hosts: number }

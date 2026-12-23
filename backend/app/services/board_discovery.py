@@ -78,26 +78,53 @@ COMMON_MDNS_BOARD_HOSTS: tuple[tuple[str, str, str], ...] = (
 # 本机常见 QEMU / WSL / SSH 隧道映射端口
 LOCAL_FORWARDED_SSH_PORTS: tuple[int, ...] = (2222, 2200, 2223, 22022, 10022)
 
-# 单次只读 SSH 复合遥测脚本（零副作用、免 PMU、免 root，< 150ms 返回）
+# 单次只读 SSH 复合遥测与存储层次探测脚本（零副作用、免 PMU、免 root，< 150ms 返回）
 TELEMETRY_PROBE_SCRIPT = (
     "export LC_ALL=C; "
     "echo \"__HOST__=$(hostname 2>/dev/null)\"; "
     "echo \"__ARCH__=$(uname -m 2>/dev/null)\"; "
     "echo \"__KERNEL__=$(uname -r 2>/dev/null)\"; "
-    "echo \"__CORES__=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null)\"; "
+    "NC=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null); "
+    "echo \"__CORES__=$NC\"; "
     "MODEL=$(tr -d '\\0' </proc/device-tree/model 2>/dev/null); "
     "[ -z \"$MODEL\" ] && MODEL=$(grep -m1 -E 'Model|model name|Hardware' /proc/cpuinfo 2>/dev/null | cut -d: -f2-); "
     "echo \"__MODEL__=$MODEL\"; "
+    "COMPAT=$(tr '\\0' ',' </proc/device-tree/compatible 2>/dev/null); "
+    "echo \"__SOC_COMPAT__=$COMPAT\"; "
     "CPU_NAME=$(lscpu 2>/dev/null | grep -m1 'Model name:' | cut -d: -f2-); "
     "echo \"__CPUNAME__=$CPU_NAME\"; "
     "GOV=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null); "
     "echo \"__GOV__=$GOV\"; "
     "FREQ=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null); "
     "echo \"__FREQ__=$FREQ\"; "
+    "MAXF=$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null); "
+    "echo \"__MAXFREQ__=$MAXF\"; "
     "TEMP=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); "
     "echo \"__TEMP__=$TEMP\"; "
     "LLC=$(cat /sys/devices/system/cpu/cpu0/cache/index3/size /sys/devices/system/cpu/cpu0/cache/index2/size 2>/dev/null | head -n1); "
     "echo \"__LLC__=$LLC\"; "
+    "echo \"__PAGESIZE__=$(getconf PAGESIZE 2>/dev/null)\"; "
+    "echo \"__HUGEPAGE_KB__=$(awk '/Hugepagesize/{print $2}' /proc/meminfo 2>/dev/null)\"; "
+    "echo \"__NUMA_NODES__=$(ls -d /sys/devices/system/node/node[0-9]* 2>/dev/null | wc -l | tr -d ' ')\"; "
+    "echo \"__GETCONF_CACHE__=$(getconf LEVEL1_ICACHE_SIZE 2>/dev/null)|$(getconf LEVEL1_ICACHE_ASSOC 2>/dev/null)|$(getconf LEVEL1_ICACHE_LINESIZE 2>/dev/null)|$(getconf LEVEL1_DCACHE_SIZE 2>/dev/null)|$(getconf LEVEL1_DCACHE_ASSOC 2>/dev/null)|$(getconf LEVEL1_DCACHE_LINESIZE 2>/dev/null)|$(getconf LEVEL2_CACHE_SIZE 2>/dev/null)|$(getconf LEVEL2_CACHE_ASSOC 2>/dev/null)|$(getconf LEVEL2_CACHE_LINESIZE 2>/dev/null)|$(getconf LEVEL3_CACHE_SIZE 2>/dev/null)|$(getconf LEVEL3_CACHE_ASSOC 2>/dev/null)|$(getconf LEVEL3_CACHE_LINESIZE 2>/dev/null)\"; "
+    "LSCPU_C=$(lscpu 2>/dev/null | grep -E 'L1d cache:|L1i cache:|L2 cache:|L3 cache:' | tr '\\n' ';'); "
+    "echo \"__LSCPU_CACHE__=$LSCPU_C\"; "
+    "DT_IC=$(od -An -tu4 --endian=big /proc/device-tree/cpus/cpu@0/i-cache-size 2>/dev/null | tr -d ' '); "
+    "DT_DC=$(od -An -tu4 --endian=big /proc/device-tree/cpus/cpu@0/d-cache-size 2>/dev/null | tr -d ' '); "
+    "DT_LS=$(od -An -tu4 --endian=big /proc/device-tree/cpus/cpu@0/d-cache-line-size 2>/dev/null | tr -d ' '); "
+    "echo \"__DT_L1__=${DT_IC}|${DT_DC}|${DT_LS}\"; "
+    "CPUPARTS=$(awk -F: '/^processor/{p=$2+0;seen=1} /^CPU implementer/{gsub(/[ \\t]/,\"\",$2);imp[p]=$2} /^CPU part/{gsub(/[ \\t]/,\"\",$2);prt[p]=$2} /^model name/{sub(/^[ \\t]+/,\"\",$2);mn[p]=$2} END{if(seen){for(i=0;i<64;i++) if((i in prt)||(i in mn)) printf \"%d|%s|%s|%s;\",i,imp[i],prt[i],mn[i]}}' /proc/cpuinfo 2>/dev/null); "
+    "echo \"__CPU_PARTS__=$CPUPARTS\"; "
+    "LASTC=$(( ${NC:-1} > 1 ? ${NC:-1} - 1 : 0 )); "
+    "for ci in 0 $LASTC; do "
+    "  cdir=/sys/devices/system/cpu/cpu${ci}/cache; "
+    "  [ -d \"$cdir\" ] || continue; "
+    "  for d in \"$cdir\"/index[0-9]*; do "
+    "    [ -d \"$d\" ] || continue; "
+    "    echo \"__CACHEIDX__=cpu${ci}|$(basename \"$d\")|$(cat \"$d/level\" 2>/dev/null)|$(cat \"$d/type\" 2>/dev/null)|$(cat \"$d/size\" 2>/dev/null)|$(cat \"$d/ways_of_associativity\" 2>/dev/null)|$(cat \"$d/coherency_line_size\" 2>/dev/null)|$(cat \"$d/shared_cpu_list\" 2>/dev/null)|$(cat \"$d/number_of_sets\" 2>/dev/null)\"; "
+    "  done; "
+    "  [ \"$LASTC\" = \"0\" ] && break; "
+    "done; "
     "MEM=$(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{print t,a}' /proc/meminfo 2>/dev/null); "
     "echo \"__MEM__=$MEM\"; "
     "SHM=$(df -Pm /dev/shm 2>/dev/null | awk 'NR==2{print $2,$4}'); "
@@ -302,30 +329,792 @@ async def sync_ssh_config_boards(db: AsyncSession, restore_deleted: bool = False
 # ================================================================
 
 
+# ARM MIDR CPU Part -> 微架构技术参考手册 (TRM) 存储层次默认规格库
+ARM_CPU_PART_SPECS: dict[str, dict[str, Any]] = {
+    "0xd03": {
+        "uarch": "Cortex-A53",
+        "l1i_kb": 32,
+        "l1i_ways": 2,
+        "l1d_kb": 32,
+        "l1d_ways": 4,
+        "line_size_b": 64,
+        "private_l2_kb": 0,
+        "private_l2_ways": 0,
+        "llc_level": "L2",
+        "llc_kb": 512,
+        "llc_ways": 16,
+        "l1_tlb_spec": "私有 L1 iTLB 10项 / dTLB 10项 (Micro-TLB)",
+        "l2_tlb_spec": "共享 L2 Unified TLB 512项 · 4路组相联 · 硬件 PTW",
+        "coherency_protocol": "MOESI 嗅探一致性 + 内部 L2 SCU 仲裁",
+    },
+    "0xd05": {
+        "uarch": "Cortex-A55",
+        "l1i_kb": 32,
+        "l1i_ways": 4,
+        "l1d_kb": 32,
+        "l1d_ways": 4,
+        "line_size_b": 64,
+        "private_l2_kb": 128,
+        "private_l2_ways": 4,
+        "llc_level": "L3",
+        "llc_kb": 1024,
+        "llc_ways": 16,
+        "l1_tlb_spec": "私有 L1 iTLB 16项 / dTLB 16项",
+        "l2_tlb_spec": "核内 L2 Unified TLB 1024项 · 4路组相联 · 硬件 PTW",
+        "coherency_protocol": "ARM DynamIQ DSU (MESI / AMBA CHI 一致性)",
+    },
+    "0xd07": {
+        "uarch": "Cortex-A57",
+        "l1i_kb": 48,
+        "l1i_ways": 3,
+        "l1d_kb": 32,
+        "l1d_ways": 2,
+        "line_size_b": 64,
+        "private_l2_kb": 0,
+        "private_l2_ways": 0,
+        "llc_level": "L2",
+        "llc_kb": 2048,
+        "llc_ways": 16,
+        "l1_tlb_spec": "私有 L1 iTLB 48项 / dTLB 32项",
+        "l2_tlb_spec": "共享 L2 Unified TLB 1024项 · 4路组相联 · 硬件 PTW",
+        "coherency_protocol": "MOESI 嗅探一致性 + L2 MSHR 缺失队列",
+    },
+    "0xd08": {
+        "uarch": "Cortex-A72",
+        "l1i_kb": 48,
+        "l1i_ways": 3,
+        "l1d_kb": 32,
+        "l1d_ways": 2,
+        "line_size_b": 64,
+        "private_l2_kb": 0,
+        "private_l2_ways": 0,
+        "llc_level": "L2",
+        "llc_kb": 1024,
+        "llc_ways": 16,
+        "l1_tlb_spec": "私有 L1 iTLB 48项 · L1 dTLB 32项 (全相联)",
+        "l2_tlb_spec": "核内/共享 L2 Unified TLB 1024项 · 4路组相联 · 硬件 PTW",
+        "coherency_protocol": "MOESI 嗅探一致性 + 16-entry MSHR 缺失与写回队列 (WBQ)",
+    },
+    "0xd09": {
+        "uarch": "Cortex-A73",
+        "l1i_kb": 64,
+        "l1i_ways": 4,
+        "l1d_kb": 64,
+        "l1d_ways": 4,
+        "line_size_b": 64,
+        "private_l2_kb": 0,
+        "private_l2_ways": 0,
+        "llc_level": "L2",
+        "llc_kb": 1024,
+        "llc_ways": 16,
+        "l1_tlb_spec": "私有 L1 iTLB 48项 / dTLB 48项",
+        "l2_tlb_spec": "L2 Unified TLB 1024项 · 4路组相联 · 硬件 PTW",
+        "coherency_protocol": "MOESI 嗅探一致性 + MSHR 队列",
+    },
+    "0xd0b": {
+        "uarch": "Cortex-A76",
+        "l1i_kb": 64,
+        "l1i_ways": 4,
+        "l1d_kb": 64,
+        "l1d_ways": 4,
+        "line_size_b": 64,
+        "private_l2_kb": 512,
+        "private_l2_ways": 8,
+        "llc_level": "L3",
+        "llc_kb": 2048,
+        "llc_ways": 16,
+        "l1_tlb_spec": "私有 L1 iTLB 48项 · L1 dTLB 48项",
+        "l2_tlb_spec": "L2 Unified TLB 1280项 · 5路组相联 · 双硬件 PTW",
+        "coherency_protocol": "ARM DynamIQ Shared Unit (DSU · MESI / AMBA CHI)",
+    },
+    "0xd0c": {
+        "uarch": "Neoverse-N1",
+        "l1i_kb": 64,
+        "l1i_ways": 4,
+        "l1d_kb": 64,
+        "l1d_ways": 4,
+        "line_size_b": 64,
+        "private_l2_kb": 1024,
+        "private_l2_ways": 8,
+        "llc_level": "L3",
+        "llc_kb": 4096,
+        "llc_ways": 16,
+        "l1_tlb_spec": "私有 L1 iTLB 48项 · L1 dTLB 48项",
+        "l2_tlb_spec": "L2 Unified TLB 1280项 · 5路组相联 · 硬件 PTW",
+        "coherency_protocol": "AMBA CHI 片上网格一致性互连 (CMN)",
+    },
+    "0xd41": {
+        "uarch": "Cortex-A78",
+        "l1i_kb": 64,
+        "l1i_ways": 4,
+        "l1d_kb": 64,
+        "l1d_ways": 4,
+        "line_size_b": 64,
+        "private_l2_kb": 256,
+        "private_l2_ways": 8,
+        "llc_level": "L3",
+        "llc_kb": 2048,
+        "llc_ways": 16,
+        "l1_tlb_spec": "私有 L1 iTLB 48项 · L1 dTLB 48项",
+        "l2_tlb_spec": "L2 Unified TLB 1536项 · 6路组相联 · 硬件 PTW",
+        "coherency_protocol": "ARM DynamIQ DSU + 片上一致性 Fabric",
+    },
+    "0xd42": {
+        "uarch": "Cortex-A78AE",
+        "l1i_kb": 64,
+        "l1i_ways": 4,
+        "l1d_kb": 64,
+        "l1d_ways": 4,
+        "line_size_b": 64,
+        "private_l2_kb": 256,
+        "private_l2_ways": 8,
+        "llc_level": "L3",
+        "llc_kb": 4096,
+        "llc_ways": 16,
+        "l1_tlb_spec": "私有 L1 iTLB 48项 · L1 dTLB 48项",
+        "l2_tlb_spec": "L2 Unified TLB 1536项 · 6路组相联 · 硬件 PTW",
+        "coherency_protocol": "ARM DynamIQ DSU-AE + 低延迟一致性 Fabric",
+    },
+}
+
+
+def _parse_cache_size_kb(raw: str | int | None) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw // 1024 if raw >= 4096 else (raw if raw > 0 else None)
+    s = str(raw).strip().upper()
+    if not s or s == "0":
+        return None
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*([KMGBI]*)", s)
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = m.group(2)
+    if unit.startswith("M"):
+        return int(round(val * 1024))
+    if unit.startswith("G"):
+        return int(round(val * 1024 * 1024))
+    if unit.startswith("K"):
+        return int(round(val))
+    # 纯字节数 (如 getconf / DT 返回的 32768 / 49152 / 1048576)
+    ival = int(round(val))
+    if ival >= 1024 and ival % 1024 == 0:
+        return ival // 1024
+    return ival if ival > 0 else None
+
+
+def _is_shared_cpu_list(cpu_list_str: str) -> bool:
+    s = (cpu_list_str or "").strip()
+    return ("-" in s) or ("," in s)
+
+
 def _infer_llc_kb(raw_llc: str, model: str, cpu_name: str) -> int | None:
     """解析末级缓存容量 (KiB)；若 ARM 设备树未在 sysfs 暴露 cache size 则按经典芯片型号识别"""
-    s = raw_llc.strip().upper()
-    if s:
-        m = re.match(r"^(\d+)\s*([KM])?", s)
-        if m:
-            val = int(m.group(1))
-            unit = m.group(2) or "K"
-            return val * 1024 if unit == "M" else val
+    parsed = _parse_cache_size_kb(raw_llc)
+    if parsed:
+        return parsed
 
     combined = f"{model} {cpu_name}".lower()
-    if "raspberry pi 5" in combined or "cortex-a76" in combined:
+    if "rk3588" in combined:
+        return 3072
+    if "orin" in combined or "tegra234" in combined:
+        return 4096
+    if "raspberry pi 5" in combined or "bcm2712" in combined or "cortex-a76" in combined:
         return 2048
     if "raspberry pi 4" in combined or "bcm2711" in combined or "cortex-a72" in combined:
         return 1024
-    if "raspberry pi 3" in combined or "cortex-a53" in combined:
+    if "raspberry pi 3" in combined or "bcm2837" in combined or "cortex-a53" in combined:
         return 512
     return None
 
 
+def synthesize_board_memory_topology(
+    info: dict[str, Any],
+    board_name: str = "",
+    board_type: str = "linux",
+    conn_type: str = "ssh",
+    vendor_hint: str = "",
+    description: str = "",
+) -> dict[str, Any]:
+    """融合板端实测探测 (sysfs / getconf / procfs / device-tree) 与芯片手册规格库，生成完整的硬件共享存储层次拓扑。
+    每一个关键参数均在 provenance 中明确标注来源：
+      - 'probed': 板端内核 sysfs / getconf / procfs 实测读取
+      - 'datasheet': 由探测/搜索识别出的 SoC / CPU 型号查微架构技术手册自动补全
+      - 'override': 用户在拓扑面板手动校订覆盖
+      - 'default': 通用嵌入式架构基线兜底
+    """
+    prov: dict[str, str] = {}
+
+    raw_model = str(info.get("model") or "").strip()
+    raw_compat = str(info.get("soc_compatible") or "").strip().lower()
+    raw_cpu_name = str(info.get("cpu_name") or "").strip()
+    raw_arch = str(info.get("arch") or "").strip()
+    hay = f"{raw_model} {raw_compat} {raw_cpu_name} {board_name} {vendor_hint} {description}".lower()
+
+    # 1. 判断是否为无 MMU 的 MCU / 裸机串口开发板
+    is_mcu = (
+        board_type == "mcu"
+        or any(k in hay for k in ("stm32", "st-link", "esp32", "espressif", "rp2040", "pico", "arduino", "cortex-m"))
+    )
+
+    # 2. 匹配 SoC / 板卡手册档案
+    soc_profile: dict[str, Any] = {}
+    if "bcm2712" in hay or "raspberry pi 5" in hay:
+        soc_profile = {
+            "profile_id": "bcm2712_pi5",
+            "board_model": "Raspberry Pi 5",
+            "soc_name": "Broadcom BCM2712",
+            "default_part": "0xd0b",
+            "default_cores": 4,
+            "interconnect_name": "ARM DynamIQ DSU + BCM2712 片上一致性互连",
+            "dram_type": "LPDDR4X-4267 (32-bit)",
+            "dram_geometry": "8 Banks · 每 Bank 独立行缓冲 Sense-Amp (4~8 KiB)",
+        }
+    elif "bcm2711" in hay or "raspberry pi 4" in hay or "compute module 4" in hay or "pi4" in hay:
+        soc_profile = {
+            "profile_id": "bcm2711_pi4",
+            "board_model": "Raspberry Pi 4 Model B",
+            "soc_name": "Broadcom BCM2711",
+            "default_part": "0xd08",
+            "default_cores": 4,
+            "interconnect_name": "ARM CoreLink CCI / 片上缓存一致性互连总线 & MC 队列",
+            "dram_type": "LPDDR4-3200 (32-bit)",
+            "dram_geometry": "8 Banks · 每 Bank 唯一激活行缓冲 Sense-Amp (4~8 KiB)",
+        }
+    elif "bcm2837" in hay or "raspberry pi 3" in hay or "zero 2" in hay or "raspberry pi" in hay:
+        soc_profile = {
+            "profile_id": "bcm2837_pi3",
+            "board_model": "Raspberry Pi (ARMv8 Cortex-A)",
+            "soc_name": "Broadcom BCM2837 / BCM2711",
+            "default_part": "0xd03" if ("pi 3" in hay or "zero 2" in hay or "bcm2837" in hay) else "0xd08",
+            "default_cores": 4,
+            "interconnect_name": "ARM 片上一致性互连与共享内存控制器",
+            "dram_type": "LPDDR2 / LPDDR4",
+            "dram_geometry": "8 Banks · 每 Bank 行缓冲 Sense-Amp (4~8 KiB)",
+        }
+    elif "rk3588" in hay or "orange pi 5" in hay or "rock 5" in hay or "radxa" in hay or "rockchip" in hay:
+        soc_profile = {
+            "profile_id": "rk3588_biglittle",
+            "board_model": "Rockchip RK3588 多核开发板",
+            "soc_name": "Rockchip RK3588 (4×A76 + 4×A55)",
+            "default_part": "0xd0b",
+            "little_part": "0xd05",
+            "default_cores": 8,
+            "llc_kb": 3072,
+            "interconnect_name": "ARM DynamIQ DSU (3 MiB Shared L3) + 片上 NoC 互连",
+            "dram_type": "LPDDR4X / LPDDR5 (64-bit 四通道)",
+            "dram_geometry": "16 Banks · 四通道内存控制器读写队列",
+        }
+    elif "tegra234" in hay or "orin" in hay or "jetson" in hay or "nvidia" in hay:
+        soc_profile = {
+            "profile_id": "nvidia_jetson_orin",
+            "board_model": "NVIDIA Jetson Orin / Tegra",
+            "soc_name": "NVIDIA Tegra234 (Jetson Orin)",
+            "default_part": "0xd42",
+            "default_cores": 6,
+            "llc_kb": 4096,
+            "interconnect_name": "ARM DynamIQ DSU-AE + NVIDIA 一致性 Fabric (CPU+GPU 共享内存)",
+            "dram_type": "LPDDR5 (128-bit 多通道)",
+            "dram_geometry": "16 Banks · CPU 与 GPU/DLA 共享主存控制器队列",
+        }
+    elif any(k in hay for k in ("jh7110", "visionfive", "licheepi", "milkv", "riscv", "c910", "u74")):
+        soc_profile = {
+            "profile_id": "riscv64_soc",
+            "board_model": "RISC-V 64 多核 Linux 开发板",
+            "soc_name": "RISC-V 多核 SoC (JH7110 / TH1520)",
+            "uarch": "RISC-V SiFive U74 / XuanTie C910",
+            "isa_arch": "RISC-V RV64GC",
+            "default_cores": 4,
+            "l1i_kb": 32,
+            "l1d_kb": 32,
+            "llc_level": "L2",
+            "llc_kb": 2048,
+            "llc_ways": 16,
+            "l1_tlb_spec": "私有 L1 iTLB 32项 / dTLB 32项",
+            "l2_tlb_spec": "Sv39 MMU · 共享 L2 TLB 512项 · 硬件页表遍历器 (PTW)",
+            "interconnect_name": "TileLink / AXI4 片上缓存一致性互连",
+            "coherency_protocol": "目录式缓存一致性 + MSHR 队列",
+            "dram_type": "LPDDR4 (32/64-bit)",
+            "dram_geometry": "8 Banks · 每 Bank 行缓冲 Sense-Amp (4~8 KiB)",
+        }
+    elif is_mcu:
+        if "esp32" in hay or "espressif" in hay or "cp210" in hay:
+            soc_profile = {
+                "profile_id": "mcu_esp32",
+                "board_model": "Espressif ESP32 / ESP32-S3",
+                "soc_name": "Espressif ESP32 SoC",
+                "uarch": "Xtensa LX7 / RISC-V MCU",
+                "isa_arch": "Xtensa / RV32IMC (无虚拟页表 MMU)",
+                "default_cores": 2,
+                "l1i_kb": 32,
+                "l1d_kb": 64,
+                "llc_level": "SRAM",
+                "llc_kb": 512,
+                "llc_ways": 8,
+                "l1_tlb_spec": "物理地址直映 / MPU 内存保护单元",
+                "l2_tlb_spec": "MPU 区域权限保护 + SPI Flash MMU 窗口映射",
+                "interconnect_name": "双核共享内部 SRAM 总线 & Flash Cache 仲裁器",
+                "coherency_protocol": "无硬件缓存嗅探 · 依赖自旋锁与原子指令访问共享 SRAM",
+                "dram_type": "512 KiB 片上多区 SRAM (+ 可选外部 PSRAM)",
+                "dram_geometry": "内部 IRAM/DRAM 分区 · 外部 SPI/OPI 总线队列争用",
+            }
+        elif "rp2040" in hay or "pico" in hay:
+            soc_profile = {
+                "profile_id": "mcu_rp2040",
+                "board_model": "Raspberry Pi Pico (RP2040)",
+                "soc_name": "Raspberry Pi RP2040",
+                "uarch": "Cortex-M0+",
+                "isa_arch": "ARMv6-M (MPU)",
+                "default_cores": 2,
+                "l1i_kb": 16,
+                "l1d_kb": 0,
+                "llc_level": "SRAM",
+                "llc_kb": 264,
+                "llc_ways": 2,
+                "l1_tlb_spec": "ARMv6-M MPU 物理地址直映 (无页表 TLB)",
+                "l2_tlb_spec": "16 KiB 2路 XIP Flash 共享指令缓存",
+                "interconnect_name": "AHB-Lite 全交叉总线矩阵 (CPU0 + CPU1 + DMA)",
+                "coherency_protocol": "6 个独立 32-bit SRAM Bank 条带化交织并发仲裁",
+                "dram_type": "264 KiB 片上 6-Bank SRAM + QSPI Flash",
+                "dram_geometry": "同 SRAM Bank 同周期多主访问触发 AHB 仲裁等待周期",
+            }
+        else:
+            soc_profile = {
+                "profile_id": "mcu_stm32",
+                "board_model": raw_model or board_name or "ARM Cortex-M 嵌入式串口板",
+                "soc_name": "STM32 / ARM Cortex-M MCU",
+                "uarch": "Cortex-M7 / M4",
+                "isa_arch": "ARMv7E-M (MPU)",
+                "default_cores": 1,
+                "l1i_kb": 16,
+                "l1d_kb": 16,
+                "llc_level": "SRAM",
+                "llc_kb": 512,
+                "llc_ways": 4,
+                "l1_tlb_spec": "MPU 物理内存保护单元 (无虚拟页表 TLB)",
+                "l2_tlb_spec": "ART Flash 预取加速器 + MPU 区域属性",
+                "interconnect_name": "64-bit AXI + 多层 AHB 总线矩阵 (CPU + DMA1/DMA2)",
+                "coherency_protocol": "CPU 与 DMA 并发访问同 SRAM 分区仲裁 / 需手动 Cache Clean",
+                "dram_type": "片上 DTCM/ITCM + AXI 多分区 SRAM",
+                "dram_geometry": "多 AHB 主设备争用同一 SRAM 从端口产生总线等待",
+            }
+
+    # 3. 解析 CPU 核数与逐核 Part 列表
+    probed_cores = info.get("cpu_cores")
+    if isinstance(probed_cores, int) and probed_cores > 0:
+        cpu_cores = probed_cores
+        prov["cpu_cores"] = "probed"
+    else:
+        cpu_cores = int(soc_profile.get("default_cores") or (1 if is_mcu else 4))
+        prov["cpu_cores"] = "datasheet" if soc_profile else "default"
+
+    cpu_parts_list: list[dict[str, str]] = info.get("probed_cpu_parts") or []
+    part_by_core: dict[int, str] = {}
+    name_by_core: dict[int, str] = {}
+    for item in cpu_parts_list:
+        cid = int(item.get("core", -1))
+        if cid >= 0:
+            if item.get("part"):
+                part_by_core[cid] = str(item["part"]).lower()
+            if item.get("model_name"):
+                name_by_core[cid] = str(item["model_name"]).strip()
+
+    # 推断主导微架构规格
+    primary_part = part_by_core.get(0) or soc_profile.get("default_part") or ""
+    if not primary_part:
+        for pk, spec in ARM_CPU_PART_SPECS.items():
+            if spec["uarch"].lower() in hay:
+                primary_part = pk
+                break
+
+    arm_spec = ARM_CPU_PART_SPECS.get(primary_part, {})
+
+    if raw_cpu_name:
+        primary_uarch = raw_cpu_name
+        prov["uarch"] = "probed"
+    elif part_by_core.get(0) and part_by_core[0] in ARM_CPU_PART_SPECS:
+        primary_uarch = ARM_CPU_PART_SPECS[part_by_core[0]]["uarch"]
+        prov["uarch"] = "probed"
+    elif arm_spec.get("uarch") or soc_profile.get("uarch"):
+        primary_uarch = str(arm_spec.get("uarch") or soc_profile.get("uarch"))
+        prov["uarch"] = "datasheet"
+    else:
+        primary_uarch = "x86_64 多核核心" if "x86" in raw_arch.lower() else "ARMv8-A 对称核心"
+        prov["uarch"] = "default"
+
+    if raw_model:
+        board_model = raw_model
+        prov["board_model"] = "probed"
+    elif soc_profile.get("board_model"):
+        board_model = str(soc_profile["board_model"])
+        prov["board_model"] = "datasheet"
+    else:
+        board_model = board_name or "嵌入式多核开发板"
+        prov["board_model"] = "default"
+
+    if raw_compat:
+        # 提取最具体的 SoC compatible 标识
+        soc_tokens = [t.strip() for t in raw_compat.split(",") if t.strip()]
+        soc_chip_tok = soc_tokens[-1] if soc_tokens else raw_compat
+        soc_name = soc_profile.get("soc_name") or soc_chip_tok.upper().replace(",", " / ")
+        prov["soc_name"] = "probed"
+    elif soc_profile.get("soc_name"):
+        soc_name = str(soc_profile["soc_name"])
+        prov["soc_name"] = "datasheet"
+    else:
+        soc_name = f"{primary_uarch} SoC"
+        prov["soc_name"] = "default"
+
+    isa_arch = (
+        f"ARMv8-A ({raw_arch})"
+        if raw_arch in ("aarch64", "arm64")
+        else (raw_arch if raw_arch else str(soc_profile.get("isa_arch") or "ARMv8-A (aarch64)"))
+    )
+
+    # 4. 解析实测多级缓存拓扑 (sysfs -> getconf -> device-tree -> lscpu -> datasheet)
+    sysfs_caches: list[dict[str, Any]] = info.get("probed_caches") or []
+    cpu0_caches = [c for c in sysfs_caches if c.get("cpu", "cpu0") == "cpu0"]
+    tail_caches = [c for c in sysfs_caches if c.get("cpu", "cpu0") != "cpu0"]
+    gc = info.get("probed_getconf_cache") or {}
+    dt_l1 = info.get("probed_dt_l1") or {}
+    lscpu_c = info.get("probed_lscpu_cache") or {}
+
+    def _pick_l1(cache_type: str, gc_prefix: str, dt_key: str, lscpu_key: str, ds_kb_key: str, ds_ways_key: str):
+        for c in cpu0_caches:
+            if c.get("level") == 1 and str(c.get("type", "")).lower().startswith(cache_type.lower()):
+                kb = _parse_cache_size_kb(c.get("size"))
+                if kb:
+                    ways = int(c["ways"]) if str(c.get("ways", "")).isdigit() else int(arm_spec.get(ds_ways_key) or 0)
+                    line = int(c["line_size"]) if str(c.get("line_size", "")).isdigit() else 64
+                    return kb, ways, line, "probed"
+        if gc.get(f"{gc_prefix}_kb"):
+            return (
+                int(gc[f"{gc_prefix}_kb"]),
+                int(gc.get(f"{gc_prefix}_ways") or arm_spec.get(ds_ways_key) or 0),
+                int(gc.get(f"{gc_prefix}_line") or 64),
+                "probed",
+            )
+        if dt_l1.get(dt_key):
+            return (
+                int(dt_l1[dt_key]),
+                int(arm_spec.get(ds_ways_key) or 0),
+                int(dt_l1.get("line_b") or 64),
+                "probed",
+            )
+        if lscpu_c.get(lscpu_key):
+            return (
+                int(lscpu_c[lscpu_key]),
+                int(arm_spec.get(ds_ways_key) or 0),
+                64,
+                "probed",
+            )
+        if ds_kb_key in arm_spec or ds_kb_key in soc_profile:
+            kb_val = int(arm_spec.get(ds_kb_key, soc_profile.get(ds_kb_key, 32)))
+            ways_val = int(arm_spec.get(ds_ways_key, 4))
+            return kb_val, ways_val, int(arm_spec.get("line_size_b", 64)), "datasheet"
+        return 32, 4, 64, "default"
+
+    l1i_kb, l1i_ways, line_i, src_l1i = _pick_l1("instruction", "l1i", "l1i_kb", "l1i_kb", "l1i_kb", "l1i_ways")
+    l1d_kb, l1d_ways, line_d, src_l1d = _pick_l1("data", "l1d", "l1d_kb", "l1d_kb", "l1d_kb", "l1d_ways")
+    prov["l1i_kb"] = src_l1i
+    prov["l1d_kb"] = src_l1d
+    line_size_b = line_d or line_i or 64
+    prov["line_size_b"] = "probed" if (src_l1d == "probed" or src_l1i == "probed") else ("datasheet" if arm_spec else "default")
+
+    # 解析 L2 / L3：自动区分『核内私有 L2 + 共享 L3 (如 Cortex-A76 / Pi 5 / RK3588 / Orin)』与『无私有 L2、直接共享 L2 (如 Cortex-A72 / Pi 4)』
+    l2_entry = next((c for c in cpu0_caches if c.get("level") == 2), None)
+    l3_entry = next((c for c in cpu0_caches if c.get("level") == 3), None)
+
+    private_l2_kb = 0
+    private_l2_ways = 0
+    llc_level = "SRAM" if is_mcu else "L2"
+    llc_kb = int(info.get("llc_kb") or 0)
+    llc_ways = 16
+    llc_sets = 0
+    llc_shared_scope = f"CPU 0 ~ CPU {max(0, cpu_cores - 1)} 全片共享" if cpu_cores > 1 else "单核片上独占"
+
+    if l3_entry and _parse_cache_size_kb(l3_entry.get("size")):
+        # 存在三级缓存 L3 -> L3 是共享 LLC，L2 (若存在且非全核共享) 为核私有或簇缓存
+        llc_level = "L3"
+        llc_kb = int(_parse_cache_size_kb(l3_entry.get("size")) or llc_kb or 2048)
+        llc_ways = int(l3_entry["ways"]) if str(l3_entry.get("ways", "")).isdigit() else int(arm_spec.get("llc_ways") or 16)
+        llc_sets = int(l3_entry["sets"]) if str(l3_entry.get("sets", "")).isdigit() else 0
+        if l3_entry.get("shared_cpu_list"):
+            llc_shared_scope = f"CPU {l3_entry['shared_cpu_list']} 共享 L3"
+        prov["llc_kb"] = "probed"
+        prov["llc_ways"] = "probed" if str(l3_entry.get("ways", "")).isdigit() else "datasheet"
+        if l2_entry and _parse_cache_size_kb(l2_entry.get("size")):
+            private_l2_kb = int(_parse_cache_size_kb(l2_entry.get("size")) or 0)
+            private_l2_ways = int(l2_entry["ways"]) if str(l2_entry.get("ways", "")).isdigit() else int(arm_spec.get("private_l2_ways") or 8)
+            prov["private_l2_kb"] = "probed"
+    elif l2_entry and _parse_cache_size_kb(l2_entry.get("size")):
+        l2_kb_val = int(_parse_cache_size_kb(l2_entry.get("size")) or 1024)
+        l2_is_shared = _is_shared_cpu_list(str(l2_entry.get("shared_cpu_list") or "")) or cpu_cores == 1
+        if l2_is_shared and not gc.get("l3_kb") and not lscpu_c.get("l3_kb"):
+            llc_level = "L2"
+            llc_kb = l2_kb_val
+            llc_ways = int(l2_entry["ways"]) if str(l2_entry.get("ways", "")).isdigit() else int(arm_spec.get("llc_ways") or 16)
+            llc_sets = int(l2_entry["sets"]) if str(l2_entry.get("sets", "")).isdigit() else 0
+            if l2_entry.get("shared_cpu_list"):
+                llc_shared_scope = f"CPU {l2_entry['shared_cpu_list']} 全核共享 L2"
+            prov["llc_kb"] = "probed"
+            prov["llc_ways"] = "probed" if str(l2_entry.get("ways", "")).isdigit() else "datasheet"
+            prov["private_l2_kb"] = "probed"
+        else:
+            private_l2_kb = l2_kb_val
+            private_l2_ways = int(l2_entry["ways"]) if str(l2_entry.get("ways", "")).isdigit() else 8
+            llc_level = "L3"
+            llc_kb = int(gc.get("l3_kb") or lscpu_c.get("l3_kb") or soc_profile.get("llc_kb") or arm_spec.get("llc_kb") or 2048)
+            llc_ways = int(gc.get("l3_ways") or arm_spec.get("llc_ways") or 16)
+            prov["private_l2_kb"] = "probed"
+            prov["llc_kb"] = "probed" if (gc.get("l3_kb") or lscpu_c.get("l3_kb")) else "datasheet"
+            prov["llc_ways"] = "probed" if gc.get("l3_ways") else "datasheet"
+    elif gc.get("l3_kb") or lscpu_c.get("l3_kb"):
+        llc_level = "L3"
+        llc_kb = int(gc.get("l3_kb") or lscpu_c.get("l3_kb"))
+        llc_ways = int(gc.get("l3_ways") or arm_spec.get("llc_ways") or 16)
+        private_l2_kb = int(gc.get("l2_kb") or lscpu_c.get("l2_kb") or arm_spec.get("private_l2_kb") or 0)
+        private_l2_ways = int(gc.get("l2_ways") or arm_spec.get("private_l2_ways") or 8)
+        prov["llc_kb"] = "probed"
+        prov["llc_ways"] = "probed" if gc.get("l3_ways") else "datasheet"
+        prov["private_l2_kb"] = "probed" if (gc.get("l2_kb") or lscpu_c.get("l2_kb")) else "datasheet"
+    elif gc.get("l2_kb") or lscpu_c.get("l2_kb"):
+        llc_level = "L2"
+        llc_kb = int(gc.get("l2_kb") or lscpu_c.get("l2_kb"))
+        llc_ways = int(gc.get("l2_ways") or arm_spec.get("llc_ways") or 16)
+        prov["llc_kb"] = "probed"
+        prov["llc_ways"] = "probed" if gc.get("l2_ways") else "datasheet"
+        prov["private_l2_kb"] = "probed"
+    else:
+        llc_level = str(soc_profile.get("llc_level") or arm_spec.get("llc_level") or ("SRAM" if is_mcu else "L2"))
+        llc_kb = int(soc_profile.get("llc_kb") or arm_spec.get("llc_kb") or llc_kb or 1024)
+        llc_ways = int(soc_profile.get("llc_ways") or arm_spec.get("llc_ways") or 16)
+        private_l2_kb = int(arm_spec.get("private_l2_kb") or 0)
+        private_l2_ways = int(arm_spec.get("private_l2_ways") or 0)
+        src_fb = "datasheet" if (soc_profile or arm_spec) else "default"
+        prov["llc_kb"] = src_fb
+        prov["llc_ways"] = src_fb
+        prov["private_l2_kb"] = src_fb
+
+    # 5. 页大小、TLB、互连总线与 DRAM 规格
+    if is_mcu:
+        page_size_b = 0
+        prov["page_size_b"] = "datasheet"
+    elif isinstance(info.get("page_size_b"), int) and info["page_size_b"] > 0:
+        page_size_b = int(info["page_size_b"])
+        prov["page_size_b"] = "probed"
+    else:
+        page_size_b = 16384 if ("bcm2712" in hay or "raspberry pi 5" in hay) else 4096
+        prov["page_size_b"] = "datasheet" if soc_profile else "default"
+
+    hugepage_kb = int(info.get("hugepage_kb") or (2048 if page_size_b == 4096 else 32768 if page_size_b == 16384 else 0))
+    numa_nodes = int(info.get("numa_nodes") or 1)
+
+    l1_tlb_spec = str(arm_spec.get("l1_tlb_spec") or soc_profile.get("l1_tlb_spec") or "私有 L1 iTLB / L1 dTLB")
+    l2_tlb_spec = str(
+        arm_spec.get("l2_tlb_spec")
+        or soc_profile.get("l2_tlb_spec")
+        or f"{page_size_b // 1024}KiB 页映射 · 共享二级 TLB · 硬件页表遍历器 (PTW)"
+    )
+    prov["l2_tlb_spec"] = "datasheet" if (arm_spec or soc_profile) else "default"
+
+    interconnect_name = str(
+        soc_profile.get("interconnect_name")
+        or "片上缓存一致性互连总线 & 内存控制器队列"
+    )
+    coherency_protocol = str(
+        arm_spec.get("coherency_protocol")
+        or soc_profile.get("coherency_protocol")
+        or "MOESI 嗅探一致性 + 脏行写回队列 (WBQ) + 读写切换仲裁"
+    )
+    prov["coherency_protocol"] = "datasheet" if (arm_spec or soc_profile) else "default"
+
+    dram_total_mb = int(info.get("mem_total_mb") or 0)
+    prov["dram_total_mb"] = "probed" if dram_total_mb > 0 else ("datasheet" if is_mcu else "default")
+    dram_type = str(soc_profile.get("dram_type") or ("片上 SRAM" if is_mcu else "LPDDR4 / DDR4 SDRAM"))
+    dram_geometry = str(
+        soc_profile.get("dram_geometry")
+        or "多 Bank 并行 · 每 Bank 唯一激活行缓冲 Sense-Amp (4~8 KiB)"
+    )
+    prov["dram_type"] = "datasheet" if soc_profile else "default"
+
+    # 6. 构建逐核微架构明细（支持同构多核及 RK3588 等大小核异构拓扑）
+    distinct_parts = {p for p in part_by_core.values() if p}
+    is_heterogeneous = len(distinct_parts) > 1 or bool(soc_profile.get("little_part") and not distinct_parts)
+    tail_l1i = None
+    tail_l1d = None
+    tail_l2 = None
+    for c in tail_caches:
+        if c.get("level") == 1 and str(c.get("type", "")).lower().startswith("instruction"):
+            tail_l1i = _parse_cache_size_kb(c.get("size"))
+        elif c.get("level") == 1 and str(c.get("type", "")).lower().startswith("data"):
+            tail_l1d = _parse_cache_size_kb(c.get("size"))
+        elif c.get("level") == 2 and not _is_shared_cpu_list(str(c.get("shared_cpu_list") or "")):
+            tail_l2 = _parse_cache_size_kb(c.get("size"))
+
+    cores_detail: list[dict[str, Any]] = []
+    for cid in range(cpu_cores):
+        c_part = part_by_core.get(cid)
+        if not c_part and soc_profile.get("little_part") and cpu_cores >= 8:
+            c_part = soc_profile["little_part"] if cid < (cpu_cores // 2) else soc_profile.get("default_part", "")
+        c_spec = ARM_CPU_PART_SPECS.get(c_part or "", {})
+        is_tail_cluster = is_heterogeneous and cid >= (cpu_cores // 2)
+        c_uarch = name_by_core.get(cid) or c_spec.get("uarch") or primary_uarch
+        c_l1i = (tail_l1i if (is_tail_cluster and tail_l1i) else None) or c_spec.get("l1i_kb") or l1i_kb
+        c_l1d = (tail_l1d if (is_tail_cluster and tail_l1d) else None) or c_spec.get("l1d_kb") or l1d_kb
+        c_pl2 = (tail_l2 if (is_tail_cluster and tail_l2 is not None) else None)
+        if c_pl2 is None:
+            c_pl2 = c_spec.get("private_l2_kb", private_l2_kb)
+        cores_detail.append({
+            "core_id": cid,
+            "uarch": c_uarch,
+            "l1i_kb": int(c_l1i),
+            "l1d_kb": int(c_l1d),
+            "private_l2_kb": int(c_pl2 or 0),
+        })
+
+    topo: dict[str, Any] = {
+        "profile_id": soc_profile.get("profile_id") or ("mcu_generic" if is_mcu else "linux_multicore"),
+        "board_model": board_model,
+        "soc_name": soc_name,
+        "isa_arch": isa_arch,
+        "uarch": primary_uarch,
+        "has_mmu": not is_mcu,
+        "is_heterogeneous": is_heterogeneous,
+        "cpu_cores": cpu_cores,
+        "freq_mhz": int(info.get("freq_mhz") or info.get("max_freq_mhz") or 0),
+        "max_freq_mhz": int(info.get("max_freq_mhz") or info.get("freq_mhz") or 0),
+        "numa_nodes": max(1, numa_nodes),
+        "l1i_kb": int(l1i_kb),
+        "l1i_ways": int(l1i_ways),
+        "l1d_kb": int(l1d_kb),
+        "l1d_ways": int(l1d_ways),
+        "line_size_b": int(line_size_b),
+        "has_private_l2": bool(private_l2_kb > 0),
+        "private_l2_kb": int(private_l2_kb),
+        "private_l2_ways": int(private_l2_ways),
+        "llc_level": llc_level,
+        "llc_kb": int(llc_kb),
+        "llc_ways": int(llc_ways),
+        "llc_sets": int(llc_sets),
+        "llc_shared_scope": llc_shared_scope,
+        "page_size_b": int(page_size_b),
+        "hugepage_kb": int(hugepage_kb),
+        "l1_tlb_spec": l1_tlb_spec,
+        "l2_tlb_spec": l2_tlb_spec,
+        "interconnect_name": interconnect_name,
+        "coherency_protocol": coherency_protocol,
+        "dram_total_mb": int(dram_total_mb),
+        "dram_type": dram_type,
+        "dram_geometry": dram_geometry,
+        "cores": cores_detail,
+    }
+
+    # 7. 应用用户在拓扑面板手工校订覆盖 (memory_topology_overrides)
+    overrides = info.get("memory_topology_overrides")
+    if isinstance(overrides, dict):
+        editable_int_keys = {
+            "cpu_cores", "l1i_kb", "l1i_ways", "l1d_kb", "l1d_ways",
+            "line_size_b", "private_l2_kb", "private_l2_ways",
+            "llc_kb", "llc_ways", "page_size_b", "dram_total_mb",
+        }
+        editable_str_keys = {
+            "board_model", "soc_name", "uarch", "llc_level", "llc_shared_scope",
+            "l1_tlb_spec", "l2_tlb_spec", "interconnect_name",
+            "coherency_protocol", "dram_type", "dram_geometry",
+        }
+        for k, v in overrides.items():
+            if v is None or v == "":
+                continue
+            if k in editable_int_keys:
+                try:
+                    topo[k] = int(v)
+                    prov[k] = "override"
+                except (ValueError, TypeError):
+                    pass
+            elif k in editable_str_keys:
+                topo[k] = str(v).strip()
+                prov[k] = "override"
+        topo["has_private_l2"] = bool(int(topo.get("private_l2_kb") or 0) > 0)
+        # 同步 cores 列表长度、覆盖值与共享缓存作用域描述
+        target_n = max(1, min(32, int(topo["cpu_cores"])))
+        if ("cpu_cores" in overrides or "llc_level" in overrides) and "llc_shared_scope" not in overrides:
+            topo["llc_shared_scope"] = (
+                f"CPU 0-{target_n - 1} 全核共享 {topo['llc_level']}" if target_n > 1 else f"单核片上 {topo['llc_level']}"
+            )
+        if len(topo["cores"]) != target_n or any(k in overrides for k in ("l1i_kb", "l1d_kb", "private_l2_kb", "uarch")):
+            topo["cores"] = [
+                {
+                    "core_id": idx,
+                    "uarch": topo["uarch"],
+                    "l1i_kb": int(topo["l1i_kb"]),
+                    "l1d_kb": int(topo["l1d_kb"]),
+                    "private_l2_kb": int(topo["private_l2_kb"]),
+                }
+                for idx in range(target_n)
+            ]
+
+    probed_cnt = sum(1 for s in prov.values() if s == "probed")
+    ds_cnt = sum(1 for s in prov.values() if s == "datasheet")
+    ov_cnt = sum(1 for s in prov.values() if s == "override")
+    def_cnt = sum(1 for s in prov.values() if s == "default")
+    total_cnt = max(1, len(prov))
+    known_cnt = probed_cnt + ds_cnt + ov_cnt
+
+    if probed_cnt > 0 and ds_cnt > 0:
+        mode_label = "实板探测 + 芯片规格自动补全"
+    elif probed_cnt > 0:
+        mode_label = "全量实板探测"
+    elif ds_cnt > 0:
+        mode_label = "按搜索型号规格库自动补全（待 SSH 实板探测）"
+    else:
+        mode_label = "通用多核基线规格（可探测或校订补全）"
+
+    topo["provenance"] = prov
+    topo["stats"] = {
+        "probed_count": probed_cnt,
+        "datasheet_count": ds_cnt,
+        "override_count": ov_cnt,
+        "default_count": def_cnt,
+        "total_fields": total_cnt,
+        "completion_pct": round((known_cnt / total_cnt) * 100),
+        "mode_label": mode_label,
+    }
+    return topo
+
+
+def ensure_memory_topology_in_hw_info(
+    hw_info: dict[str, Any],
+    board_name: str = "",
+    board_type: str = "linux",
+    conn_type: str = "ssh",
+    description: str = "",
+) -> dict[str, Any]:
+    """确保返回的 hw_info 中始终带有最新合成补全的 memory_topology"""
+    enriched = dict(hw_info or {})
+    topo = synthesize_board_memory_topology(
+        enriched,
+        board_name=board_name,
+        board_type=board_type,
+        conn_type=conn_type,
+        description=description,
+    )
+    enriched["memory_topology"] = topo
+    if not enriched.get("llc_kb") and topo.get("llc_kb"):
+        enriched["llc_kb"] = topo["llc_kb"]
+    if not enriched.get("cpu_cores") and topo.get("cpu_cores"):
+        enriched["cpu_cores"] = topo["cpu_cores"]
+    return enriched
+
+
 def _parse_telemetry_output(output: str, prev_info: dict[str, Any]) -> dict[str, Any]:
     kv: dict[str, str] = {}
+    cache_idx_rows: list[str] = []
     for line in output.splitlines():
-        if line.startswith("__") and "=" in line:
+        if line.startswith("__CACHEIDX__="):
+            cache_idx_rows.append(line.split("=", 1)[1].strip())
+        elif line.startswith("__") and "=" in line:
             k, v = line.split("=", 1)
             kv[k.strip()] = v.strip()
 
@@ -347,10 +1136,119 @@ def _parse_telemetry_output(output: str, prev_info: dict[str, Any]) -> dict[str,
 
     model = kv.get("__MODEL__", "").strip()
     cpu_name = kv.get("__CPUNAME__", "").strip()
+    soc_compat = kv.get("__SOC_COMPAT__", "").strip().strip(",")
     if model:
         info["model"] = model
     if cpu_name:
         info["cpu_name"] = cpu_name
+    if soc_compat:
+        info["soc_compatible"] = soc_compat
+
+    if kv.get("__PAGESIZE__", "").isdigit():
+        info["page_size_b"] = int(kv["__PAGESIZE__"])
+    if kv.get("__HUGEPAGE_KB__", "").isdigit():
+        info["hugepage_kb"] = int(kv["__HUGEPAGE_KB__"])
+    if kv.get("__NUMA_NODES__", "").isdigit() and int(kv["__NUMA_NODES__"]) > 0:
+        info["numa_nodes"] = int(kv["__NUMA_NODES__"])
+
+    # 解析 sysfs cache/index* 明细
+    if cache_idx_rows:
+        parsed_caches: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str]] = set()
+        for row in cache_idx_rows:
+            parts = row.split("|")
+            if len(parts) < 8:
+                continue
+            cpu_tag, idx_tag, lvl_s, ctype, csize, ways_s, line_s, shared_s = parts[:8]
+            sets_s = parts[8] if len(parts) > 8 else ""
+            if (cpu_tag, idx_tag) in seen_keys or not lvl_s.isdigit():
+                continue
+            seen_keys.add((cpu_tag, idx_tag))
+            parsed_caches.append({
+                "cpu": cpu_tag,
+                "index": idx_tag,
+                "level": int(lvl_s),
+                "type": ctype.strip(),
+                "size": csize.strip(),
+                "ways": int(ways_s) if ways_s.strip().isdigit() else None,
+                "line_size": int(line_s) if line_s.strip().isdigit() else None,
+                "shared_cpu_list": shared_s.strip(),
+                "sets": int(sets_s) if sets_s.strip().isdigit() else None,
+            })
+        if parsed_caches:
+            info["probed_caches"] = parsed_caches
+
+    # 解析 POSIX getconf 缓存参数
+    if kv.get("__GETCONF_CACHE__"):
+        gp = kv["__GETCONF_CACHE__"].split("|")
+        if len(gp) >= 12:
+            gc_map: dict[str, int] = {}
+            for idx_base, prefix in ((0, "l1i"), (3, "l1d"), (6, "l2"), (9, "l3")):
+                kb_v = _parse_cache_size_kb(gp[idx_base])
+                if kb_v:
+                    gc_map[f"{prefix}_kb"] = kb_v
+                if gp[idx_base + 1].strip().isdigit() and int(gp[idx_base + 1]) > 0:
+                    gc_map[f"{prefix}_ways"] = int(gp[idx_base + 1])
+                if gp[idx_base + 2].strip().isdigit() and int(gp[idx_base + 2]) > 0:
+                    gc_map[f"{prefix}_line"] = int(gp[idx_base + 2])
+            if gc_map:
+                info["probed_getconf_cache"] = gc_map
+
+    # 解析 DeviceTree cpu@0 L1 大小
+    if kv.get("__DT_L1__"):
+        dtp = kv["__DT_L1__"].split("|")
+        dt_map: dict[str, int] = {}
+        if len(dtp) >= 1 and dtp[0].isdigit() and int(dtp[0]) > 0:
+            dt_map["l1i_kb"] = int(dtp[0]) // 1024
+        if len(dtp) >= 2 and dtp[1].isdigit() and int(dtp[1]) > 0:
+            dt_map["l1d_kb"] = int(dtp[1]) // 1024
+        if len(dtp) >= 3 and dtp[2].isdigit() and int(dtp[2]) > 0:
+            dt_map["line_b"] = int(dtp[2])
+        if dt_map:
+            info["probed_dt_l1"] = dt_map
+
+    # 解析 lscpu 缓存汇总（按实例数还原单核/单簇容量）
+    if kv.get("__LSCPU_CACHE__"):
+        ls_map: dict[str, int] = {}
+        for seg in kv["__LSCPU_CACHE__"].split(";"):
+            if ":" not in seg:
+                continue
+            k_raw, v_raw = seg.split(":", 1)
+            k_low = k_raw.strip().lower()
+            m_sz = re.search(r"(\d+(?:\.\d+)?)\s*(KiB|MiB|K|M|B)", v_raw, re.IGNORECASE)
+            if not m_sz:
+                continue
+            total_kb = _parse_cache_size_kb(f"{m_sz.group(1)}{m_sz.group(2)[0]}")
+            if not total_kb:
+                continue
+            m_inst = re.search(r"\((\d+)\s+instance", v_raw, re.IGNORECASE)
+            inst = int(m_inst.group(1)) if m_inst else 1
+            per_inst_kb = max(1, total_kb // max(1, inst))
+            if "l1i" in k_low:
+                ls_map["l1i_kb"] = per_inst_kb
+            elif "l1d" in k_low:
+                ls_map["l1d_kb"] = per_inst_kb
+            elif "l2" in k_low:
+                ls_map["l2_kb"] = per_inst_kb
+            elif "l3" in k_low:
+                ls_map["l3_kb"] = per_inst_kb
+        if ls_map:
+            info["probed_lscpu_cache"] = ls_map
+
+    # 解析 /proc/cpuinfo 各核 CPU implementer / part
+    if kv.get("__CPU_PARTS__"):
+        cparts: list[dict[str, str]] = []
+        for seg in kv["__CPU_PARTS__"].split(";"):
+            sp = seg.strip().split("|")
+            if len(sp) >= 3 and sp[0].isdigit():
+                cparts.append({
+                    "core": sp[0],
+                    "implementer": sp[1],
+                    "part": sp[2],
+                    "model_name": sp[3] if len(sp) > 3 else "",
+                })
+        if cparts:
+            info["probed_cpu_parts"] = cparts
 
     llc_kb = _infer_llc_kb(kv.get("__LLC__", ""), model or info.get("model", ""), cpu_name or info.get("cpu_name", ""))
     if llc_kb:
@@ -360,6 +1258,8 @@ def _parse_telemetry_output(output: str, prev_info: dict[str, Any]) -> dict[str,
         info["governor"] = kv["__GOV__"]
     if kv.get("__FREQ__", "").isdigit():
         info["freq_mhz"] = round(int(kv["__FREQ__"]) / 1000)
+    if kv.get("__MAXFREQ__", "").isdigit():
+        info["max_freq_mhz"] = round(int(kv["__MAXFREQ__"]) / 1000)
     if kv.get("__TEMP__", "").isdigit():
         info["temp_c"] = round(int(kv["__TEMP__"]) / 1000.0, 1)
 
@@ -375,6 +1275,10 @@ def _parse_telemetry_output(output: str, prev_info: dict[str, Any]) -> dict[str,
 
     if kv.get("__LOAD__"):
         info["load_avg"] = kv["__LOAD__"]
+
+    info["memory_topology"] = synthesize_board_memory_topology(info)
+    if info["memory_topology"].get("llc_kb"):
+        info["llc_kb"] = info["memory_topology"]["llc_kb"]
 
     info["polling_paused_for_lock"] = False
     info["retry_halted"] = False
@@ -816,6 +1720,13 @@ async def scan_lan_ssh_devices(db: AsyncSession, deep_subnet: bool = True) -> li
         is_managed = (ip, port) in managed_endpoints or (port == 22 and ip in managed_hosts)
         if t.get("hostname") and t["hostname"] in managed_hosts:
             is_managed = True
+        inferred_topo = synthesize_board_memory_topology(
+            {},
+            board_name=t.get("hostname") or vendor or f"SSH-{ip}",
+            board_type="linux",
+            conn_type="ssh",
+            vendor_hint=f"{vendor} {banner[:80]} {t.get('hostname', '')}",
+        )
         return {
             "ip": ip,
             "port": port,
@@ -828,6 +1739,7 @@ async def scan_lan_ssh_devices(db: AsyncSession, deep_subnet: bool = True) -> li
             "suggested_user": suggested_user,
             "has_local_key": len(keys) > 0,
             "already_managed": is_managed,
+            "inferred_topology": inferred_topo,
         }
 
     results = await asyncio.gather(*[_check_target(t) for t in targets.values()])
@@ -842,6 +1754,13 @@ async def scan_lan_ssh_devices(db: AsyncSession, deep_subnet: bool = True) -> li
                 oui = r["mac"][:8].upper()
                 if oui in EMBEDDED_OUI_VENDORS:
                     r["vendor"] = EMBEDDED_OUI_VENDORS[oui]
+                    r["inferred_topology"] = synthesize_board_memory_topology(
+                        {},
+                        board_name=r.get("hostname") or r["vendor"],
+                        board_type="linux",
+                        conn_type="ssh",
+                        vendor_hint=f"{r['vendor']} {r.get('ssh_banner', '')}",
+                    )
 
     found.sort(key=lambda x: (x["already_managed"], x["ip"], x["port"]))
     return found
@@ -978,6 +1897,14 @@ def _scan_local_serial_ports_sync(managed_ports: set[str]) -> list[dict[str, Any
             else f"UART-{clean_suffix}"
         )
 
+        inferred_topo = synthesize_board_memory_topology(
+            {},
+            board_name=suggested_name,
+            board_type="mcu" if category == "usb_board" else "linux",
+            conn_type="serial",
+            vendor_hint=f"{chip_vendor} {board_hint} {desc}",
+        )
+
         ports_out.append(
             {
                 "device": dev,
@@ -990,6 +1917,7 @@ def _scan_local_serial_ports_sync(managed_ports: set[str]) -> list[dict[str, Any
                 "suggested_baud": 115200,
                 "suggested_name": suggested_name,
                 "already_managed": dev.upper() in managed_ports,
+                "inferred_topology": inferred_topo,
             }
         )
 

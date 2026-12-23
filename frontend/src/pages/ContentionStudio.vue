@@ -33,6 +33,9 @@ import {
   boardApi,
   contentionApi,
   type BoardData,
+  type BoardMemoryTopology,
+  type LanDeviceCandidate,
+  type LocalSerialCandidate,
   type CoreInterfererSpec,
   type VictimWorkloadSpec,
   type ContentionRunData,
@@ -323,56 +326,275 @@ function selectSynthLibraryPrimitive(primKey: string) {
   synthPreviewDuty.value = found.duty
 }
 
-// ==================== 纯对称『硬件共享存储拓扑』访存路径静态探索状态（不混入测试结果） ====================
+// ==================== 板卡搜索/探测驱动的『硬件共享存储拓扑』自动补全与静态探索状态 ====================
 type HwArchPatternKey = 'all_arch' | 'l1_private' | 'llc_64b' | 'tlb_4k' | 'coherency_bus' | 'dram_row_8k'
 const hwArchPattern = ref<HwArchPatternKey>('all_arch')
 
-const HW_ARCH_PATTERNS: Array<{
-  key: HwArchPatternKey
+interface DiscoveredTopoCandidate {
+  key: string
   label: string
-  touched: HwLayerKey[]
-  summary: string
-}> = [
-  {
-    key: 'all_arch',
-    label: '四核对称存储全貌',
-    touched: ['tlb', 'llc', 'bus', 'dram'],
-    summary: '4 个对称物理核心各自拥有私有 L1I/L1D 与 L1 TLB，向下共享 L2 dTLB、Shared LLC、一致性互连总线与片外 DRAM 存储体。',
-  },
-  {
-    key: 'l1_private',
-    label: '片内私有 L1 命中 (≤32K)',
-    touched: [],
-    summary: '工作集完全驻留于各核私有 L1D (32 KiB) 时，访存不穿出核心私有边界，跨核几乎零共享存储干扰。',
-  },
-  {
-    key: 'llc_64b',
-    label: '共享 LLC 缓存行 (64B)',
-    touched: ['llc', 'bus'],
-    summary: '工作集处于 0.5×~1× C_LLC 且按 64B 缓存行步进读写时，多核流量在 16 路组相联 Shared LLC 与一致性总线上交汇替换。',
-  },
-  {
-    key: 'tlb_4k',
-    label: '跨页地址转换 (+4096B)',
-    touched: ['tlb', 'llc', 'bus', 'dram'],
-    summary: '按 4096B 跨越数百个虚拟页时击穿共享 L2 dTLB，触发硬件 MMU 页表遍历器 (PTW) 发起多级页表内存读取。',
-  },
-  {
-    key: 'coherency_bus',
-    label: '跨核共享行原子同步',
-    touched: ['llc', 'bus'],
-    summary: '对跨核共享 64B 缓存行执行原子读改写或缓存清理指令时，持续占用 MOESI 一致性嗅探互连总线仲裁周期。',
-  },
-  {
-    key: 'dram_row_8k',
-    label: '超 LLC 跨行访存 (≥8192B)',
-    touched: ['llc', 'bus', 'dram'],
-    summary: '工作集超出 C_LLC 且以 ≥8192B 步长交替访问同 Bank 不同行时，穿透片上缓存并在 DRAM 行缓冲器上触发预充电冲突。',
-  },
-]
+  kind: 'ssh' | 'serial'
+  subtitle: string
+  topo: BoardMemoryTopology
+  rawSsh?: LanDeviceCandidate
+  rawSerial?: LocalSerialCandidate
+}
+
+const discoveringTopoBoards = ref(false)
+const discoveredTopoCandidates = ref<DiscoveredTopoCandidate[]>([])
+const previewCandidateKey = ref<string>('')
+const adoptingTopoCandidate = ref(false)
+const showTopoOverrideEditor = ref(false)
+const savingTopoOverride = ref(false)
+const topoOverrideDraft = ref<{
+  cpu_cores: number
+  uarch: string
+  l1i_kb: number
+  l1d_kb: number
+  private_l2_kb: number
+  llc_level: string
+  llc_kb: number
+  llc_ways: number
+  line_size_b: number
+  page_size_b: number
+  dram_total_mb: number
+  dram_type: string
+  l2_tlb_spec: string
+  coherency_protocol: string
+}>({
+  cpu_cores: 4,
+  uarch: 'Cortex-A72',
+  l1i_kb: 48,
+  l1d_kb: 32,
+  private_l2_kb: 0,
+  llc_level: 'L2',
+  llc_kb: 1024,
+  llc_ways: 16,
+  line_size_b: 64,
+  page_size_b: 4096,
+  dram_total_mb: 4096,
+  dram_type: 'LPDDR4-3200',
+  l2_tlb_spec: '共享 L2 Unified TLB 1024项 · 4路组相联',
+  coherency_protocol: 'MOESI 嗅探一致性 + MSHR / WBQ',
+})
+
+const activePreviewCandidate = computed(
+  () => discoveredTopoCandidates.value.find((c) => c.key === previewCandidateKey.value) || null,
+)
+
+const activeBoardMemTopo = computed<BoardMemoryTopology>(() => {
+  if (activePreviewCandidate.value?.topo) {
+    return activePreviewCandidate.value.topo
+  }
+  const b = currentBoard.value
+  const fromHw = b?.hw_info?.memory_topology
+  if (fromHw && fromHw.cpu_cores > 0) {
+    return fromHw
+  }
+  const n = Math.max(1, boardCores.value || 4)
+  const llc = Math.max(64, boardLlcKb.value || 1024)
+  const uarch = b?.hw_info?.cpu_name || 'Cortex-A72'
+  return {
+    profile_id: 'fallback_multicore',
+    board_model: b?.hw_info?.model || b?.name || 'ARM 多核嵌入式开发板',
+    soc_name: b?.hw_info?.cpu_name ? `${b.hw_info.cpu_name} SoC` : 'ARMv8-A 多核 SoC',
+    isa_arch: b?.hw_info?.arch ? `ARMv8-A (${b.hw_info.arch})` : 'ARMv8-A (aarch64)',
+    uarch,
+    has_mmu: b?.board_type !== 'mcu',
+    is_heterogeneous: false,
+    cpu_cores: n,
+    freq_mhz: b?.hw_info?.freq_mhz || 0,
+    max_freq_mhz: b?.hw_info?.max_freq_mhz || b?.hw_info?.freq_mhz || 0,
+    numa_nodes: 1,
+    l1i_kb: 48,
+    l1i_ways: 3,
+    l1d_kb: 32,
+    l1d_ways: 2,
+    line_size_b: 64,
+    has_private_l2: false,
+    private_l2_kb: 0,
+    private_l2_ways: 0,
+    llc_level: 'L2',
+    llc_kb: llc,
+    llc_ways: 16,
+    llc_sets: 0,
+    llc_shared_scope: `CPU 0 ~ CPU ${Math.max(0, n - 1)} 全片共享`,
+    page_size_b: b?.hw_info?.page_size_b || 4096,
+    hugepage_kb: 2048,
+    l1_tlb_spec: '私有 L1 iTLB / L1 dTLB',
+    l2_tlb_spec: '共享 L2 Unified TLB · 硬件页表遍历器 (PTW)',
+    interconnect_name: '片上缓存一致性互连总线 & 内存控制器队列',
+    coherency_protocol: 'MOESI 嗅探广播 · 脏行写回队列 (WBQ) · 读写切换仲裁',
+    dram_total_mb: b?.hw_info?.mem_total_mb || 0,
+    dram_type: 'LPDDR4 SDRAM',
+    dram_geometry: '多 Bank 并行 · 每 Bank 唯一激活行缓冲 Sense-Amp (4~8 KiB)',
+    cores: Array.from({ length: n }, (_, idx) => ({
+      core_id: idx,
+      uarch,
+      l1i_kb: 48,
+      l1d_kb: 32,
+      private_l2_kb: 0,
+    })),
+    provenance: {},
+    stats: {
+      probed_count: 0,
+      datasheet_count: 0,
+      override_count: 0,
+      default_count: 10,
+      total_fields: 10,
+      completion_pct: 60,
+      mode_label: '离线基线规格（点击「探测板卡补全」获取实测层次）',
+    },
+  }
+})
+
+const dramCapacityLabel = computed(() => {
+  const mb = activeBoardMemTopo.value.dram_total_mb || 0
+  if (mb <= 0) return activeBoardMemTopo.value.dram_type
+  if (mb >= 1024) {
+    return `${(mb / 1024).toFixed(1)} GiB (${mb} MiB) · ${activeBoardMemTopo.value.dram_type}`
+  }
+  return `${mb} MiB · ${activeBoardMemTopo.value.dram_type}`
+})
+
+// 自适应核心框几何计算：支持 1 / 2 / 4 / 6 核逐核平铺，以及 ≥8 核 (如 RK3588 4×A55+4×A76) 按簇双核合并，永不溢出画布
+const topoCoreBoxes = computed(() => {
+  const t = activeBoardMemTopo.value
+  const cores = t.cores?.length
+    ? t.cores
+    : Array.from({ length: Math.max(1, t.cpu_cores) }, (_, i) => ({
+        core_id: i,
+        uarch: t.uarch,
+        l1i_kb: t.l1i_kb,
+        l1d_kb: t.l1d_kb,
+        private_l2_kb: t.private_l2_kb,
+      }))
+  const n = cores.length
+  const groupSize = n <= 6 ? 1 : Math.ceil(n / 4)
+  const groups: Array<{
+    key: string
+    title: string
+    uarchShort: string
+    l1Line: string
+    subLine: string
+    hasPrivL2: boolean
+    x: number
+    w: number
+    cx: number
+    tlbEntryX: number
+    llcEntryX: number
+  }> = []
+
+  const rawGroups: (typeof cores)[] = []
+  for (let i = 0; i < n; i += groupSize) {
+    rawGroups.push(cores.slice(i, i + groupSize))
+  }
+  const gCount = rawGroups.length
+  const canvasLeft = 16
+  const usableW = 428
+  const gap = gCount === 1 ? 0 : gCount <= 4 ? 10 : 6
+  const boxW = gCount === 1 ? 210 : Number(((usableW - (gCount - 1) * gap) / gCount).toFixed(1))
+  const startX = gCount === 1 ? Number((canvasLeft + (usableW - boxW) / 2).toFixed(1)) : canvasLeft
+
+  rawGroups.forEach((grp, idx) => {
+    const first = grp[0]
+    const last = grp[grp.length - 1]
+    const x = Number((startX + idx * (boxW + gap)).toFixed(1))
+    const shortUarch = (first.uarch || t.uarch || 'CPU')
+      .replace(/^ARM\s+/i, '')
+      .replace(/^RISC-V\s+/i, '')
+      .slice(0, 11)
+    const compactUarch = grp.length > 1 ? shortUarch.replace(/^Cortex-/i, '') : shortUarch
+    const coreRange = grp.length === 1 ? `CPU ${first.core_id}` : `CPU ${first.core_id}~${last.core_id}`
+    const title = gCount <= 4 ? `${coreRange} · ${compactUarch}` : coreRange
+    const l1Line =
+      first.l1d_kb > 0
+        ? `私有 L1I ${first.l1i_kb}K / L1D ${first.l1d_kb}K`
+        : `私有 I-Cache ${first.l1i_kb}K`
+    const subLine =
+      first.private_l2_kb > 0
+        ? `私有 L2 ${first.private_l2_kb}K · L1 TLB`
+        : !t.has_mmu
+          ? 'MPU 物理直映 (无页表)'
+          : gCount > 4
+            ? `${shortUarch} · L1 TLB`
+            : '私有 L1 iTLB / dTLB'
+    const ratio = gCount <= 1 ? 0.5 : idx / (gCount - 1)
+    groups.push({
+      key: `cg-${idx}`,
+      title,
+      uarchShort: shortUarch,
+      l1Line,
+      subLine,
+      hasPrivL2: first.private_l2_kb > 0,
+      x,
+      w: boxW,
+      cx: Number((x + boxW / 2).toFixed(1)),
+      tlbEntryX: Number((42 + ratio * 84).toFixed(1)),
+      llcEntryX: Number((198 + ratio * 210).toFixed(1)),
+    })
+  })
+  return groups
+})
+
+const hwArchPatterns = computed<
+  Array<{
+    key: HwArchPatternKey
+    label: string
+    touched: HwLayerKey[]
+    summary: string
+  }>
+>(() => {
+  const t = activeBoardMemTopo.value
+  const privCapKb = t.has_private_l2 ? t.private_l2_kb : Math.max(8, t.l1d_kb || 32)
+  const privTierName = t.has_private_l2 ? `私有 L1D (${t.l1d_kb}K) + 私有 L2 (${t.private_l2_kb}K)` : `私有 L1D (${t.l1d_kb} KiB)`
+  const pageB = t.page_size_b || 4096
+  const lineB = t.line_size_b || 64
+  const llcName = t.llc_level === 'SRAM' ? '片上共享 SRAM' : `Shared ${t.llc_level}`
+  return [
+    {
+      key: 'all_arch',
+      label: `${t.cpu_cores}核存储拓扑全貌`,
+      touched: ['tlb', 'llc', 'bus', 'dram'],
+      summary: `${t.board_model}（${t.soc_name}）：${t.cpu_cores} 个 ${t.uarch} 核心各自拥有 ${privTierName}，向下共享 ${t.has_mmu ? `${Math.round(pageB / 1024)}KiB 页表 TLB、` : ''}${llcName} (${t.llc_kb} KiB)、一致性互连总线与 ${dramCapacityLabel.value}。`,
+    },
+    {
+      key: 'l1_private',
+      label: `核内私有命中 (≤${privCapKb}K)`,
+      touched: [],
+      summary: `工作集完全驻留于各核 ${privTierName} 以内时，访存流量不穿出核心私有边界，多核并发几乎零共享存储争用。`,
+    },
+    {
+      key: 'llc_64b',
+      label: `共享 ${t.llc_level} 缓存行 (${lineB}B)`,
+      touched: ['llc', 'bus'],
+      summary: `工作集处于 0.5×~1× ${t.llc_kb} KiB 且按 ${lineB}B 缓存行步进读写时，多核流量在 ${t.llc_ways} 路组相联 ${llcName} 与一致性总线上交汇替换。`,
+    },
+    {
+      key: 'tlb_4k',
+      label: t.has_mmu ? `跨页地址转换 (+${pageB}B)` : '跨区 MPU/Flash 映射',
+      touched: ['tlb', 'llc', 'bus', 'dram'],
+      summary: t.has_mmu
+        ? `按 +${pageB}B (${Math.round(pageB / 1024)} KiB 页大小) 跨越数百个虚拟页时击穿二级 TLB，触发硬件 MMU 页表遍历器 (PTW) 发起多级页表内存读取。`
+        : '无虚拟页表 MMU，跨越片外 QSPI Flash 缓存窗口时触发指令/常量预取总线仲裁。',
+    },
+    {
+      key: 'coherency_bus',
+      label: '跨核共享行原子同步',
+      touched: ['llc', 'bus'],
+      summary: `对跨核共享 ${lineB}B 缓存行执行原子读改写或缓存刷回指令时，持续占用 ${t.interconnect_name} 的一致性嗅探与写回队列仲裁周期。`,
+    },
+    {
+      key: 'dram_row_8k',
+      label: `超 ${t.llc_level} 跨行访存 (≥8192B)`,
+      touched: ['llc', 'bus', 'dram'],
+      summary: `工作集超出 ${t.llc_kb} KiB 且以 ≥8192B 步长交替访问同 Bank 不同行时，穿透片上缓存并在 ${t.dram_type} 行缓冲器上触发预充电冲突。`,
+    },
+  ]
+})
 
 const currentHwPatternMeta = computed(
-  () => HW_ARCH_PATTERNS.find((p) => p.key === hwArchPattern.value) || HW_ARCH_PATTERNS[0],
+  () => hwArchPatterns.value.find((p) => p.key === hwArchPattern.value) || hwArchPatterns.value[0],
 )
 
 function isStaticHwLayerActive(layer: HwLayerKey): boolean {
@@ -382,36 +604,319 @@ function isStaticHwLayerActive(layer: HwLayerKey): boolean {
   return currentHwPatternMeta.value.touched.includes(layer)
 }
 
-const staticHwLayerSpecs = computed(() => [
-  {
-    key: 'tlb' as HwLayerKey,
-    name: 'MMU / 共享 L2 dTLB',
-    spec: '4 KiB 页映射 · 硬件页表遍历器 (PTW)',
-    shareScope: `CPU 0 ~ CPU ${Math.max(1, boardCores.value - 1)} 共享二级页表缓存`,
-    trigger: '步长 ≥ 4096B 跨大量虚拟页随机或跳跃访问',
-  },
-  {
-    key: 'llc' as HwLayerKey,
-    name: 'Shared LLC 共享末级缓存',
-    spec: `${boardLlcKb.value} KiB · 64B 缓存行 · 16 路组相联`,
-    shareScope: `全片 ${boardCores.value} 个物理核心统一共享`,
-    trigger: '工作集 0.5× ~ 1.5× C_LLC、64B 步长密集缓存行替换与脏写',
-  },
-  {
-    key: 'bus' as HwLayerKey,
-    name: '一致性互连总线 & MC 队列',
-    spec: 'MOESI 嗅探目录 + 内存控制器读写队列',
-    shareScope: '连接各核私有 L1、共享 LLC 与片外内存控制器',
-    trigger: '跨核原子锁、dc civac 显式刷回、脏行驱逐回写突发与读写切换',
-  },
-  {
-    key: 'dram' as HwLayerKey,
-    name: '片外 DRAM 存储体与行缓冲',
-    spec: '多 Bank 并行 · 每 Bank 单行 Sense-Amp (4~8 KiB)',
-    shareScope: '所有穿透 LLC 的主存读写请求共同仲裁',
-    trigger: '工作集 > C_LLC 的连续带宽流或 ≥ 8192B 同 Bank 跨行冲突',
-  },
-])
+function provenanceBadgeMeta(src?: string): { label: string; cls: string } {
+  if (src === 'probed') return { label: '实板探测', cls: 'prov-probed' }
+  if (src === 'override') return { label: '手动校订', cls: 'prov-override' }
+  if (src === 'datasheet') return { label: '型号规格补全', cls: 'prov-datasheet' }
+  return { label: '通用基线', cls: 'prov-default' }
+}
+
+const staticHwLayerSpecs = computed(() => {
+  const t = activeBoardMemTopo.value
+  const pv = t.provenance || {}
+  const pageKb = t.page_size_b ? `${Math.round(t.page_size_b / 1024)} KiB` : '无 MMU'
+  const privDesc = t.has_private_l2
+    ? `L1I ${t.l1i_kb}K${t.l1i_ways ? ` (${t.l1i_ways}路)` : ''} · L1D ${t.l1d_kb}K${t.l1d_ways ? ` (${t.l1d_ways}路)` : ''} + 私有 L2 ${t.private_l2_kb}K${t.private_l2_ways ? ` (${t.private_l2_ways}路)` : ''}`
+    : `L1I ${t.l1i_kb}K${t.l1i_ways ? ` (${t.l1i_ways}路)` : ''} · L1D ${t.l1d_kb}K${t.l1d_ways ? ` (${t.l1d_ways}路)` : ''} · ${t.line_size_b}B 行`
+
+  return [
+    {
+      rowKey: 'cores_priv',
+      key: 'all' as TopoSelectKey,
+      layerKey: null as HwLayerKey | null,
+      name: `${t.is_heterogeneous ? '异构多簇' : '对称物理'}核心与私有缓存`,
+      spec: `${t.cpu_cores}× ${t.uarch}${t.freq_mhz ? ` @ ${t.freq_mhz} MHz` : ''} · ${privDesc}`,
+      shareScope: `${t.isa_arch} · 各核独占私有缓存与 ${t.l1_tlb_spec}`,
+      trigger: `工作集 ≤ ${t.has_private_l2 ? t.private_l2_kb : t.l1d_kb} KiB 时在核内私有层命中，不产生跨核争用`,
+      prov: provenanceBadgeMeta(pv.l1d_kb || pv.cpu_cores),
+    },
+    {
+      rowKey: 'tlb',
+      key: 'tlb' as TopoSelectKey,
+      layerKey: 'tlb' as HwLayerKey,
+      name: t.has_mmu ? 'MMU / 二级页表缓存' : 'MPU / Flash 映射缓冲',
+      spec: t.has_mmu ? `${pageKb} 页大小 · ${t.l2_tlb_spec}` : t.l2_tlb_spec,
+      shareScope: t.has_mmu
+        ? `CPU 0 ~ CPU ${Math.max(0, t.cpu_cores - 1)} 地址转换与硬件页表遍历`
+        : '物理地址直映保护（无多级页表遍历）',
+      trigger: t.has_mmu
+        ? `步长 ≥ ${t.page_size_b || 4096}B 跨大量虚拟页随机或跳跃访问`
+        : '跨片外 QSPI Flash 缓存行随机跳转取指',
+      prov: provenanceBadgeMeta(pv.page_size_b === 'probed' && pv.l2_tlb_spec !== 'override' ? 'probed' : pv.l2_tlb_spec),
+    },
+    {
+      rowKey: 'llc',
+      key: 'llc' as TopoSelectKey,
+      layerKey: 'llc' as HwLayerKey,
+      name: t.llc_level === 'SRAM' ? '片上共享 SRAM 阵列' : `Shared ${t.llc_level} 共享末级缓存`,
+      spec: `${t.llc_kb} KiB · ${t.line_size_b}B 缓存行 · ${t.llc_ways} 路组相联${t.llc_sets ? ` (${t.llc_sets} Sets)` : ''}`,
+      shareScope: t.llc_shared_scope,
+      trigger: `工作集 0.5× ~ 1.5× ${t.llc_kb} KiB、${t.line_size_b}B 步长密集缓存行替换与脏写`,
+      prov: provenanceBadgeMeta(pv.llc_kb),
+    },
+    {
+      rowKey: 'bus',
+      key: 'bus' as TopoSelectKey,
+      layerKey: 'bus' as HwLayerKey,
+      name: '一致性互连总线 & MC',
+      spec: t.coherency_protocol,
+      shareScope: t.interconnect_name,
+      trigger: '跨核共享缓存行原子锁、dc civac 显式刷回、脏行驱逐突发与读写切换',
+      prov: provenanceBadgeMeta(pv.coherency_protocol),
+    },
+    {
+      rowKey: 'dram',
+      key: 'dram' as TopoSelectKey,
+      layerKey: 'dram' as HwLayerKey,
+      name: t.has_mmu ? '片外 DRAM 存储体与行缓冲' : '主存储阵列与总线端口',
+      spec: `${dramCapacityLabel.value}${t.numa_nodes > 1 ? ` · ${t.numa_nodes} NUMA 节点` : ' · 单节点 UMA'}`,
+      shareScope: t.dram_geometry,
+      trigger: `工作集 > ${t.llc_kb} KiB 的连续带宽流或 ≥ 8192B 同 Bank 跨行冲突`,
+      prov: provenanceBadgeMeta(pv.dram_total_mb === 'probed' && pv.dram_type !== 'override' ? 'probed' : pv.dram_type),
+    },
+  ]
+})
+
+// 纯静态对称主从互连总线框图数据（由探测到的板卡信息驱动，剥离运行时被测/干扰角色）
+const staticBoardMasterSlaveTopology = computed<PmuResourceTopology>(() => {
+  const t = activeBoardMemTopo.value
+  const nShow = Math.min(4, Math.max(1, t.cpu_cores))
+  const inits: PmuResourceTopology['initiators'] = []
+  const txs: PmuResourceTopology['transactions'] = []
+  for (let cid = 0; cid < nShow; cid++) {
+    const c = t.cores?.[cid]
+    const label = t.cpu_cores > 4 && cid === nShow - 1 ? `CPU ${cid}..${t.cpu_cores - 1}` : `CPU ${cid}`
+    const compactCoreSub = `${(c?.uarch || t.uarch).replace(/^(ARM|Cortex-)/gi, 'A').replace(/^AA/, 'A')} · L1 ${c?.l1i_kb || t.l1i_kb}K/${c?.l1d_kb || t.l1d_kb}K`
+    inits.push({
+      id: `cpu${cid}`,
+      label,
+      sub: compactCoreSub.slice(0, 18),
+      kind: 'SI',
+      active: true,
+      workload: 'symmetric_core',
+      target_summary: 'tlb+llc+dram',
+    })
+    txs.push({
+      initiator: `cpu${cid}`,
+      kind: 'SI',
+      nodes: t.has_mmu ? ['tlb', 'bus1', 'llc', 'bus2', 'mem1'] : ['bus1', 'llc', 'bus2', 'mem1'],
+      expr: `cpu${cid}.(${t.has_mmu ? 'tlb.' : ''}bus1.${t.llc_level.toLowerCase()}.bus2.dram)`,
+    })
+  }
+  inits.push({
+    id: 'dma0',
+    label: 'DMA / 外设 I/O',
+    sub: '非对称外设主端口 (NSI)',
+    kind: 'NSI',
+    active: true,
+    workload: 'dma_io',
+    target_summary: 'bus2+mem2',
+  })
+  txs.push({
+    initiator: 'dma0',
+    kind: 'NSI',
+    nodes: ['bus2', 'mem2'],
+    expr: 'dma0.(bus2.dram_io)',
+  })
+
+  const siIds = inits.filter((x) => x.kind === 'SI').map((x) => x.id)
+  const mkStaticRes = (id: string, name: string, role: 'O' | 'T', specNote: string, visitorsList: string[]) => ({
+    id,
+    name,
+    role,
+    usage_pct: 20,
+    visitors: visitorsList,
+    is_contended: visitorsList.length >= 2,
+    is_first_bottleneck: id === 'bus1',
+    severity: 'tolerable',
+    severity_label: '共享硬件层',
+    metric_summary: specNote,
+  })
+
+  return {
+    pmu_mode: 'model_calibrated',
+    pmu_mode_label: `${t.board_model}（${t.soc_name}）静态对称主从共享互连架构（由板卡探测与规格库自动补全）`,
+    initiators: inits,
+    resources: {
+      bus1: mkStaticRes('bus1', `bus₁ · ${t.interconnect_name}`, 'O', t.coherency_protocol, siIds),
+      bus2: mkStaticRes('bus2', 'bus₂ · 主存控制器队列总线', 'O', `${t.dram_type} 读写仲裁`, [...siIds, 'dma0']),
+      tlb: mkStaticRes(
+        'tlb',
+        t.has_mmu ? `MMU / TLB (${Math.round((t.page_size_b || 4096) / 1024)}KiB 页)` : 'MPU / Flash 预取',
+        'T',
+        t.l2_tlb_spec,
+        siIds,
+      ),
+      llc: mkStaticRes(
+        'llc',
+        t.llc_level === 'SRAM' ? `共享 SRAM (${t.llc_kb}KiB)` : `Shared ${t.llc_level} (${t.llc_kb}KiB)`,
+        'T',
+        `${t.llc_ways}路组相联 · ${t.line_size_b}B 缓存行`,
+        siIds,
+      ),
+      mem1: mkStaticRes('mem1', `DRAM 存储体阵列 (${t.dram_type})`, 'T', dramCapacityLabel.value, siIds),
+      mem2: mkStaticRes('mem2', 'DRAM 页表与 DMA 外设共享区', 'T', t.dram_geometry, [...siIds, 'dma0']),
+    },
+    transactions: txs,
+    contended_components: ['tlb', 'bus1', 'llc', 'bus2', 'mem1', 'mem2'],
+    first_bottleneck: 'bus1',
+    channel_classification: `${t.cpu_cores} 核对称主端口 (SI) + 外设 DMA (NSI) 静态互连拓扑`,
+    pmu_table: [],
+  }
+})
+
+function openTopoOverrideEditor() {
+  const t = activeBoardMemTopo.value
+  topoOverrideDraft.value = {
+    cpu_cores: t.cpu_cores,
+    uarch: t.uarch,
+    l1i_kb: t.l1i_kb,
+    l1d_kb: t.l1d_kb,
+    private_l2_kb: t.private_l2_kb,
+    llc_level: t.llc_level,
+    llc_kb: t.llc_kb,
+    llc_ways: t.llc_ways,
+    line_size_b: t.line_size_b,
+    page_size_b: t.page_size_b,
+    dram_total_mb: t.dram_total_mb,
+    dram_type: t.dram_type,
+    l2_tlb_spec: t.l2_tlb_spec,
+    coherency_protocol: t.coherency_protocol,
+  }
+  showTopoOverrideEditor.value = !showTopoOverrideEditor.value
+}
+
+async function handleSaveTopoOverrides(reset = false) {
+  if (!selectedBoardId.value) return
+  savingTopoOverride.value = true
+  try {
+    const res = await boardApi.saveTopologyOverrides(
+      selectedBoardId.value,
+      reset ? {} : { ...topoOverrideDraft.value },
+      reset,
+    )
+    const idx = boards.value.findIndex((x) => x.id === res.data.id)
+    if (idx !== -1) boards.value[idx] = res.data
+    previewCandidateKey.value = ''
+    showTopoOverrideEditor.value = false
+    appliedTuneToast.value = reset
+      ? `✓ 已恢复 ${res.data.name} 的自动探测与芯片手册补全规格`
+      : `✓ 已保存 ${res.data.name} 的存储拓扑校订参数`
+  } catch (err: any) {
+    errorBanner.value = `保存存储拓扑校订失败：${err.response?.data?.detail || err.message}`
+  } finally {
+    savingTopoOverride.value = false
+  }
+}
+
+function ingestAutoDetectedCandidates(
+  sshList: LanDeviceCandidate[] | undefined,
+  serialList: LocalSerialCandidate[] | undefined,
+) {
+  const cands: DiscoveredTopoCandidate[] = []
+  for (const d of sshList || []) {
+    if (!d.already_managed && d.inferred_topology) {
+      cands.push({
+        key: `ssh:${d.ip}:${d.port}`,
+        label: `${d.vendor || 'SSH 开发板'} (${d.ip}${d.port !== 22 ? `:${d.port}` : ''})`,
+        kind: 'ssh',
+        subtitle: d.hostname || d.interface,
+        topo: d.inferred_topology,
+        rawSsh: d,
+      })
+    }
+  }
+  for (const s of serialList || []) {
+    if (!s.already_managed && s.category === 'usb_board' && s.inferred_topology) {
+      cands.push({
+        key: `serial:${s.device}`,
+        label: `${s.board_hint} (${s.device})`,
+        kind: 'serial',
+        subtitle: s.chip_vendor,
+        topo: s.inferred_topology,
+        rawSerial: s,
+      })
+    }
+  }
+  discoveredTopoCandidates.value = cands
+  return cands
+}
+
+async function loadBackgroundAutoDetectedForTopology() {
+  try {
+    const res = await boardApi.autoDetected()
+    ingestAutoDetectedCandidates(res.data.unmanaged_ssh, res.data.unmanaged_usb_serial)
+  } catch {
+    // ignore silent check
+  }
+}
+
+async function handleDiscoverBoardsForTopology() {
+  discoveringTopoBoards.value = true
+  try {
+    const res = await boardApi.discoverLocal(true, true)
+    if (Array.isArray(res.data.boards) && res.data.boards.length > 0) {
+      boards.value = res.data.boards
+      if (!selectedBoardId.value || !boards.value.some((b) => b.id === selectedBoardId.value)) {
+        const onlineFirst = boards.value.find((b) => b.status === 'online') || boards.value[0]
+        if (onlineFirst) selectedBoardId.value = onlineFirst.id
+      }
+    }
+    const cands = ingestAutoDetectedCandidates(res.data.ssh_devices, res.data.serial_ports)
+    previewCandidateKey.value = ''
+    const syncedMsg = `已纳管板卡 ${boards.value.length} 台`
+    const candMsg =
+      cands.length > 0
+        ? `，另发现 ${cands.length} 台未纳管候选板可一键预览/纳管`
+        : '（已按搜索与实板探测信息自动补全当前拓扑）'
+    appliedTuneToast.value = `✓ 板卡搜索与拓扑补全完成：${syncedMsg}${candMsg}`
+  } catch (err: any) {
+    errorBanner.value = `搜索本机与局域网板卡失败：${err.response?.data?.detail || err.message}`
+  } finally {
+    discoveringTopoBoards.value = false
+  }
+}
+
+async function handleAdoptPreviewCandidate() {
+  const cand = activePreviewCandidate.value
+  if (!cand) return
+  adoptingTopoCandidate.value = true
+  try {
+    let created: BoardData
+    if (cand.kind === 'ssh' && cand.rawSsh) {
+      const r = await boardApi.adoptLan({
+        ip: cand.rawSsh.ip,
+        port: cand.rawSsh.port,
+        username: cand.rawSsh.suggested_user || 'pi',
+        name:
+          cand.rawSsh.hostname ||
+          `${(cand.rawSsh.vendor || 'SSH-Board').replace(/\s+/g, '-')}-${cand.rawSsh.ip.split('.').pop()}`,
+      })
+      created = r.data
+    } else if (cand.kind === 'serial' && cand.rawSerial) {
+      const r = await boardApi.adoptSerial({
+        serial_port: cand.rawSerial.device,
+        serial_baud: cand.rawSerial.suggested_baud || 115200,
+        board_type: 'mcu',
+        name: cand.rawSerial.suggested_name,
+      })
+      created = r.data
+    } else {
+      return
+    }
+    const existingIdx = boards.value.findIndex((b) => b.id === created.id)
+    if (existingIdx >= 0) boards.value[existingIdx] = created
+    else boards.value.push(created)
+    selectedBoardId.value = created.id
+    discoveredTopoCandidates.value = discoveredTopoCandidates.value.filter((c) => c.key !== cand.key)
+    previewCandidateKey.value = ''
+    appliedTuneToast.value = `✓ 已纳管并补全「${created.name}」的硬件共享存储拓扑`
+  } catch (err: any) {
+    errorBanner.value = `纳管候选开发板失败：${err.response?.data?.detail || err.message}`
+  } finally {
+    adoptingTopoCandidate.value = false
+  }
+}
 
 function openCodeStageForCore(target: number | 'gcc_opt' | 'full_asm' | 'full_c' | 'atlas', syncRoute = true) {
   inspectedCoreId.value = target
@@ -451,6 +956,9 @@ function openCodeStageForCore(target: number | 'gcc_opt' | 'full_asm' | 'full_c'
 }
 
 watch(stageView, (v) => {
+  if (v === 'topology') {
+    loadBackgroundAutoDetectedForTopology()
+  }
   if (studioTab.value !== 'manual') return
   if (v === 'topology' && route.query.view !== 'topology') {
     router.replace({ path: '/contention', query: { view: 'topology' } })
@@ -6150,7 +6658,7 @@ function exportSelectedCsv() {
           </div>
         </div>
 
-        <!-- ===== 舞台视图 3：纯静态『硬件共享存储拓扑』（四核对称微架构存储层次，剥离运行时绑核与 PMU 结果表） ===== -->
+        <!-- ===== 舞台视图 3：由板卡搜索/探测自动补全的『硬件共享存储拓扑』（剥离运行时绑核与 PMU 结果表） ===== -->
         <div v-else-if="stageView === 'topology'" class="sl-padded-stage">
           <div class="sl-topo-container">
             <div class="sl-topo-tierbar">
@@ -6174,9 +6682,152 @@ function exportSelectedCsv() {
                 </button>
               </div>
               <div class="stt-tier-meta">
-                <span class="stbd-meta">
-                  目标板卡架构：{{ currentBoard?.name || 'ARM Cortex-A72 四核 SoC' }} · {{ boardCores }} 个对称核心 · 共享 LLC {{ boardLlcKb }} KiB
+                <button
+                  type="button"
+                  class="topo-act-btn"
+                  :disabled="probingBoardTelemetry || !selectedBoardId || Boolean(activePreviewCandidate)"
+                  title="通过只读 SSH 探测当前开发板的 sysfs / getconf / device-tree 缓存与页表规格并自动补全拓扑"
+                  @click="handleProbeSelectedBoard"
+                >
+                  {{ probingBoardTelemetry ? '探测中...' : '🔄 探测当前板卡补全' }}
+                </button>
+                <button
+                  type="button"
+                  class="topo-act-btn"
+                  :disabled="discoveringTopoBoards"
+                  title="自动搜索本机 ~/.ssh/config、直连局域网/mDNS SSH 开发板与 USB 串口开发板并补全存储拓扑"
+                  @click="handleDiscoverBoardsForTopology"
+                >
+                  {{ discoveringTopoBoards ? '搜索中...' : '📡 搜索本机/网段板卡' }}
+                </button>
+                <button
+                  type="button"
+                  class="topo-act-btn muted"
+                  :class="{ active: showTopoOverrideEditor }"
+                  :disabled="!selectedBoardId || Boolean(activePreviewCandidate)"
+                  title="查看或手动校订/补全未能自动暴露的自定义硬件规格"
+                  @click="openTopoOverrideEditor"
+                >
+                  ✏️ 校订规格
+                </button>
+              </div>
+            </div>
+
+            <!-- 板卡自动识别与双源补全画像条 -->
+            <div class="topo-autofill-bar">
+              <div class="tab-main">
+                <span class="tab-chip-title">
+                  {{ activePreviewCandidate ? `[搜索候选预览] ${activePreviewCandidate.label}` : (currentBoard?.name || activeBoardMemTopo.board_model) }}
                 </span>
+                <span class="tab-soc-summary">
+                  {{ activeBoardMemTopo.board_model }} · <strong>{{ activeBoardMemTopo.soc_name }}</strong> ·
+                  {{ activeBoardMemTopo.cpu_cores }}× {{ activeBoardMemTopo.uarch }}
+                  <template v-if="activeBoardMemTopo.freq_mhz"> @ {{ activeBoardMemTopo.freq_mhz }} MHz</template>
+                  · Shared {{ activeBoardMemTopo.llc_level }} {{ activeBoardMemTopo.llc_kb }} KiB · {{ dramCapacityLabel }}
+                </span>
+              </div>
+              <div class="tab-badges">
+                <span
+                  v-if="activeBoardMemTopo.stats?.probed_count"
+                  class="topo-prov-pill prov-probed"
+                  title="直接从开发板 Linux sysfs / getconf / procfs / device-tree 实测读取的硬件参数项数"
+                >
+                  ● 实板探测 {{ activeBoardMemTopo.stats.probed_count }} 项
+                </span>
+                <span
+                  v-if="activeBoardMemTopo.stats?.datasheet_count"
+                  class="topo-prov-pill prov-datasheet"
+                  title="根据搜索/探测到的芯片型号 (MIDR / SoC Compatible / OUI / VID:PID) 查微架构手册自动补全的项数"
+                >
+                  ◐ 型号规格补全 {{ activeBoardMemTopo.stats.datasheet_count }} 项
+                </span>
+                <span
+                  v-if="activeBoardMemTopo.stats?.override_count"
+                  class="topo-prov-pill prov-override"
+                  title="由用户手动校订覆盖的参数项数"
+                >
+                  ✎ 手动校订 {{ activeBoardMemTopo.stats.override_count }} 项
+                </span>
+              </div>
+            </div>
+
+            <!-- 若本机搜索发现尚未纳管的候选开发板，支持直接点击预览其自动补全拓扑或一键纳管 -->
+            <div v-if="discoveredTopoCandidates.length > 0" class="topo-candidates-strip">
+              <span class="tcs-lbl">搜索发现候选板卡：</span>
+              <button
+                type="button"
+                class="tcs-chip"
+                :class="{ active: !previewCandidateKey }"
+                @click="previewCandidateKey = ''"
+              >
+                当前已选板 ({{ currentBoard?.name || '默认' }})
+              </button>
+              <button
+                v-for="cand in discoveredTopoCandidates"
+                :key="cand.key"
+                type="button"
+                class="tcs-chip"
+                :class="{ active: previewCandidateKey === cand.key }"
+                @click="previewCandidateKey = cand.key"
+              >
+                {{ cand.label }} · {{ cand.topo.uarch }}
+              </button>
+              <button
+                v-if="activePreviewCandidate"
+                type="button"
+                class="topo-act-btn primary"
+                :disabled="adoptingTopoCandidate"
+                @click="handleAdoptPreviewCandidate"
+              >
+                {{ adoptingTopoCandidate ? '纳管探测中...' : '＋ 纳管该候选板并实测探测' }}
+              </button>
+            </div>
+
+            <!-- 折叠式硬件规格手动校订抽屉（默认收起，保持主界面清爽） -->
+            <div v-if="showTopoOverrideEditor" class="topo-override-drawer">
+              <div class="tod-hd">
+                <strong>校订 / 补全「{{ currentBoard?.name }}」存储层次规格</strong>
+                <span class="tod-sub">适用于 sysfs 未完整暴露缓存拓扑的定制内核、FPGA 软核或新型 RISC-V/ARM 开发板</span>
+              </div>
+              <div class="tod-grid">
+                <label>物理核数 <input v-model.number="topoOverrideDraft.cpu_cores" type="number" min="1" max="32" /></label>
+                <label>核心微架构 <input v-model="topoOverrideDraft.uarch" type="text" /></label>
+                <label>L1I (KiB) <input v-model.number="topoOverrideDraft.l1i_kb" type="number" min="0" /></label>
+                <label>L1D (KiB) <input v-model.number="topoOverrideDraft.l1d_kb" type="number" min="0" /></label>
+                <label>核私有 L2 (KiB, 无填0) <input v-model.number="topoOverrideDraft.private_l2_kb" type="number" min="0" /></label>
+                <label>
+                  共享末级层级
+                  <select v-model="topoOverrideDraft.llc_level">
+                    <option value="L2">Shared L2</option>
+                    <option value="L3">Shared L3</option>
+                    <option value="SRAM">片上 SRAM</option>
+                  </select>
+                </label>
+                <label>共享 LLC (KiB) <input v-model.number="topoOverrideDraft.llc_kb" type="number" min="16" /></label>
+                <label>LLC 相联路数 <input v-model.number="topoOverrideDraft.llc_ways" type="number" min="1" /></label>
+                <label>缓存行 (Bytes) <input v-model.number="topoOverrideDraft.line_size_b" type="number" min="16" /></label>
+                <label>页大小 (Bytes) <input v-model.number="topoOverrideDraft.page_size_b" type="number" min="0" step="4096" /></label>
+                <label>主存容量 (MiB) <input v-model.number="topoOverrideDraft.dram_total_mb" type="number" min="0" /></label>
+                <label>主存颗粒类型 <input v-model="topoOverrideDraft.dram_type" type="text" /></label>
+              </div>
+              <div class="tod-actions">
+                <button
+                  type="button"
+                  class="topo-act-btn primary"
+                  :disabled="savingTopoOverride"
+                  @click="handleSaveTopoOverrides(false)"
+                >
+                  保存校订参数
+                </button>
+                <button
+                  type="button"
+                  class="topo-act-btn muted"
+                  :disabled="savingTopoOverride"
+                  @click="handleSaveTopoOverrides(true)"
+                >
+                  恢复自动探测与手册补全
+                </button>
+                <button type="button" class="sl-link-btn muted" @click="showTopoOverrideEditor = false">收起</button>
               </div>
             </div>
 
@@ -6184,7 +6835,7 @@ function exportSelectedCsv() {
               <div class="stt-left">
                 <span class="stt-lbl">访存路径演示</span>
                 <button
-                  v-for="pat in HW_ARCH_PATTERNS"
+                  v-for="pat in hwArchPatterns"
                   :key="pat.key"
                   type="button"
                   class="stt-pill"
@@ -6203,56 +6854,56 @@ function exportSelectedCsv() {
             <div v-if="topoLayer !== 'master_slave'" class="sl-topo-layer-block">
               <div class="sl-topo-grid">
                 <div class="sl-topo-svg-col">
-                  <svg viewBox="0 0 460 316" class="soc-svg interactive-topo-svg">
+                  <svg viewBox="0 0 460 318" class="soc-svg interactive-topo-svg">
                     <rect
                       x="4"
                       y="4"
                       width="452"
-                      height="308"
+                      height="310"
                       rx="3"
                       fill="var(--rvs-bg-panel, #fbfcfd)"
                       stroke="var(--rvs-border, #dce4ec)"
                       stroke-width="1"
                       @click.self="selectedTopoNode = 'all'"
                     />
-                    <text x="16" y="21" fill="var(--rvs-text-muted, #64748b)" font-size="9.6" font-weight="600" font-family="Consolas, 'Microsoft YaHei', monospace">
-                      对称多核私有缓存与四层共享存储拓扑（点击任意硬件层可单独聚焦）
+                    <text x="16" y="21" fill="var(--rvs-text-muted, #64748b)" font-size="9.5" font-weight="600" font-family="Consolas, 'Microsoft YaHei', monospace">
+                      {{ activeBoardMemTopo.soc_name }} · {{ activeBoardMemTopo.cpu_cores }}核私有缓存与共享存储拓扑（点击硬件层聚焦）
                     </text>
 
-                    <!-- 顶排 4 个完全对称的物理 CPU 核心（无『被测/干扰』硬编码角色） -->
-                    <template v-for="cid in [0, 1, 2, 3]" :key="'sym-core-' + cid">
-                      <g :transform="`translate(${16 + cid * 109}, 32)`" class="topo-node">
+                    <!-- 顶排：按探测板卡实际核数与微架构自适应生成的物理核心框 -->
+                    <template v-for="cb in topoCoreBoxes" :key="cb.key">
+                      <g :transform="`translate(${cb.x}, 32)`" class="topo-node">
                         <rect
-                          width="99"
-                          height="58"
+                          :width="cb.w"
+                          height="60"
                           rx="3"
-                          fill="#f4f8f7"
+                          :fill="cb.hasPrivL2 ? '#eef6f4' : '#f4f8f7'"
                           stroke="var(--rvs-accent, #1e6f5c)"
                           stroke-width="1.35"
                         />
-                        <text x="49.5" y="17" text-anchor="middle" fill="var(--rvs-accent, #1e6f5c)" font-size="10.4" font-weight="700" font-family="Consolas, monospace">
-                          CPU {{ cid }} (对称物理核)
+                        <text :x="cb.w / 2" y="17" text-anchor="middle" fill="var(--rvs-accent, #1e6f5c)" :font-size="topoCoreBoxes.length > 4 ? 9.1 : 10.0" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
+                          {{ cb.title }}
                         </text>
-                        <text x="49.5" y="33" text-anchor="middle" fill="#1e293b" font-size="8.9" font-weight="600">
-                          私有 L1I 48K / L1D 32K
+                        <text :x="cb.w / 2" y="33" text-anchor="middle" fill="#1e293b" :font-size="topoCoreBoxes.length > 4 ? 8.1 : 8.8" font-weight="600">
+                          {{ cb.l1Line }}
                         </text>
-                        <text x="49.5" y="47" text-anchor="middle" fill="#64748b" font-size="8.4" font-family="Consolas, monospace">
-                          私有 L1 iTLB / dTLB
+                        <text :x="cb.w / 2" y="48" text-anchor="middle" :fill="cb.hasPrivL2 ? '#1e6f5c' : '#64748b'" :font-size="topoCoreBoxes.length > 4 ? 7.8 : 8.3" font-family="Consolas, 'Microsoft YaHei', monospace">
+                          {{ cb.subLine }}
                         </text>
                       </g>
 
-                      <!-- 对称核心到共享 L2 dTLB 的地址转换通路 -->
+                      <!-- 核心到共享二级 TLB 的地址转换通路 -->
                       <path
-                        :d="`M ${65 + cid * 109} 90 L ${65 + cid * 109} 110 L ${52 + cid * 24} 110 L ${52 + cid * 24} 142`"
+                        :d="`M ${cb.cx} 92 L ${cb.cx} 111 L ${cb.tlbEntryX} 111 L ${cb.tlbEntryX} 142`"
                         :stroke="isStaticHwLayerActive('tlb') ? '#2f5568' : '#cbd5e1'"
                         stroke-dasharray="3 2"
-                        :stroke-width="isStaticHwLayerActive('tlb') ? 1.6 : 1.0"
+                        :stroke-width="isStaticHwLayerActive('tlb') ? 1.55 : 1.0"
                         :opacity="isStaticHwLayerActive('tlb') ? 0.9 : 0.35"
                         fill="none"
                       />
-                      <!-- 对称核心到共享 LLC 的缓存行通路 -->
+                      <!-- 核心到共享末级缓存 (Shared L2 / L3 / SRAM) 的缓存行通路 -->
                       <path
-                        :d="`M ${65 + cid * 109} 90 L ${65 + cid * 109} 124 L ${215 + cid * 36} 124 L ${215 + cid * 36} 142`"
+                        :d="`M ${cb.cx} 92 L ${cb.cx} 125 L ${cb.llcEntryX} 125 L ${cb.llcEntryX} 142`"
                         :stroke="isStaticHwLayerActive('llc') ? 'var(--rvs-accent, #1e6f5c)' : '#cbd5e1'"
                         :stroke-width="isStaticHwLayerActive('llc') ? 1.85 : 1.0"
                         :opacity="isStaticHwLayerActive('llc') ? 0.95 : 0.35"
@@ -6260,7 +6911,7 @@ function exportSelectedCsv() {
                       />
                     </template>
 
-                    <!-- 1. MMU / 共享 L2 dTLB -->
+                    <!-- 1. MMU / 共享二级 TLB（或无 MMU 板卡的 MPU / Flash 预取） -->
                     <g
                       transform="translate(16, 142)"
                       class="topo-node"
@@ -6275,15 +6926,19 @@ function exportSelectedCsv() {
                         :stroke="isStaticHwLayerActive('tlb') ? '#2f5568' : '#cbd5e1'"
                         :stroke-width="isStaticHwLayerActive('tlb') ? 1.8 : 1.1"
                       />
-                      <text x="68" y="18" text-anchor="middle" fill="#1e293b" font-size="10.0" font-weight="700">
-                        MMU / 共享 L2 dTLB
+                      <text x="68" y="18" text-anchor="middle" fill="#1e293b" font-size="9.9" font-weight="700">
+                        {{ activeBoardMemTopo.has_mmu ? 'MMU / 共享二级 TLB' : 'MPU / Flash 预取缓存' }}
                       </text>
-                      <text x="68" y="34" text-anchor="middle" fill="#475569" font-size="8.6" font-family="Consolas, 'Microsoft YaHei', monospace">
-                        4KiB 页映射 · 页表遍历器
+                      <text x="68" y="34" text-anchor="middle" fill="#475569" font-size="8.5" font-family="Consolas, 'Microsoft YaHei', monospace">
+                        {{
+                          activeBoardMemTopo.has_mmu
+                            ? `${Math.round((activeBoardMemTopo.page_size_b || 4096) / 1024)}KiB 页映射 · 硬件 PTW`
+                            : '物理直映 · 无虚拟页表'
+                        }}
                       </text>
                     </g>
 
-                    <!-- 2. Shared LLC 共享末级缓存 -->
+                    <!-- 2. Shared L2 / L3 / SRAM 共享末级缓存 -->
                     <g
                       transform="translate(162, 142)"
                       class="topo-node"
@@ -6298,11 +6953,15 @@ function exportSelectedCsv() {
                         :stroke="isStaticHwLayerActive('llc') ? 'var(--rvs-accent, #1e6f5c)' : '#cbd5e1'"
                         :stroke-width="isStaticHwLayerActive('llc') ? 1.9 : 1.1"
                       />
-                      <text x="141" y="18" text-anchor="middle" fill="#0f172a" font-size="10.3" font-weight="700">
-                        Shared LLC 共享末级缓存 ({{ boardLlcKb }} KiB)
+                      <text x="141" y="18" text-anchor="middle" fill="#0f172a" font-size="10.2" font-weight="700">
+                        {{
+                          activeBoardMemTopo.llc_level === 'SRAM'
+                            ? `片上共享 SRAM (${activeBoardMemTopo.llc_kb} KiB)`
+                            : `Shared ${activeBoardMemTopo.llc_level} 共享末级缓存 (${activeBoardMemTopo.llc_kb} KiB)`
+                        }}
                       </text>
-                      <text x="141" y="34" text-anchor="middle" fill="#1e6f5c" font-size="8.8" font-weight="600" font-family="Consolas, 'Microsoft YaHei', monospace">
-                        全核共享 · 64B 缓存行 · 16 路组相联 · MSHR 缺失队列
+                      <text x="141" y="34" text-anchor="middle" fill="#1e6f5c" font-size="8.7" font-weight="600" font-family="Consolas, 'Microsoft YaHei', monospace">
+                        {{ activeBoardMemTopo.llc_shared_scope }} · {{ activeBoardMemTopo.line_size_b }}B 缓存行 · {{ activeBoardMemTopo.llc_ways }} 路组相联
                       </text>
                     </g>
 
@@ -6323,7 +6982,7 @@ function exportSelectedCsv() {
                       :stroke-width="isStaticHwLayerActive('bus') ? 2.0 : 1.0"
                     />
 
-                    <!-- 3. 一致性总线与内存控制器队列 -->
+                    <!-- 3. 片上一致性互连总线 & 控制器队列 -->
                     <g
                       transform="translate(16, 204)"
                       class="topo-node"
@@ -6338,11 +6997,11 @@ function exportSelectedCsv() {
                         :stroke="isStaticHwLayerActive('bus') ? '#2f5568' : '#cbd5e1'"
                         :stroke-width="isStaticHwLayerActive('bus') ? 1.8 : 1.1"
                       />
-                      <text x="214" y="17" text-anchor="middle" fill="#0f172a" font-size="10.1" font-weight="700">
-                        片上缓存一致性互连总线 &amp; 内存控制器队列
+                      <text x="214" y="17" text-anchor="middle" fill="#0f172a" font-size="10.0" font-weight="700">
+                        {{ activeBoardMemTopo.interconnect_name }}
                       </text>
-                      <text x="214" y="33" text-anchor="middle" fill="#475569" font-size="8.7" font-family="Consolas, 'Microsoft YaHei', monospace">
-                        MOESI 嗅探广播 (Snoop) · 脏行写回队列 (WBQ) · 读写切换仲裁 (t_WTR)
+                      <text x="214" y="33" text-anchor="middle" fill="#475569" font-size="8.6" font-family="Consolas, 'Microsoft YaHei', monospace">
+                        {{ activeBoardMemTopo.coherency_protocol }}
                       </text>
                     </g>
 
@@ -6370,20 +7029,20 @@ function exportSelectedCsv() {
                         :stroke="isStaticHwLayerActive('dram') ? '#9c5a3c' : '#cbd5e1'"
                         :stroke-width="isStaticHwLayerActive('dram') ? 1.8 : 1.1"
                       />
-                      <text x="214" y="17" text-anchor="middle" fill="#0f172a" font-size="10.1" font-weight="700">
-                        片外 DRAM 多存储体与行缓冲器 (Banks &amp; Row Buffers)
+                      <text x="214" y="17" text-anchor="middle" fill="#0f172a" font-size="10.0" font-weight="700">
+                        {{ activeBoardMemTopo.has_mmu ? `片外 DRAM (${dramCapacityLabel})` : `主存储阵列 (${dramCapacityLabel})` }}
                       </text>
-                      <text x="214" y="33" text-anchor="middle" fill="#7c4329" font-size="8.7" font-family="Consolas, 'Microsoft YaHei', monospace">
-                        每 Bank 唯一激活行 Sense-Amp (4~8KiB) · 同 Bank 跨行触发 t_RP + t_RCD
+                      <text x="214" y="33" text-anchor="middle" fill="#7c4329" font-size="8.6" font-family="Consolas, 'Microsoft YaHei', monospace">
+                        {{ activeBoardMemTopo.dram_geometry }}
                       </text>
                     </g>
                   </svg>
                 </div>
 
-                <!-- 右侧：纯静态硬件规格与共享争用机理说明表（不掺杂实测百分比与 PMU 结果） -->
+                <!-- 右侧：由探测与芯片规格库补全的硬件层次表（标注数据来源，不混入实测结果） -->
                 <div class="sl-topo-side">
                   <div class="sts-subhd">
-                    <strong>片上至片外四层共享硬件规格与跨核交汇机理</strong>
+                    <strong>板卡存储层次硬件规格与跨核交汇机理（自动补全）</strong>
                     <button
                       v-if="selectedTopoNode !== 'all' || hwArchPattern !== 'all_arch'"
                       type="button"
@@ -6397,7 +7056,7 @@ function exportSelectedCsv() {
                   <table class="sl-topo-matrix">
                     <thead>
                       <tr>
-                        <th style="width: 145px">共享存储硬件层</th>
+                        <th style="width: 158px">存储层次与数据来源</th>
                         <th>微架构规格与共享范围</th>
                         <th>触发跨核争用的访存特征</th>
                       </tr>
@@ -6405,13 +7064,18 @@ function exportSelectedCsv() {
                     <tbody>
                       <tr
                         v-for="ly in staticHwLayerSpecs"
-                        :key="ly.key"
+                        :key="ly.rowKey"
                         class="sl-topo-row"
-                        :class="{ active: isStaticHwLayerActive(ly.key) }"
-                        @click="selectTopoNode(selectedTopoNode === ly.key ? 'all' : ly.key)"
+                        :class="{ active: ly.layerKey ? isStaticHwLayerActive(ly.layerKey) : hwArchPattern === 'l1_private' }"
+                        @click="
+                          ly.layerKey
+                            ? selectTopoNode(selectedTopoNode === ly.layerKey ? 'all' : ly.layerKey)
+                            : (hwArchPattern = hwArchPattern === 'l1_private' ? 'all_arch' : 'l1_private')
+                        "
                       >
                         <td>
                           <strong class="stm-title">{{ ly.name }}</strong>
+                          <span class="topo-prov-tag" :class="ly.prov.cls">{{ ly.prov.label }}</span>
                         </td>
                         <td>
                           <div style="font-size: 11.5px; color: #1e293b; font-weight: 600">{{ ly.spec }}</div>
@@ -6429,8 +7093,9 @@ function exportSelectedCsv() {
 
             <div v-else class="sl-topo-layer-block">
               <PmuResourceDiagram
-                :topology="activePmuTopology"
-                title="片上主从互连总线架构框图 (SI / NSI 共享组件层次)"
+                static-arch-only
+                :topology="staticBoardMasterSlaveTopology"
+                :title="`${activeBoardMemTopo.board_model} (${activeBoardMemTopo.soc_name}) · 主从互连总线架构框图`"
               />
             </div>
           </div>
@@ -10298,6 +10963,198 @@ function exportSelectedCsv() {
   border-radius: 3px;
   font-size: 11.8px;
   color: #334155;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
+}
+
+.topo-act-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #0f3d32;
+  background: #eef6f3;
+  border: 1px solid #b8d8cc;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.topo-act-btn:hover:not(:disabled) {
+  background: #dff0ea;
+  border-color: var(--rvs-accent, #1e6f5c);
+}
+.topo-act-btn.primary {
+  background: var(--rvs-accent, #1e6f5c);
+  border-color: var(--rvs-accent, #1e6f5c);
+  color: #ffffff;
+}
+.topo-act-btn.muted {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+.topo-act-btn.muted.active {
+  background: #eef6f3;
+  border-color: var(--rvs-accent, #1e6f5c);
+  color: #0f3d32;
+}
+.topo-act-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.topo-autofill-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  background: linear-gradient(90deg, #f3f9f6 0%, #f8fafc 100%);
+  border: 1px solid #cfe2da;
+  border-radius: 4px;
+}
+.tab-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: #1e293b;
+}
+.tab-chip-title {
+  padding: 2px 8px;
+  border-radius: 3px;
+  background: var(--rvs-accent, #1e6f5c);
+  color: #ffffff;
+  font-size: 11.2px;
+  font-weight: 700;
+}
+.tab-soc-summary {
+  color: #334155;
+}
+.tab-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.topo-prov-pill,
+.topo-prov-tag {
+  display: inline-block;
+  font-size: 10.4px;
+  font-weight: 700;
+  padding: 1.5px 6px;
+  border-radius: 3px;
+  line-height: 1.35;
+}
+.topo-prov-tag {
+  margin-top: 4px;
+}
+.prov-probed {
+  background: #e6f5ef;
+  color: #14634f;
+  border: 1px solid #b5decb;
+}
+.prov-datasheet {
+  background: #eaf1f8;
+  color: #264b66;
+  border: 1px solid #c3d7ea;
+}
+.prov-override {
+  background: #fbf1e6;
+  color: #8a4f21;
+  border: 1px solid #e7c9a9;
+}
+.prov-default {
+  background: #f1f5f9;
+  color: #64748b;
+  border: 1px solid #cbd5e1;
+}
+
+.topo-candidates-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  background: #f8fafc;
+  border: 1px dashed #b8cbd8;
+  border-radius: 4px;
+  font-size: 11.5px;
+}
+.tcs-lbl {
+  font-weight: 700;
+  color: #334155;
+}
+.tcs-chip {
+  padding: 3px 9px;
+  font-size: 11.3px;
+  font-weight: 600;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #334155;
+  cursor: pointer;
+}
+.tcs-chip.active {
+  background: #e8f4f0;
+  border-color: var(--rvs-accent, #1e6f5c);
+  color: #0f3d32;
+  font-weight: 700;
+}
+
+.topo-override-drawer {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: #fbfcfd;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+}
+.tod-hd {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: #0f172a;
+}
+.tod-sub {
+  font-size: 11px;
+  color: #64748b;
+}
+.tod-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px 10px;
+  margin-bottom: 10px;
+}
+.tod-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #475569;
+}
+.tod-grid input,
+.tod-grid select {
+  padding: 4px 6px;
+  font-size: 11.5px;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #0f172a;
+}
+.tod-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

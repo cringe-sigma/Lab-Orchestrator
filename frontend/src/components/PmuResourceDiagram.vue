@@ -8,16 +8,22 @@ const props = defineProps<{
   topology: PmuResourceTopology
   title?: string
   initialView?: PmuViewKey
+  staticArchOnly?: boolean
 }>()
 
 const activePmuView = ref<PmuViewKey>(props.initialView || 'arch')
 const pinnedPmuViews = ref<PmuViewKey[]>([])
 
-const PMU_VIEW_TABS: Array<{ key: PmuViewKey; label: string; tip: string }> = [
-  { key: 'arch', label: '主从总线架构图', tip: '四核 CPU 与 DMA 经一致性总线、Shared LLC、内存控制器队列访问 DRAM 的五级负载框图' },
-  { key: 'tx_tree', label: '并发事务交集树', tip: '各并发发起端访存事务路径与共享硬件瓶颈交集树' },
-  { key: 'pmu_bars', label: 'PMU 计数器对比', tip: '各硬件性能事件在单核 Solo 与多核并发下的使用程度对比' },
-]
+const PMU_VIEW_TABS = computed<Array<{ key: PmuViewKey; label: string; tip: string }>>(() => {
+  const base: Array<{ key: PmuViewKey; label: string; tip: string }> = [
+    { key: 'arch', label: '主从总线架构图', tip: '多核 CPU (SI) 与外设 DMA (NSI) 经一致性互连、Shared LLC、内存控制器访问 DRAM 的架构框图' },
+    { key: 'tx_tree', label: props.staticArchOnly ? '主从共享路径树' : '并发事务交集树', tip: '各主端口访存通路与共享硬件组件拓扑树' },
+  ]
+  if (!props.staticArchOnly) {
+    base.push({ key: 'pmu_bars', label: 'PMU 计数器对比', tip: '各硬件性能事件在单核 Solo 与多核并发下的使用程度对比' })
+  }
+  return base
+})
 
 function isPmuPinned(k: PmuViewKey): boolean {
   return pinnedPmuViews.value.includes(k)
@@ -34,7 +40,7 @@ const visiblePinnedPmuViews = computed(() =>
 )
 
 function pmuViewLabel(k: PmuViewKey): string {
-  return PMU_VIEW_TABS.find((t) => t.key === k)?.label || k
+  return PMU_VIEW_TABS.value.find((t) => t.key === k)?.label || k
 }
 
 interface TierVisual {
@@ -235,10 +241,10 @@ const treeLayout = computed(() => {
       <div class="pth-left">
         <h4>{{ title || 'PMU 主从硬件组件资源使用度与事务争用树' }}</h4>
         <span class="ch-tag">{{ topology.channel_classification }}</span>
-        <span v-if="topology.first_bottleneck && topology.first_bottleneck !== 'none'" class="bn-tag">
+        <span v-if="!staticArchOnly && topology.first_bottleneck && topology.first_bottleneck !== 'none'" class="bn-tag">
           首交瓶颈：<code>{{ topology.first_bottleneck }}</code>
         </span>
-        <span class="rvs-info-dot" :data-hover-tip="topology.pmu_mode_label">标定来源</span>
+        <span class="rvs-info-dot" :data-hover-tip="topology.pmu_mode_label">{{ staticArchOnly ? '数据来源' : '标定来源' }}</span>
       </div>
 
       <div class="sub-tabs">
@@ -306,7 +312,7 @@ const treeLayout = computed(() => {
             </marker>
           </defs>
 
-          <!-- 顶层 MMU/TLB 共享目标 (程度自适应着色) -->
+          <!-- 顶层 MMU/TLB 共享目标 -->
           <g transform="translate(18, 6)">
             <rect
               width="310"
@@ -315,21 +321,23 @@ const treeLayout = computed(() => {
               :fill="tierOfUsage(resOf('tlb').usage_pct).boxFill"
               :stroke="tierOfUsage(resOf('tlb').usage_pct).boxStroke"
               :stroke-width="tierOfUsage(resOf('tlb').usage_pct).strokeW"
-              :stroke-dasharray="resOf('tlb').usage_pct < 15 ? '4 2' : 'none'"
+              :stroke-dasharray="!staticArchOnly && resOf('tlb').usage_pct < 15 ? '4 2' : 'none'"
             />
             <text x="10" y="14" font-size="10.4" font-weight="700" fill="#0f172a">
-              MMU / dTLB 页表缓存 · {{ resOf('tlb').usage_pct }}% ({{ tierOfUsage(resOf('tlb').usage_pct).levelLabel }})
+              {{ staticArchOnly ? resOf('tlb').name : `MMU / dTLB 页表缓存 · ${resOf('tlb').usage_pct}% (${tierOfUsage(resOf('tlb').usage_pct).levelLabel})` }}
             </text>
             <text x="10" y="27" font-size="9" fill="#475569">{{ resOf('tlb').metric_summary }}</text>
-            <rect x="228" y="10" width="72" height="8" rx="2" fill="#e2e8f0" />
-            <rect
-              x="228"
-              y="10"
-              :width="Math.max(2, Math.min(72, (resOf('tlb').usage_pct / 100) * 72))"
-              height="8"
-              rx="2"
-              :fill="tierOfUsage(resOf('tlb').usage_pct).barColor"
-            />
+            <template v-if="!staticArchOnly">
+              <rect x="228" y="10" width="72" height="8" rx="2" fill="#e2e8f0" />
+              <rect
+                x="228"
+                y="10"
+                :width="Math.max(2, Math.min(72, (resOf('tlb').usage_pct / 100) * 72))"
+                height="8"
+                rx="2"
+                :fill="tierOfUsage(resOf('tlb').usage_pct).barColor"
+              />
+            </template>
           </g>
 
           <!-- 发起端行：4 个 CPU 核心 + 1 个外设 DMA -->
@@ -361,7 +369,17 @@ const treeLayout = computed(() => {
               {{ ib.isVictim ? `★${ib.label}` : ib.label }}
             </text>
             <text :x="ib.cx" :y="ib.y + 31" text-anchor="middle" font-size="9" fill="#475569">
-              {{ ib.isVictim ? '被测主核 (Victim)' : ib.kind === 'NSI' ? 'DMA (NSI)' : ib.active ? '并发干扰核' : '静默空闲' }}
+              {{
+                staticArchOnly
+                  ? (ib.kind === 'NSI' ? '外设主端口 (NSI)' : '对称核心主端口 (SI)')
+                  : ib.isVictim
+                    ? '被测主核 (Victim)'
+                    : ib.kind === 'NSI'
+                      ? 'DMA (NSI)'
+                      : ib.active
+                        ? '并发干扰核'
+                        : '静默空闲'
+              }}
             </text>
             <text :x="ib.cx" :y="ib.y + 45" text-anchor="middle" font-size="8.1" font-weight="600" :fill="ib.active ? '#1e293b' : '#94a3b8'">
               {{ ib.sub.replace(/^★\s*/, '').replace(/\s*\(Victim SI\)/, '').slice(0, 18) }}
@@ -402,23 +420,25 @@ const treeLayout = computed(() => {
             />
             <text x="12" y="15" font-size="10.8" font-weight="700" fill="#0f172a">
               {{ resOf('bus1').name }}
-              <tspan v-if="resOf('bus1').is_first_bottleneck" fill="#b45309"> [★首交点]</tspan>
+              <tspan v-if="!staticArchOnly && resOf('bus1').is_first_bottleneck" fill="#b45309"> [★首交点]</tspan>
             </text>
             <text x="12" y="28" font-size="9.2" fill="#475569">
-              {{ resOf('bus1').metric_summary }} · {{ tierOfUsage(resOf('bus1').usage_pct).levelLabel }}
+              {{ staticArchOnly ? resOf('bus1').metric_summary : `${resOf('bus1').metric_summary} · ${tierOfUsage(resOf('bus1').usage_pct).levelLabel}` }}
             </text>
-            <rect x="314" y="8" width="96" height="9" rx="2" fill="#e2e8f0" />
-            <rect
-              x="314"
-              y="8"
-              :width="Math.max(2, Math.min(96, (resOf('bus1').usage_pct / 100) * 96))"
-              height="9"
-              rx="2"
-              :fill="tierOfUsage(resOf('bus1').usage_pct).barColor"
-            />
-            <text x="362" y="29" text-anchor="middle" font-size="9.3" font-weight="700" :fill="tierOfUsage(resOf('bus1').usage_pct).textColor">
-              {{ resOf('bus1').usage_pct }}% ({{ tierOfUsage(resOf('bus1').usage_pct).levelLabel }})
-            </text>
+            <template v-if="!staticArchOnly">
+              <rect x="314" y="8" width="96" height="9" rx="2" fill="#e2e8f0" />
+              <rect
+                x="314"
+                y="8"
+                :width="Math.max(2, Math.min(96, (resOf('bus1').usage_pct / 100) * 96))"
+                height="9"
+                rx="2"
+                :fill="tierOfUsage(resOf('bus1').usage_pct).barColor"
+              />
+              <text x="362" y="29" text-anchor="middle" font-size="9.3" font-weight="700" :fill="tierOfUsage(resOf('bus1').usage_pct).textColor">
+                {{ resOf('bus1').usage_pct }}% ({{ tierOfUsage(resOf('bus1').usage_pct).levelLabel }})
+              </text>
+            </template>
           </g>
 
           <!-- bus1 -> 共享末级缓存 LLC Target (线宽随 LLC 压力缩放) -->
@@ -444,18 +464,20 @@ const treeLayout = computed(() => {
               {{ resOf('llc').name }}
             </text>
             <text x="12" y="29" font-size="9.2" fill="#334155">{{ resOf('llc').metric_summary }}</text>
-            <rect x="202" y="8" width="90" height="9" rx="2" fill="#e2e8f0" />
-            <rect
-              x="202"
-              y="8"
-              :width="Math.max(2, Math.min(90, (resOf('llc').usage_pct / 100) * 90))"
-              height="9"
-              rx="2"
-              :fill="tierOfUsage(resOf('llc').usage_pct).barColor"
-            />
-            <text x="247" y="29" text-anchor="middle" font-size="9.3" font-weight="700" :fill="tierOfUsage(resOf('llc').usage_pct).textColor">
-              {{ resOf('llc').usage_pct }}% ({{ tierOfUsage(resOf('llc').usage_pct).levelLabel }})
-            </text>
+            <template v-if="!staticArchOnly">
+              <rect x="202" y="8" width="90" height="9" rx="2" fill="#e2e8f0" />
+              <rect
+                x="202"
+                y="8"
+                :width="Math.max(2, Math.min(90, (resOf('llc').usage_pct / 100) * 90))"
+                height="9"
+                rx="2"
+                :fill="tierOfUsage(resOf('llc').usage_pct).barColor"
+              />
+              <text x="247" y="29" text-anchor="middle" font-size="9.3" font-weight="700" :fill="tierOfUsage(resOf('llc').usage_pct).textColor">
+                {{ resOf('llc').usage_pct }}% ({{ tierOfUsage(resOf('llc').usage_pct).levelLabel }})
+              </text>
+            </template>
           </g>
 
           <!-- LLC -> 主存控制器队列总线 bus2 (缓存内命中时此连线自动变细变淡！) -->
@@ -483,20 +505,22 @@ const treeLayout = computed(() => {
               {{ resOf('bus2').name }}
             </text>
             <text x="12" y="28" font-size="9.2" fill="#475569">
-              {{ resOf('bus2').metric_summary }} · 穿透 LLC 源: {{ resOf('bus2').visitors.join(', ') || '无' }}
+              {{ resOf('bus2').metric_summary }} · 共享访问源: {{ resOf('bus2').visitors.join(', ') || '无' }}
             </text>
-            <rect x="414" y="8" width="104" height="9" rx="2" fill="#e2e8f0" />
-            <rect
-              x="414"
-              y="8"
-              :width="Math.max(2, Math.min(104, (resOf('bus2').usage_pct / 100) * 104))"
-              height="9"
-              rx="2"
-              :fill="tierOfUsage(resOf('bus2').usage_pct).barColor"
-            />
-            <text x="466" y="29" text-anchor="middle" font-size="9.3" font-weight="700" :fill="tierOfUsage(resOf('bus2').usage_pct).textColor">
-              {{ resOf('bus2').usage_pct }}% ({{ tierOfUsage(resOf('bus2').usage_pct).levelLabel }})
-            </text>
+            <template v-if="!staticArchOnly">
+              <rect x="414" y="8" width="104" height="9" rx="2" fill="#e2e8f0" />
+              <rect
+                x="414"
+                y="8"
+                :width="Math.max(2, Math.min(104, (resOf('bus2').usage_pct / 100) * 104))"
+                height="9"
+                rx="2"
+                :fill="tierOfUsage(resOf('bus2').usage_pct).barColor"
+              />
+              <text x="466" y="29" text-anchor="middle" font-size="9.3" font-weight="700" :fill="tierOfUsage(resOf('bus2').usage_pct).textColor">
+                {{ resOf('bus2').usage_pct }}% ({{ tierOfUsage(resOf('bus2').usage_pct).levelLabel }})
+              </text>
+            </template>
           </g>
 
           <!-- bus2 -> mem1 & mem2 (各自线宽按对应 DRAM 存储体实际负载独立缩放！) -->
@@ -532,21 +556,23 @@ const treeLayout = computed(() => {
               :stroke-dasharray="resOf('mem1').usage_pct < 15 ? '4 2' : 'none'"
             />
             <text x="10" y="16" font-size="10.6" font-weight="700" fill="#0f172a">
-              mem₁: 主数据 DRAM Bank 与行缓冲
+              {{ staticArchOnly ? resOf('mem1').name : 'mem₁: 主数据 DRAM Bank 与行缓冲' }}
             </text>
             <text x="10" y="30" font-size="9.1" fill="#334155">{{ resOf('mem1').metric_summary }}</text>
-            <rect x="10" y="38" width="142" height="8" rx="2" fill="#e2e8f0" />
-            <rect
-              x="10"
-              y="38"
-              :width="Math.max(2, Math.min(142, (resOf('mem1').usage_pct / 100) * 142))"
-              height="8"
-              rx="2"
-              :fill="tierOfUsage(resOf('mem1').usage_pct).barColor"
-            />
-            <text x="158" y="45" font-size="9.3" font-weight="700" :fill="tierOfUsage(resOf('mem1').usage_pct).textColor">
-              {{ resOf('mem1').usage_pct }}% {{ tierOfUsage(resOf('mem1').usage_pct).levelLabel }}
-            </text>
+            <template v-if="!staticArchOnly">
+              <rect x="10" y="38" width="142" height="8" rx="2" fill="#e2e8f0" />
+              <rect
+                x="10"
+                y="38"
+                :width="Math.max(2, Math.min(142, (resOf('mem1').usage_pct / 100) * 142))"
+                height="8"
+                rx="2"
+                :fill="tierOfUsage(resOf('mem1').usage_pct).barColor"
+              />
+              <text x="158" y="45" font-size="9.3" font-weight="700" :fill="tierOfUsage(resOf('mem1').usage_pct).textColor">
+                {{ resOf('mem1').usage_pct }}% {{ tierOfUsage(resOf('mem1').usage_pct).levelLabel }}
+              </text>
+            </template>
           </g>
 
           <g transform="translate(284, 299)">
@@ -557,24 +583,26 @@ const treeLayout = computed(() => {
               :fill="tierOfUsage(resOf('mem2').usage_pct).boxFill"
               :stroke="tierOfUsage(resOf('mem2').usage_pct).boxStroke"
               :stroke-width="tierOfUsage(resOf('mem2').usage_pct).strokeW"
-              :stroke-dasharray="resOf('mem2').usage_pct < 15 ? '4 2' : 'none'"
+              :stroke-dasharray="!staticArchOnly && resOf('mem2').usage_pct < 15 ? '4 2' : 'none'"
             />
             <text x="10" y="16" font-size="10.6" font-weight="700" fill="#0f172a">
-              mem₂: 次存储体 / 页表回填与外设区
+              {{ staticArchOnly ? resOf('mem2').name : 'mem₂: 次存储体 / 页表回填与外设区' }}
             </text>
             <text x="10" y="30" font-size="9.1" fill="#334155">{{ resOf('mem2').metric_summary }}</text>
-            <rect x="10" y="38" width="154" height="8" rx="2" fill="#e2e8f0" />
-            <rect
-              x="10"
-              y="38"
-              :width="Math.max(2, Math.min(154, (resOf('mem2').usage_pct / 100) * 154))"
-              height="8"
-              rx="2"
-              :fill="tierOfUsage(resOf('mem2').usage_pct).barColor"
-            />
-            <text x="170" y="45" font-size="9.3" font-weight="700" :fill="tierOfUsage(resOf('mem2').usage_pct).textColor">
-              {{ resOf('mem2').usage_pct }}% {{ tierOfUsage(resOf('mem2').usage_pct).levelLabel }}
-            </text>
+            <template v-if="!staticArchOnly">
+              <rect x="10" y="38" width="154" height="8" rx="2" fill="#e2e8f0" />
+              <rect
+                x="10"
+                y="38"
+                :width="Math.max(2, Math.min(154, (resOf('mem2').usage_pct / 100) * 154))"
+                height="8"
+                rx="2"
+                :fill="tierOfUsage(resOf('mem2').usage_pct).barColor"
+              />
+              <text x="170" y="45" font-size="9.3" font-weight="700" :fill="tierOfUsage(resOf('mem2').usage_pct).textColor">
+                {{ resOf('mem2').usage_pct }}% {{ tierOfUsage(resOf('mem2').usage_pct).levelLabel }}
+              </text>
+            </template>
           </g>
         </svg>
         </div>

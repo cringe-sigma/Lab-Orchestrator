@@ -20,6 +20,7 @@ from app.api.auth import (
 from app.services.board_manager import board_manager
 from app.services.board_discovery import (
     parse_hw_info_json,
+    ensure_memory_topology_in_hw_info,
     sync_ssh_config_boards,
     probe_single_ssh_board,
     scan_lan_ssh_devices,
@@ -99,6 +100,11 @@ class AutoMaintainToggle(BaseModel):
     auto_maintain: bool
 
 
+class TopologyOverrideRequest(BaseModel):
+    overrides: dict[str, Any] = Field(default_factory=dict)
+    reset: bool = False
+
+
 class BoardResponse(BaseModel):
     id: int
     name: str
@@ -166,7 +172,13 @@ async def _build_board_responses(
                 ssh_alias=b.ssh_alias or "",
                 discovery_source=b.discovery_source or DiscoverySource.MANUAL.value,
                 auto_maintain=True if b.auto_maintain is None else bool(b.auto_maintain),
-                hw_info=parse_hw_info_json(b.hw_info),
+                hw_info=ensure_memory_topology_in_hw_info(
+                    parse_hw_info_json(b.hw_info),
+                    board_name=b.name,
+                    board_type=b.board_type,
+                    conn_type=b.conn_type,
+                    description=b.description or "",
+                ),
                 jump_host=b.jump_host or "",
                 serial_port=b.serial_port or "",
                 serial_baud=b.serial_baud or 115200,
@@ -595,6 +607,42 @@ async def check_board(
         raise HTTPException(status_code=404, detail="板子不存在")
 
     await probe_single_ssh_board(db, board, force_even_if_locked=False, manual_trigger=True)
+    perms = await get_effective_permissions(user, db)
+    return (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
+
+
+@router.patch("/{board_id}/topology-overrides", response_model=BoardResponse)
+async def update_board_topology_overrides(
+    board_id: int,
+    data: TopologyOverrideRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:create")),
+):
+    """保存或重置指定开发板的硬件共享存储拓扑校订参数（用于补全未能通过 sysfs 自动暴露的自定义板卡规格）"""
+    import json as _json
+
+    board = await db.get(Board, board_id)
+    if not board or not board.is_active:
+        raise HTTPException(status_code=404, detail="板子不存在")
+
+    hw = parse_hw_info_json(board.hw_info)
+    if data.reset:
+        hw.pop("memory_topology_overrides", None)
+    else:
+        cleaned = {k: v for k, v in (data.overrides or {}).items() if v is not None and v != ""}
+        hw["memory_topology_overrides"] = cleaned
+
+    hw = ensure_memory_topology_in_hw_info(
+        hw,
+        board_name=board.name,
+        board_type=board.board_type,
+        conn_type=board.conn_type,
+        description=board.description or "",
+    )
+    board.hw_info = _json.dumps(hw, ensure_ascii=False)
+    await db.commit()
+    await db.refresh(board)
+
     perms = await get_effective_permissions(user, db)
     return (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
 
