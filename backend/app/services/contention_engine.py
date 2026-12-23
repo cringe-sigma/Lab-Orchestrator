@@ -30,10 +30,10 @@ class CoreInterfererConfig(BaseModel):
     source_mode: str = "synthetic"
     # cache | memory | row_buffer | tlb | ss_ptr_chase | bus_coherency | tim_duty_mixer | asm_micro | custom_c | real_prog | shell_cmd
     primitive: str = "cache"
-    working_set_kb: int = Field(default=1024, ge=16, le=65536)
-    stride_bytes: int = Field(default=64, ge=8, le=65536)
+    working_set_kb: int = Field(default=1024, ge=4, le=65536)
+    stride_bytes: int = Field(default=64, ge=1, le=65536)
     access_mode: str = "write"        # write | read | random | read_write
-    duty_pct: int = Field(default=100, ge=10, le=100)  # TIM 占空比强度控制 (10%~100%)
+    duty_pct: int = Field(default=100, ge=1, le=100)  # 占空比强度控制 (1%~100%)
     custom_c_code: str = ""           # 当 primitive in ('custom_c', 'real_prog') 时的循环体内 C 代码
     real_prog_key: str = ""           # 当加载程序库真实程序作为干扰源时的标识键
     real_prog_label: str = ""         # 真实干扰程序显示名
@@ -49,11 +49,11 @@ class VictimWorkloadConfig(BaseModel):
     kind: str = "sliding_window_2d"
     prog_key: str = ""                # 程序库来源键 (如 builtin:disparity_sad)
     prog_label: str = ""              # 被测程序显示名
-    working_set_kb: int = Field(default=1024, ge=16, le=65536)
+    working_set_kb: int = Field(default=1024, ge=4, le=65536)
     iterations: int = Field(default=4, ge=1, le=500)
-    stride_bytes: int = Field(default=64, ge=8, le=65536)
+    stride_bytes: int = Field(default=64, ge=1, le=65536)
     access_mode: str = "write"        # 合成原语作为被测探针时的访问模式
-    duty_pct: int = Field(default=100, ge=10, le=100)
+    duty_pct: int = Field(default=100, ge=1, le=100)
     custom_c_code: str = ""           # 当 kind == 'custom_c' 时的被测 C 循环体
     shell_command: str = ""           # 当 kind == 'shell_cmd' 时在被测核执行的外部命令
     compile_flags: str = "-O2"        # 被测核程序独立 GCC 优化参数 (-O0/-O1/-O2/-O3/-Os/-Ofast 等)
@@ -125,10 +125,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
         "target_hw": "共享末级缓存 (LLC)",
         "desc": "按缓存行步长持续写入工作集，替换共享末级缓存并触发脏缓存行写回主存",
         "param_ranges": {
-            "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 1024, "unit": "KiB", "recommended": "1×C_LLC (0.5×~2×C_LLC)"},
-            "stride_bytes": {"min": 64, "max": 4096, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (备选 256 / 4096 B)"},
+            "working_set_kb": {"min": 4, "max": 65536, "step": 1, "default": 1024, "unit": "KiB", "recommended": "1×C_LLC (0.5×~2×C_LLC)"},
+            "stride_bytes": {"min": 1, "max": 65536, "step": 1, "default": 64, "unit": "B", "recommended": "元素级 1/4/8/16/32 B · 缓存行 ★64 B · 跨页 4096 B"},
             "access_mode": {"options": ["write", "read_write", "read", "random"], "default": "write"},
-            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100% (或 50%~75%)"},
+            "duty_pct": {"min": 1, "max": 100, "step": 1, "default": 100, "unit": "%", "recommended": "★100% (或 50%~75%)"},
         },
     },
     {
@@ -138,10 +138,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
         "target_hw": "片上内存总线与内存控制器",
         "desc": "以 ≥2×C_LLC 大工作集顺序连续读写，穿透末级缓存并占满内存控制器请求队列",
         "param_ranges": {
-            "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 2048, "unit": "KiB", "recommended": "★2×C_LLC (2×~4×C_LLC 穿透缓存)"},
-            "stride_bytes": {"min": 64, "max": 512, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (连续缓存行突发流)"},
+            "working_set_kb": {"min": 4, "max": 65536, "step": 1, "default": 2048, "unit": "KiB", "recommended": "★2×C_LLC (2×~4×C_LLC 穿透缓存)"},
+            "stride_bytes": {"min": 1, "max": 65536, "step": 1, "default": 64, "unit": "B", "recommended": "元素级 4/8/16/32 B 或缓存行 ★64 B"},
             "access_mode": {"options": ["write", "read", "read_write", "random"], "default": "write"},
-            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100% (满载压测)"},
+            "duty_pct": {"min": 1, "max": 100, "step": 1, "default": 100, "unit": "%", "recommended": "★100% (满载压测)"},
         },
     },
     {
@@ -151,10 +151,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
         "target_hw": "DRAM 存储体与行缓冲",
         "desc": "跨越 DRAM 行边界交替读写同一存储体不同行，引发高频行预充电与行激活延迟",
         "param_ranges": {
-            "working_set_kb": {"min": 256, "max": 16384, "step": 64, "default": 2048, "unit": "KiB", "recommended": "★2×C_LLC (2×~4×C_LLC)"},
-            "stride_bytes": {"min": 4096, "max": 32768, "step": 4096, "default": 8192, "unit": "B", "recommended": "★8192 B (备选 16384 B 跨 DRAM 行)"},
+            "working_set_kb": {"min": 4, "max": 65536, "step": 1, "default": 2048, "unit": "KiB", "recommended": "★2×C_LLC (2×~4×C_LLC)"},
+            "stride_bytes": {"min": 1, "max": 65536, "step": 1, "default": 8192, "unit": "B", "recommended": "★8192 B (备选 16384 B 跨 DRAM 行)"},
             "access_mode": {"options": ["random", "write"], "default": "random"},
-            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100%"},
+            "duty_pct": {"min": 1, "max": 100, "step": 1, "default": 100, "unit": "%", "recommended": "★100%"},
         },
     },
     {
@@ -164,10 +164,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
         "target_hw": "MMU / TLB 页表缓存",
         "desc": "以 4KiB 页面步长跨越数百个内存页，制造大量 TLB 缺失与硬件页表遍历",
         "param_ranges": {
-            "working_set_kb": {"min": 256, "max": 16384, "step": 64, "default": 2048, "unit": "KiB", "recommended": "★2048~4096 KiB (512~1024 张 4K页)"},
-            "stride_bytes": {"min": 4096, "max": 16384, "step": 4096, "default": 4096, "unit": "B", "recommended": "★4096 B (每张 4KiB 页访问 1 次)"},
+            "working_set_kb": {"min": 4, "max": 65536, "step": 1, "default": 2048, "unit": "KiB", "recommended": "★2048~4096 KiB (512~1024 张 4K页)"},
+            "stride_bytes": {"min": 1, "max": 65536, "step": 1, "default": 4096, "unit": "B", "recommended": "★4096 B (每张 4KiB 页访问 1 次)"},
             "access_mode": {"options": ["read_write", "write", "read"], "default": "read_write"},
-            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100%"},
+            "duty_pct": {"min": 1, "max": 100, "step": 1, "default": 100, "unit": "%", "recommended": "★100%"},
         },
     },
     {
@@ -177,10 +177,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
         "target_hw": "共享缓存缺失队列",
         "desc": "构造随机单环链表依序解引用，使下一次访存地址依赖当前读取结果，抑制硬件预取器",
         "param_ranges": {
-            "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 1024, "unit": "KiB", "recommended": "★1×~2×C_LLC"},
-            "stride_bytes": {"min": 64, "max": 64, "step": 64, "default": 64, "unit": "B", "recommended": "★固定 64 B (每缓存行 1 节点)"},
+            "working_set_kb": {"min": 4, "max": 65536, "step": 1, "default": 1024, "unit": "KiB", "recommended": "★1×~2×C_LLC"},
+            "stride_bytes": {"min": 4, "max": 4096, "step": 4, "default": 64, "unit": "B", "recommended": "★64 B (行内槽位可设 4/8/16/32 B)"},
             "access_mode": {"options": ["random", "read_write", "write", "read"], "default": "random"},
-            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100%"},
+            "duty_pct": {"min": 1, "max": 100, "step": 1, "default": 100, "unit": "%", "recommended": "★100%"},
         },
     },
     {
@@ -190,10 +190,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
         "target_hw": "多核缓存一致性互连总线",
         "desc": "多核对共享缓存行并发执行原子读改写，触发跨核缓存一致性监听与失效广播",
         "param_ranges": {
-            "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 512, "unit": "KiB", "recommended": "★0.5×~1×C_LLC (+共享缓存行)"},
-            "stride_bytes": {"min": 64, "max": 1024, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (备选 128 / 256 B)"},
+            "working_set_kb": {"min": 4, "max": 65536, "step": 1, "default": 512, "unit": "KiB", "recommended": "★0.5×~1×C_LLC (+共享缓存行)"},
+            "stride_bytes": {"min": 1, "max": 65536, "step": 1, "default": 64, "unit": "B", "recommended": "★64 B (可调 1~4096 B)"},
             "access_mode": {"options": ["read_write"], "default": "read_write"},
-            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100%"},
+            "duty_pct": {"min": 1, "max": 100, "step": 1, "default": 100, "unit": "%", "recommended": "★100%"},
         },
     },
     {
@@ -201,12 +201,12 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
         "label": "占空比可调混合访存",
         "color": "#0f766e",
         "target_hw": "共享缓存与内存带宽",
-        "desc": "交替执行访存突发与空转暂停，通过占空比 (10%~100%) 调节后台核对共享内存带宽的占用比例",
+        "desc": "交替执行访存突发与空转暂停，通过占空比调节后台核对共享内存带宽的占用比例",
         "param_ranges": {
-            "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 2048, "unit": "KiB", "recommended": "★2×C_LLC"},
-            "stride_bytes": {"min": 64, "max": 4096, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (内部交织 64B + 4096B)"},
+            "working_set_kb": {"min": 4, "max": 65536, "step": 1, "default": 2048, "unit": "KiB", "recommended": "★2×C_LLC"},
+            "stride_bytes": {"min": 1, "max": 65536, "step": 1, "default": 64, "unit": "B", "recommended": "★64 B (可调 1~4096 B)"},
             "access_mode": {"options": ["write", "read_write"], "default": "write"},
-            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 75, "unit": "%", "recommended": "★75% (避开带宽完全饱和)"},
+            "duty_pct": {"min": 1, "max": 100, "step": 1, "default": 75, "unit": "%", "recommended": "★75% (避开带宽完全饱和)"},
         },
     },
     {
@@ -216,10 +216,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
         "target_hw": "缓存刷新与内存屏障队列",
         "desc": "通过 ARM64 dc civac 缓存清理失效指令与 dsb ish 内存屏障直接向一致性总线发送刷回请求",
         "param_ranges": {
-            "working_set_kb": {"min": 64, "max": 16384, "step": 64, "default": 1024, "unit": "KiB", "recommended": "★1×C_LLC (512~2048 KiB)"},
-            "stride_bytes": {"min": 64, "max": 4096, "step": 64, "default": 64, "unit": "B", "recommended": "★64 B (备选 256 / 4096 B)"},
+            "working_set_kb": {"min": 4, "max": 65536, "step": 1, "default": 1024, "unit": "KiB", "recommended": "★1×C_LLC (512~2048 KiB)"},
+            "stride_bytes": {"min": 8, "max": 65536, "step": 8, "default": 64, "unit": "B", "recommended": "★64 B (支持 8/16/32/64~4096 B)"},
             "access_mode": {"options": ["write", "read_write", "random", "read"], "default": "write"},
-            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100%"},
+            "duty_pct": {"min": 1, "max": 100, "step": 1, "default": 100, "unit": "%", "recommended": "★100%"},
         },
     },
     {
@@ -229,10 +229,10 @@ PRIMITIVE_CATALOG: list[dict[str, Any]] = [
         "target_hw": "自定义访存与汇编循环",
         "desc": "直接为该后台核心编写 C11 或内联汇编循环体",
         "param_ranges": {
-            "working_set_kb": {"min": 16, "max": 16384, "step": 64, "default": 1024, "unit": "KiB", "recommended": "★1×C_LLC (len = KiB × 1024)"},
-            "stride_bytes": {"min": 64, "max": 8192, "step": 64, "default": 64, "unit": "B", "recommended": "★代码中 += 64 或 += 4096"},
+            "working_set_kb": {"min": 4, "max": 65536, "step": 1, "default": 1024, "unit": "KiB", "recommended": "★1×C_LLC (len = KiB × 1024)"},
+            "stride_bytes": {"min": 1, "max": 65536, "step": 1, "default": 64, "unit": "B", "recommended": "★任意字节步长 1~65536 B"},
             "access_mode": {"options": ["custom_code"], "default": "custom_code"},
-            "duty_pct": {"min": 10, "max": 100, "step": 5, "default": 100, "unit": "%", "recommended": "★100%"},
+            "duty_pct": {"min": 1, "max": 100, "step": 1, "default": 100, "unit": "%", "recommended": "★100%"},
         },
     },
 ]
@@ -535,16 +535,17 @@ static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_
 }}
 """
 
-    stride = max(8, cfg.stride_bytes)
+    stride = max(1, cfg.stride_bytes)
     mode = cfg.access_mode
-    duty = max(10, min(100, getattr(cfg, "duty_pct", 100)))
+    duty = max(1, min(100, getattr(cfg, "duty_pct", 100)))
 
     if cfg.primitive == "asm_micro":
+        asm_step = max(8, (stride // 8) * 8)
         return f"""
-/* Core {cid}: [ASM Micro-Arch] 跨架构内联汇编微架构直驱原语 (working_set={cfg.working_set_kb}KiB, stride={stride}B, mode="{mode}", duty={duty}%) */
+/* Core {cid}: [ASM Micro-Arch] 跨架构内联汇编微架构直驱原语 (working_set={cfg.working_set_kb}KiB, stride={asm_step}B, mode="{mode}", duty={duty}%) */
 static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_flag) {{
     uint64_t acc = 0;
-    size_t step_b = {stride} >= 64 ? {stride} : 64;
+    size_t step_b = {asm_step};
     int pause_spins = ((100 - {duty}) * 2200) / ({duty} > 0 ? {duty} : 100);
     while (*phase_flag == 2) {{
         for (size_t off = 0; off + 64 <= len; off += step_b) {{
@@ -626,11 +627,13 @@ static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_
 """
 
     if cfg.primitive == "ss_ptr_chase":
-        write_stmt = "ring[cur * 16 + 1] += 1u;" if mode in ("write", "read_write") else ""
+        slot_b = max(4, (stride // 4) * 4)
+        slot_u32 = max(1, slot_b // 4)
+        write_stmt = f"if ({slot_u32} > 1) ring[cur * {slot_u32} + 1] += 1u;" if mode in ("write", "read_write") else ""
         return f"""
-/* Core {cid}: [Slow & Steady RTAS'20] 单环 Fisher-Yates 反硬件预取随机指针追踪 Enemy (working_set={cfg.working_set_kb}KiB) */
+/* Core {cid}: [Slow & Steady RTAS'20] 单环 Fisher-Yates 反硬件预取随机指针追踪 (working_set={cfg.working_set_kb}KiB, slot_stride={slot_b}B) */
 static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_flag) {{
-    size_t n_lines = len / 64;
+    size_t n_lines = len / {slot_b};
     if (n_lines < 16) n_lines = 16;
     uint32_t *ring = (uint32_t *)buf;
     static int ring_init_{cid} = 0;
@@ -644,11 +647,11 @@ static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_
                 size_t j = (size_t)(seed % (i + 1));
                 uint32_t tmp = perm[i]; perm[i] = perm[j]; perm[j] = tmp;
             }}
-            for (size_t i = 0; i + 1 < n_lines; ++i) ring[perm[i] * 16] = perm[i + 1];
-            ring[perm[n_lines - 1] * 16] = perm[0];
+            for (size_t i = 0; i + 1 < n_lines; ++i) ring[perm[i] * {slot_u32}] = perm[i + 1];
+            ring[perm[n_lines - 1] * {slot_u32}] = perm[0];
             free(perm);
         }} else {{
-            for (size_t i = 0; i < n_lines; ++i) ring[i * 16] = (uint32_t)((i * 7919u + 1u) % n_lines);
+            for (size_t i = 0; i < n_lines; ++i) ring[i * {slot_u32}] = (uint32_t)((i * 7919u + 1u) % n_lines);
         }}
         ring_init_{cid} = 1;
     }}
@@ -656,7 +659,7 @@ static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_
     uint64_t acc = 0;
     while (*phase_flag == 2) {{
         for (size_t step = 0; step < 4096; ++step) {{
-            cur = ring[cur * 16];
+            cur = ring[cur * {slot_u32}];
             {write_stmt}
             acc += cur;
         }}
@@ -715,7 +718,7 @@ static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_
 """
 
     if cfg.primitive == "row_buffer":
-        row_step = max(4096, stride)
+        row_step = max(1, stride)
         if mode == "random":
             return f"""
 /* Core {cid}: [PolyRhythm RTSS'22] 双数组同 Bank 伪随机跨行交换冲突 (working_set={cfg.working_set_kb}KiB, row_stride={row_step}B) */
@@ -763,7 +766,7 @@ static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_
 """
 
     if cfg.primitive == "tlb":
-        page_stride = max(4096, stride)
+        page_stride = max(1, stride)
         return f"""
 /* Core {cid}: TLB 页表驱逐原语 (working_set={cfg.working_set_kb}KiB, page_stride={page_stride}B) */
 static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_flag) {{
@@ -827,9 +830,9 @@ static void interferer_core_{cid}(uint8_t *buf, size_t len, volatile int *phase_
 def _generate_victim_fn(victim: VictimWorkloadConfig) -> str:
     vcid = max(0, int(getattr(victim, "core_id", 0)))
     iters = max(1, victim.iterations)
-    stride = max(8, int(getattr(victim, "stride_bytes", 64) or 64))
+    stride = max(1, int(getattr(victim, "stride_bytes", 64) or 64))
     mode = getattr(victim, "access_mode", "write") or "write"
-    duty = max(10, min(100, int(getattr(victim, "duty_pct", 100) or 100)))
+    duty = max(1, min(100, int(getattr(victim, "duty_pct", 100) or 100)))
     clean_opt = sanitize_gcc_flags(getattr(victim, "compile_flags", "-O2"), "-O2")
     pragma_toks = gcc_flags_to_pragma_tokens(clean_opt)
 
@@ -875,7 +878,7 @@ static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t
 
     # 支持将任意合成原语作为被测计时探针 (Synthetic Probe as Timed Victim)
     if victim.kind == "tlb":
-        page_stride = max(4096, stride)
+        page_stride = max(1, stride)
         touch_stmt = (
             "sum += vbuf[off];"
             if mode == "read"
@@ -897,7 +900,7 @@ static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t
         )
 
     if victim.kind == "row_buffer":
-        row_step = max(4096, stride)
+        row_step = max(1, stride)
         if mode == "random":
             return _wrap_opt(
                 f"/* Core {vcid}: [合成原语被测探针] 双数组同 Bank 伪随机跨行冲突探针 (ws={victim.working_set_kb}KiB, row_stride={row_step}B) */",
@@ -1044,12 +1047,13 @@ static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t
         )
 
     if victim.kind == "asm_micro":
+        asm_step = max(8, (stride // 8) * 8)
         return _wrap_opt(
-            f"/* Core {vcid}: [合成原语被测探针] ARM64 微架构直驱汇编探针 (ws={victim.working_set_kb}KiB, stride={stride}B, mode={mode}) */",
+            f"/* Core {vcid}: [合成原语被测探针] ARM64 微架构直驱汇编探针 (ws={victim.working_set_kb}KiB, stride={asm_step}B, mode={mode}) */",
             f"""
 static __attribute__((noinline)) uint64_t run_victim_core0(uint8_t *vbuf, size_t vlen) {{
     uint64_t acc = 0;
-    size_t step_b = {stride} >= 64 ? {stride} : 64;
+    size_t step_b = {asm_step};
     for (int rep = 0; rep < {iters}; ++rep) {{
         for (size_t off = 0; off + 64 <= vlen; off += step_b) {{
             uint8_t *ptr = vbuf + off;
@@ -1927,9 +1931,9 @@ async def generate_arm64_asm_listing(
             )
             continue
 
-        ws_b = max(16384, ic.working_set_kb * 1024)
-        st = max(8, ic.stride_bytes)
-        duty = max(10, min(100, ic.duty_pct))
+        ws_b = max(4096, ic.working_set_kb * 1024)
+        st = max(1, ic.stride_bytes)
+        duty = max(1, min(100, ic.duty_pct))
         lines.extend(
             [
                 "// --------------------------------------------------------------------------",
@@ -1994,7 +1998,7 @@ async def generate_arm64_asm_listing(
                     ]
                 )
         elif ic.primitive == "row_buffer":
-            rstep = max(4096, st)
+            rstep = max(1, st)
             lines.extend(
                 [
                     "    lsr     x9, x1, #1                  // half = len / 2 (同 Bank 跨行双半区)",

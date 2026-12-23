@@ -449,10 +449,10 @@ function onParamInput(
           <input
             :value="workingSetKb"
             type="number"
-            min="32"
-            max="32768"
-            step="64"
-            @change="onParamInput('working_set_kb', Number(($event.target as HTMLInputElement).value) || 1024)"
+            min="4"
+            max="65536"
+            step="1"
+            @change="onParamInput('working_set_kb', Math.max(4, Number(($event.target as HTMLInputElement).value) || 1024))"
           />
         </label>
         <label>
@@ -460,10 +460,11 @@ function onParamInput(
           <input
             :value="strideBytes"
             type="number"
-            min="8"
+            min="1"
             max="65536"
-            step="64"
-            @change="onParamInput('stride_bytes', Number(($event.target as HTMLInputElement).value) || 64)"
+            step="1"
+            title="支持元素级 <64B (1/2/4/8/16/32 B)、缓存行 64B、跨页 4096B、跨行 8192B 等任意步长"
+            @change="onParamInput('stride_bytes', Math.max(1, Number(($event.target as HTMLInputElement).value) || 64))"
           />
         </label>
         <label>

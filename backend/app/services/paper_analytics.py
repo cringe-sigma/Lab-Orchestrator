@@ -460,13 +460,15 @@ def compute_pmu_resource_topology(
         if cid_k == vcid or not c or not c.get("enabled"):
             continue
         pr = str(c.get("primitive", "cache"))
-        wsk = max(16.0, float(c.get("working_set_kb", llc_kb)))
-        st = max(8.0, float(c.get("stride_bytes", 64)))
+        wsk = max(4.0, float(c.get("working_set_kb", llc_kb)))
+        st = max(1.0, float(c.get("stride_bytes", 64)))
         md = str(c.get("access_mode", "write"))
-        duty = max(0.1, min(1.0, float(c.get("duty_pct", 100)) / 100.0))
+        duty = max(0.01, min(1.0, float(c.get("duty_pct", 100)) / 100.0))
         rk = str(c.get("real_prog_key") or "")
         w_boost = 1.16 if md in ("write", "read_write") else (1.06 if md == "random" else 0.86)
-        eff_kb = wsk * min(1.0, 64.0 / max(64.0, st))
+        # 当步长 < 64B 时，单缓存行内发生 (64 / st) 次元素级局部命中/写合并，单位周期跨核缺失率低于 64B 峰值
+        intra_line_scale = (0.48 + 0.52 * ((st / 64.0) ** 0.42)) if st < 64.0 else 1.0
+        eff_kb = wsk * min(1.0, 64.0 / max(64.0, st)) * intra_line_scale
         ws_llc_ratio = wsk / max(128.0, float(llc_kb))
         eff_llc_ratio = eff_kb / max(128.0, float(llc_kb))
 

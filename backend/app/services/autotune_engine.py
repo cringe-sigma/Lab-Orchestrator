@@ -823,8 +823,8 @@ def _encode_candidate_cli_arg(cores: list[dict[str, Any]], max_bg_cores: int) ->
         else:
             en = 1
             pr = PRIM_TO_ID.get(c["primitive"], 0)
-            wsk = max(16, min(16384, int(c["working_set_kb"])))
-            stb = max(8, int(c["stride_bytes"]))
+            wsk = max(4, min(65536, int(c["working_set_kb"])))
+            stb = max(1, int(c["stride_bytes"]))
             md = MODE_TO_ID.get(c["access_mode"], 0)
             segs.append(f"{en},{pr},{wsk},{stb},{md}")
     return "|".join(segs)

@@ -152,7 +152,7 @@ export function synthesizePrimitiveCCode(
     iterations?: number
   } = {},
 ): string {
-  const st = Math.max(8, opts.strideBytes || 64)
+  const st = Math.max(1, opts.strideBytes || 64)
   const rw = opts.accessMode || 'write'
   const duty = opts.dutyPct ?? 100
   const iters = Math.max(1, opts.iterations || 4)
@@ -171,22 +171,24 @@ for (size_t i = 0; i < len; i += ${st}) {
     case 'row_buffer':
       return `size_t half = len / 2;
 uint8_t *arr_a = buf, *arr_b = buf + half;
-for (size_t off = 0; off < half; off += ${Math.max(4096, st)}) {
+for (size_t off = 0; off < half; off += ${st}) {
     uint8_t tmp = arr_a[off];
     arr_a[off] = (uint8_t)(arr_b[off] + 1u);
     arr_b[off] = tmp;
 }`
     case 'tlb':
-      return `for (size_t off = 0; off < len; off += ${Math.max(4096, st)}) {
+      return `for (size_t off = 0; off < len; off += ${st}) {
     page_buf[off] ^= 0x5Au;
     acc += page_buf[off];
 }`
-    case 'ss_ptr_chase':
+    case 'ss_ptr_chase': {
+      const slotU32 = Math.max(1, Math.floor(Math.max(4, st) / 4))
       return `uint32_t cur = 0;
 for (size_t step = 0; step < 4096; ++step) {
-    cur = ring[cur * 16];
-    ${rw === 'read' ? '' : 'ring[cur * 16 + 1] += 1u;'}
+    cur = ring[cur * ${slotU32}];
+    ${rw === 'read' || slotU32 <= 1 ? '' : `ring[cur * ${slotU32} + 1] += 1u;`}
 }`
+    }
     case 'bus_coherency':
       return `for (size_t s = 0; s < 512; ++s) {
     acc += __atomic_fetch_add(&g_shared_coherency[s & 63], 1ULL, 0);
@@ -195,8 +197,8 @@ for (size_t step = 0; step < 4096; ++step) {
     case 'tim_duty_mixer':
       return `uint8_t *bank_a = buf, *bank_b = buf + half;
 for (int b = 0; b < ${Math.max(120, duty * 24)}; ++b) {
-    uint8_t tmp = bank_a[(b * 64) % half];
-    bank_a[(b * 64) % half] = bank_b[(b * 64) % half];
+    uint8_t tmp = bank_a[(b * ${st}) % half];
+    bank_a[(b * ${st}) % half] = bank_b[(b * ${st}) % half];
     buf[(b * 4096) % len] ^= 0x3Cu;
 }
 if (${duty < 100 ? 1 : 0}) {
@@ -204,11 +206,13 @@ if (${duty < 100 ? 1 : 0}) {
         __asm__ volatile("");
     }
 }`
-    case 'asm_micro':
-      return `for (size_t off = 0; off + 64 <= len; off += ${Math.max(64, st)}) {
+    case 'asm_micro': {
+      const asmSt = Math.max(8, Math.floor(st / 8) * 8)
+      return `for (size_t off = 0; off + 64 <= len; off += ${asmSt}) {
     uint8_t *ptr = buf + off;
     ${rw === 'read_write' ? '__atomic_fetch_add(&g_shared_coherency[(off >> 6) & 63], 1ULL, 0);' : 'ptr[0] = (uint8_t)(acc + 1); /* dc civac + dsb ish */'}
 }`
+    }
     case 'sliding_window_2d':
       return `uint8_t *left = vbuf, *right = vbuf + half;
 for (int rep = 0; rep < ${iters}; ++rep) {

@@ -1,8 +1,8 @@
 /**
  * 各多核共享存储干扰原语库与受测 C 基准程序库的参数有效取值范围、★推荐取值与微架构对齐定义
- * - 有效范围按 ARMv8-A 硬件微架构机理收敛（64B 缓存行对齐、4KiB 页表粒度、LPDDR4/DDR4 Bank/Row 跨度），
- *   避免过小步长（<64B 同行重复命中 L1）或过大稀疏步长（>16~32KiB 有效触达密度骤降）造成无效测试。
- * - 同时为每项参数提供明确的 ★ 推荐默认值 (recommended default) 与离散推荐档位。
+ * - 完整覆盖缓存行内元素级步进（1B char / 2B short / 4B int·float / 8B int64·double / 16B·32B 结构体，含行内局部复用与写合并）、
+ *   缓存行边界步进（64B）、跨预取步进（128~1024B）、页表粒度（4KiB）与 LPDDR4/DDR4 Bank/Row 跨度（8~32KiB）。
+ * - 所有数值参数均开放 1 步进自由连续输入，同时提供 ★ 推荐默认值与常用微架构锚点。
  */
 
 export interface ParamOptionItem {
@@ -194,25 +194,25 @@ export function getPrimitiveParamSpec(
     }
   }
 
-  // 默认配置（以 cache 为基准，按各原语微架构特征覆盖）
+  // 默认配置（以 cache 为基准，开放任意自由输入）
   let title = 'Cache 共享缓存写替换'
-  let wsMin = 64
-  let wsMax = 16384
-  let wsStep = 64
+  let wsMin = 4
+  let wsMax = 65536
+  let wsStep = 1
   let wsDefault = llc
   let wsDefaultLabel = `${llc} KiB (1×LLC)`
   let wsRecText = `推荐 ${llc} KiB (有效甜点 ${hLlc}~${dLlc} KiB)`
-  let wsNote = '4096B 页对齐；单核有效压测上限 16,384 KiB (16 MiB)'
+  let wsNote = '支持 4 ~ 65,536 KiB 任意整数容量自由输入（如 16K L1、512K、1024K LLC、4096K 主存）'
 
-  let strideMin = 64
-  let strideMax = 4096
-  let strideStep = 64
+  let strideMin = 1
+  let strideMax = 65536
+  let strideStep = 1
   let strideFixed = false
   let strideDefault = 64
   let strideDefaultLabel = '64 B (1条缓存行)'
-  let strideRecText = '★推荐 64 B (备选 256 B 防预取 / 4096 B 组冲突)'
-  let strideNote = '<64B 会命中同一缓存行 L1；>4096B 在缓存容量内触达行数过少'
-  let stridePresets = [64, 128, 256, 1024, 4096]
+  let strideRecText = '元素级 1/4/8/16/32 B (行内复用) · ★缓存行 64 B · 跨页 4096 B'
+  let strideNote = '<64B 为缓存行内元素级顺序访存（如 4B int、8B double，同一行内含 64/stride 次命中）；64B 为逐缓存行边界步进'
+  let stridePresets = [1, 4, 8, 16, 32, 64, 128, 256, 1024, 4096]
 
   let modeFixed = false
   let modeDefault = 'write'
@@ -226,13 +226,13 @@ export function getPrimitiveParamSpec(
   ]
   let modeNote = 'WRITE/RMW 置 Dirty=1 迫使被驱逐行回写总线，干扰显著强于纯 READ'
 
-  let dutyMin = 10
+  let dutyMin = 1
   let dutyMax = 100
-  let dutyStep = 5
+  let dutyStep = 1
   let dutyDefault = 100
   let dutyDefaultLabel = '100% (持续满载)'
-  let dutyRecText = '★推荐 100% (压测峰值) 或 50%~75% (防饱和对比)'
-  let dutyNote = '控制访存突发后的空转窗口，支持 25%/50%/75%/100% 梯度扫描'
+  let dutyRecText = '★推荐 100% (压测峰值) 或 25%~80% 任意比例连续调节'
+  let dutyNote = '支持 1%~100% 任意比例自由输入，控制访存突发后的空转窗口'
 
   switch (primitive) {
     case 'cache':
@@ -240,13 +240,13 @@ export function getPrimitiveParamSpec(
       wsDefault = llc
       wsDefaultLabel = `${llc} KiB (1×LLC)`
       wsRecText = `★推荐 ${llc} KiB (0.5×~2×LLC: ${hLlc}~${dLlc} KiB)`
-      strideMin = 64
-      strideMax = 4096
-      strideStep = 64
+      strideMin = 1
+      strideMax = 65536
+      strideStep = 1
       strideDefault = 64
       strideDefaultLabel = '64 B (逐缓存行)'
-      strideRecText = '★推荐 64 B (备选 256 B 防相邻行预取 / 4096 B 同Set冲突)'
-      stridePresets = [64, 128, 256, 1024, 4096]
+      strideRecText = '元素级 1/4/8/16/32 B · ★缓存行 64 B · 防预取 256 B · 同Set 4096 B'
+      stridePresets = [1, 4, 8, 16, 32, 64, 128, 256, 1024, 4096]
       break
 
     case 'memory':
@@ -254,15 +254,15 @@ export function getPrimitiveParamSpec(
       wsDefault = dLlc
       wsDefaultLabel = `${dLlc} KiB (2×LLC)`
       wsRecText = `★推荐 ${dLlc}~${q4Llc} KiB (≥2×LLC 穿透末级缓存)`
-      wsNote = `工作集必须 > ${llc} KiB (1×LLC) 才能穿透缓存打满 DRAM 内存控制器队列`
-      strideMin = 64
-      strideMax = 512
-      strideStep = 64
+      wsNote = `工作集 > ${llc} KiB (1×LLC) 可穿透缓存打满 DRAM 内存控制器队列`
+      strideMin = 1
+      strideMax = 65536
+      strideStep = 1
       strideDefault = 64
       strideDefaultLabel = '64 B (连续突发流)'
-      strideRecText = '★推荐 64 B (备选 128/256 B；步长 >512B 退化为稀疏访存无法饱和带宽)'
-      strideNote = '主存带宽流依赖连续缓存行突发请求；步长过大将丧失带宽压测物理意义'
-      stridePresets = [64, 128, 256, 512]
+      strideRecText = '元素顺序流 4/8/16/32 B 或 ★逐缓存行 64 B (备选 128/256 B)'
+      strideNote = '4B/8B 模拟连续数组遍历（触发写合并与硬件流预取），64B 为纯缓存行级突发流'
+      stridePresets = [1, 4, 8, 16, 32, 64, 128, 256, 512]
       modeDefault = 'write'
       modeDefaultLabel = 'WRITE (写队列+t_WTR惩罚)'
       modeOptions = [
@@ -275,18 +275,18 @@ export function getPrimitiveParamSpec(
 
     case 'row_buffer':
       title = 'DRAM 跨行访问冲突'
-      wsMin = 256
+      wsMin = 4
       wsDefault = dLlc
       wsDefaultLabel = `${dLlc} KiB (2×LLC 双半区)`
       wsRecText = `★推荐 ${dLlc}~${q4Llc} KiB (2×~4×LLC 确保落入 DRAM 主存行)`
-      strideMin = 4096
-      strideMax = 32768
-      strideStep = 4096
+      strideMin = 1
+      strideMax = 65536
+      strideStep = 1
       strideDefault = 8192
       strideDefaultLabel = '8,192 B (8KiB 跨行)'
-      strideRecText = '★推荐 8,192 B 或 16,384 B (跨越 LPDDR4/DDR4 Row 边界命中同 Bank 不同行)'
-      strideNote = 'C11 内核强制下限 ≥4096 B；8KiB/16KiB 最易触发同 Bank 反复 Precharge/Activate'
-      stridePresets = [4096, 8192, 16384, 32768]
+      strideRecText = '★推荐 8,192 B 或 16,384 B (支持从 4B 元素级到 32KiB 跨行全范围对比)'
+      strideNote = '8KiB/16KiB 跨越 DRAM Row 边界触发同 Bank 行冲突；亦可自由输入 <64B 对照行内连续访存'
+      stridePresets = [8, 64, 4096, 8192, 16384, 32768]
       modeDefault = 'random'
       modeDefaultLabel = 'RANDOM (随机跨行乒乓)'
       modeRangeText = 'random / write (双模式)'
@@ -299,19 +299,19 @@ export function getPrimitiveParamSpec(
 
     case 'tlb':
       title = 'TLB 跨页表访问'
-      wsMin = 256
+      wsMin = 4
       wsDefault = Math.max(2048, dLlc)
       wsDefaultLabel = `${Math.max(2048, dLlc)} KiB (${Math.round(Math.max(2048, dLlc) / 4)}页)`
       wsRecText = `★推荐 2,048 ~ 4,096 KiB (跨越 512 ~ 1,024 张 4KiB 物理页击穿 L2 dTLB)`
-      wsNote = `触达页数 ≈ 工作集 / 步长；2048 KiB @ 4096B 步长恰好每轮遍历 512 张页表项`
-      strideMin = 4096
-      strideMax = 16384
-      strideStep = 4096
+      wsNote = `触达页数 ≈ 工作集 / 4KiB；2048 KiB @ 4096B 步长每轮遍历 512 张页表项`
+      strideMin = 1
+      strideMax = 65536
+      strideStep = 1
       strideDefault = 4096
       strideDefaultLabel = '4,096 B (每张4K页1次)'
-      strideRecText = '★推荐 4,096 B (每张 4KiB 页触碰首行，单位内存触发 PTW 页表遍历密度最高)'
-      strideNote = 'C11 内核强制 ≥4096 B；步长若扩至 32K/64K 会跳过绝大多数物理页，降低 TLB 压力'
-      stridePresets = [4096, 8192, 12288, 16384]
+      strideRecText = '★推荐 4,096 B (每张 4KiB 页触碰首行；亦可输入 4B~64B 对照页内命中)'
+      strideNote = '4096 B 单位内存触发 PTW 页表遍历密度最高；支持 1~65,536 B 自由设定'
+      stridePresets = [8, 64, 1024, 4096, 8192, 16384]
       modeDefault = 'read_write'
       modeDefaultLabel = 'RMW (置页脏位+PTW)'
       modeRangeText = 'read_write / write / read'
@@ -327,16 +327,16 @@ export function getPrimitiveParamSpec(
       wsDefault = llc
       wsDefaultLabel = `${llc} KiB (${Math.round((llc * 1024) / 64)}节点)`
       wsRecText = `★推荐 ${llc}~${dLlc} KiB (1×LLC 测缓存延迟，2×LLC 测主存串行缺失)`
-      wsNote = '按 64B 缓存行切分节点并通过 Sattolo 洗牌构造唯一满周期哈密顿单环'
-      strideMin = 64
-      strideMax = 64
-      strideStep = 64
-      strideFixed = true
+      wsNote = '按槽位步长切分节点并通过 Sattolo 洗牌构造唯一满周期哈密顿单环'
+      strideMin = 4
+      strideMax = 4096
+      strideStep = 4
+      strideFixed = false
       strideDefault = 64
-      strideDefaultLabel = '固定 64 B (单环槽位)'
-      strideRecText = '★固定 64 B (每条缓存行 1 个指针槽位，实际跳转跨度由随机洗牌单环决定)'
-      strideNote = '因下一地址依赖当前解引用 p = ring[p]，硬件步长预取器完全失效'
-      stridePresets = [64]
+      strideDefaultLabel = '64 B (每缓存行1指针)'
+      strideRecText = '行内指针槽位 4/8/16/32 B · ★每缓存行1节点 64 B · 跨行槽位 128/256 B'
+      strideNote = '指针索引为 uint32_t (4B)；<64B 时同一缓存行可驻留多个链表节点，≥64B 每跳必跨缓存行'
+      stridePresets = [4, 8, 16, 32, 64, 128, 256]
       modeDefault = 'random'
       modeDefaultLabel = 'RANDOM (随机追踪+脏写)'
       modeRangeText = 'random / read_write / write / read'
@@ -353,14 +353,14 @@ export function getPrimitiveParamSpec(
       wsDefault = hLlc
       wsDefaultLabel = `${hLlc} KiB (0.5×LLC + 共享环)`
       wsRecText = `★推荐 ${hLlc}~${llc} KiB (保留在 LLC 内高频触发跨核 CCI/DSU 窥探广播)`
-      strideMin = 64
-      strideMax = 1024
-      strideStep = 64
+      strideMin = 1
+      strideMax = 65536
+      strideStep = 1
       strideDefault = 64
       strideDefaultLabel = '64 B (逐缓存行)'
-      strideRecText = '★推荐 64 B (备选 128 / 256 B 伴随私有缓冲区扫掠)'
-      strideNote = '核心争用来自跨核共享 64B 对齐环 g_shared_coherency[64] 的 ACQ_REL 原子加'
-      stridePresets = [64, 128, 256, 512, 1024]
+      strideRecText = '支持元素级 1/4/8/16/32 B · ★64 B · 128 / 256 B'
+      strideNote = '核心争用来自跨核共享 64B 对齐环 g_shared_coherency[64] 的 ACQ_REL 原子加及伴随访存'
+      stridePresets = [4, 8, 16, 32, 64, 128, 256, 1024]
       modeFixed = true
       modeDefault = 'read_write'
       modeDefaultLabel = 'RMW (ACQ_REL 原子锁)'
@@ -376,13 +376,13 @@ export function getPrimitiveParamSpec(
       wsDefault = dLlc
       wsDefaultLabel = `${dLlc} KiB (2×LLC 复合区)`
       wsRecText = `★推荐 ${dLlc} KiB (同时覆盖 LLC 容量 + DRAM 跨行 + 4KiB 跨页)`
-      strideMin = 64
-      strideMax = 4096
-      strideStep = 64
+      strideMin = 1
+      strideMax = 65536
+      strideStep = 1
       strideDefault = 64
       strideDefaultLabel = '64 B (基础流步长)'
-      strideRecText = '★推荐 64 B (C11 内核自动按相位交织 stride 缓存流与 4096B 跨页触达)'
-      stridePresets = [64, 256, 1024, 4096]
+      strideRecText = '支持 1~32 B 元素步长 · ★64 B 缓存行步长 · 256~4096 B'
+      stridePresets = [4, 8, 16, 32, 64, 256, 1024, 4096]
       modeDefault = 'write'
       modeDefaultLabel = 'WRITE (三通道复合写)'
       modeRangeText = 'write / read_write'
@@ -392,7 +392,7 @@ export function getPrimitiveParamSpec(
       ]
       dutyDefault = 75
       dutyDefaultLabel = '75% (高耦合未饱和)'
-      dutyRecText = '★推荐 75% (高耦合且避开总线死锁饱和区；梯度扫描推荐 25/50/75/100%)'
+      dutyRecText = '★推荐 75% (支持 1%~100% 任意连续比例输入)'
       dutyNote = '核心调控参数：active_burst = duty×24，pause_burst = (100−duty)×60'
       break
 
@@ -401,14 +401,14 @@ export function getPrimitiveParamSpec(
       wsDefault = llc
       wsDefaultLabel = `${llc} KiB (1×LLC 缓存刷新)`
       wsRecText = `★推荐 ${hLlc}~${dLlc} KiB (dc civac 指令直接将缓存行写回并失效至主存)`
-      strideMin = 64
-      strideMax = 4096
-      strideStep = 64
+      strideMin = 8
+      strideMax = 65536
+      strideStep = 8
       strideDefault = 64
-      strideDefaultLabel = '64 B (缓存行指令对齐)'
-      strideRecText = '★推荐 64 B (逐行 PoC 脏刷/独占锁；备选 256 B 防 L2 预取 / 4096 B 跨页刷出)'
-      strideNote = '内联汇编要求缓存行对齐 (64B 倍数)，步长 >4096B 会大幅稀释单位周期指令压力'
-      stridePresets = [64, 128, 256, 1024, 4096]
+      strideDefaultLabel = '64 B (缓存行边界)'
+      strideRecText = '64位字步长 8/16/32 B · ★逐缓存行 64 B · 防预取 256 B · 跨页 4096 B'
+      strideNote = '64位寄存器读写按 8B 对齐；<64B 测试同一缓存行多次刷回，64B 为逐缓存行 PoC 刷回'
+      stridePresets = [8, 16, 32, 64, 128, 256, 1024, 4096]
       modeDefault = 'write'
       modeDefaultLabel = 'WRITE (str+dc civac+dsb)'
       modeRangeText = '4 类 ARMv8-A 微架构指令序列'
@@ -424,21 +424,21 @@ export function getPrimitiveParamSpec(
     case 'custom_c':
     default:
       title = '自定义 C 干扰程序'
-      wsMin = 16
-      wsMax = 16384
-      wsStep = 64
+      wsMin = 4
+      wsMax = 65536
+      wsStep = 1
       wsDefault = llc
       wsDefaultLabel = `${llc} KiB (len=${llc}×1024)`
       wsRecText = `★推荐 ${llc} KiB (映射循环变量 len = KiB × 1024 Bytes)`
-      wsNote = '调整上方工作集可直接改变自定义 C 循环的缓冲区字节长度 len'
-      strideMin = 64
-      strideMax = 8192
-      strideStep = 64
+      wsNote = '调整工作集可直接改变自定义 C 循环的缓冲区字节长度 len'
+      strideMin = 1
+      strideMax = 65536
+      strideStep = 1
       strideDefault = 64
-      strideDefaultLabel = '代码中 += 64 或 += 4096'
-      strideRecText = '★推荐在循环内使用 += 64 (逐缓存行) 或 += 4096 (逐物理页)'
+      strideDefaultLabel = '任意步长 1~65536 B'
+      strideRecText = '支持元素级 1/4/8/16/32 B、缓存行 64 B 或跨页 4096 B'
       strideNote = '可直接访问 uint8_t *buf [0..len-1]、size_t len 与 uint64_t sink'
-      stridePresets = [64, 256, 4096, 8192]
+      stridePresets = [1, 4, 8, 16, 32, 64, 256, 4096, 8192]
       modeFixed = true
       modeDefault = 'write'
       modeDefaultLabel = '由自定义代码控制'

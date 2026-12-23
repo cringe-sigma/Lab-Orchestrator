@@ -8,6 +8,7 @@ import type {
   VictimWorkloadSpec,
 } from '../api/client'
 import { getPrimitiveParamSpec } from '../utils/primitiveRanges'
+import { buildDefaultTagValues, parseCodeParamTags, type CodeParamTag } from '../utils/codeParamTags'
 import { resolveProgramMeta } from '../utils/programLibraryFilter'
 import VisioSchematics from './VisioSchematics.vue'
 import VictimCodeCfgDrawer from './VictimCodeCfgDrawer.vue'
@@ -533,7 +534,65 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
   ic.real_prog_key = found.key
   ic.real_prog_label = found.name.split(' ')[0]
   ic.working_set_kb = found.working_set_kb || props.llcKb
-  if (found.c_code) ic.custom_c_code = found.c_code
+  if (found.c_code) {
+    ic.custom_c_code = found.c_code
+    const tags = parseCodeParamTags(found.c_code)
+    ic.tag_params = buildDefaultTagValues(tags)
+  }
+}
+
+function formatStrideMicroTag(strideB: number | undefined): string {
+  const st = Math.max(1, Math.round(Number(strideB) || 64))
+  if (st === 1) return '1B元素·64/行'
+  if (st === 2) return '2B元素·32/行'
+  if (st === 4) return '4B元素·16/行'
+  if (st === 8) return '8B元素·8/行'
+  if (st === 16) return '16B元素·4/行'
+  if (st === 32) return '32B元素·2/行'
+  if (st < 64) return `行内·~${Math.max(1, Math.floor(64 / st))}/行`
+  if (st === 64) return '1缓存行'
+  if (st < 4096) return st % 64 === 0 ? `${st / 64}缓存行` : `${st}B跨步`
+  if (st === 4096) return '1物理页(4K)'
+  return st % 1024 === 0 ? `${st / 1024}K跨行` : `${st}B跨行`
+}
+
+const syncRefCore = computed(() => activeInterfererList.value[0] || props.interferers[0] || null)
+const syncWsVal = computed(() => Math.max(4, Math.round(Number(syncRefCore.value?.working_set_kb || props.llcKb))))
+const syncStrideVal = computed(() => Math.max(1, Math.round(Number(syncRefCore.value?.stride_bytes || 64))))
+const syncDutyVal = computed(() => Math.max(1, Math.min(100, Math.round(Number(syncRefCore.value?.duty_pct ?? 100)))))
+
+// 对数连续滑块映射：让 <64B 元素级 (1/2/4/8/16/32B) 与 64B~16KB 均拥有宽裕平滑的拖动区间
+const syncWsLog = computed(() => Math.min(14, Math.max(2, Number(Math.log2(syncWsVal.value).toFixed(2)))))
+const syncStrideLog = computed(() => Math.min(14, Math.max(0, Number(Math.log2(syncStrideVal.value).toFixed(2)))))
+
+function onSyncWsSlider(logVal: number) {
+  const kb = Math.max(4, Math.round(Math.pow(2, logVal)))
+  emit('apply-param-scale', { param: 'ws', value: kb })
+}
+
+function onSyncStrideSlider(logVal: number) {
+  const b = Math.max(1, Math.round(Math.pow(2, logVal)))
+  emit('apply-param-scale', { param: 'stride', value: b })
+}
+
+const victimParamTags = computed<CodeParamTag[]>(() => {
+  if (victimIsSynthetic.value || !props.victim.custom_c_code) return []
+  return parseCodeParamTags(props.victim.custom_c_code).slice(0, 4)
+})
+
+function getCoreRealParamTags(ic: CoreInterfererSpec | undefined): CodeParamTag[] {
+  if (!ic || !ic.custom_c_code) return []
+  return parseCodeParamTags(ic.custom_c_code).slice(0, 3)
+}
+
+function setTagParamVal(
+  holder: { tag_params?: Record<string, number | string> },
+  tag: CodeParamTag,
+  rawVal: string,
+) {
+  if (!holder.tag_params) holder.tag_params = {}
+  holder.tag_params[tag.name] =
+    tag.kind === 'enum' ? rawVal : tag.kind === 'float' ? Number.parseFloat(rawVal) || 0 : Math.round(Number(rawVal) || 0)
 }
 </script>
 
@@ -1242,51 +1301,193 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
         </div>
       </header>
 
-      <!-- 一键切换具体干扰负载类型（原先误放在方案层的具体硬件干扰项归口到这里） -->
-      <div class="duo-quick-rulers">
-        <div class="dqr-group">
-          <span>一键设干扰负载</span>
-          <button
-            v-for="wp in [
-              { key: 'cache', label: '共享缓存写入' },
-              { key: 'memory', label: '主存连续带宽' },
-              { key: 'row_buffer', label: 'DRAM 跨行冲突' },
-              { key: 'tlb', label: 'TLB 跨页表访问' },
-              { key: 'ss_ptr_chase', label: '随机链表指针' },
-              { key: 'bus_coherency', label: '原子锁总线争用' },
-            ]"
-            :key="wp.key"
-            type="button"
-            @click="emit('inject-workload-prim', wp.key)"
-          >
-            {{ wp.label }}
-          </button>
+      <!-- 批量同步控制条：连续滑块 + 任意数值自由输入框 + 常用微架构锚点（含 <64B 元素级步长） -->
+      <div class="cores-sync-panel">
+        <div class="csp-prim-row">
+          <span class="csp-lbl">统一负载</span>
+          <div class="csp-chips">
+            <button
+              v-for="wp in [
+                { key: 'cache', label: '共享缓存' },
+                { key: 'memory', label: '主存带宽' },
+                { key: 'row_buffer', label: 'DRAM跨行' },
+                { key: 'tlb', label: 'TLB跨页' },
+                { key: 'ss_ptr_chase', label: '随机指针' },
+                { key: 'bus_coherency', label: '原子锁' },
+                { key: 'tim_duty_mixer', label: '占空比流' },
+                { key: 'asm_micro', label: '强制刷回' },
+              ]"
+              :key="wp.key"
+              type="button"
+              :class="{ active: activeInterfererList.length > 0 && activeInterfererList.every((c) => c.primitive === wp.key && !isCoreRealMode(c)) }"
+              @click="emit('inject-workload-prim', wp.key)"
+            >
+              {{ wp.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="csp-sliders-grid">
+          <!-- 1. 工作集自由连续调节 -->
+          <div class="csp-ctrl-box">
+            <div class="ccb-head">
+              <span class="ccb-name">工作集 (KiB)</span>
+              <div class="ccb-num-wrap">
+                <input
+                  :value="syncWsVal"
+                  type="number"
+                  min="4"
+                  max="65536"
+                  step="1"
+                  list="lo-ws-suggestions"
+                  title="自由输入 4 ~ 65536 KiB 任意工作集容量"
+                  @change="emit('apply-param-scale', { param: 'ws', value: Math.max(4, Number(($event.target as HTMLInputElement).value) || llcKb) })"
+                />
+                <small>KiB</small>
+              </div>
+            </div>
+            <input
+              :value="syncWsLog"
+              type="range"
+              min="2"
+              max="14"
+              step="0.05"
+              class="ccb-range"
+              @input="onSyncWsSlider(Number(($event.target as HTMLInputElement).value))"
+            />
+            <div class="ccb-anchors">
+              <button
+                v-for="ak in [
+                  { kb: 16, t: '16K(L1)' },
+                  { kb: halfLlc, t: `${halfLlc}K` },
+                  { kb: llcKb, t: `${llcKb}K(LLC)` },
+                  { kb: twoLlc, t: `${twoLlc}K(2×)` },
+                ]"
+                :key="ak.kb"
+                type="button"
+                :class="{ on: syncWsVal === ak.kb }"
+                @click="emit('apply-param-scale', { param: 'ws', value: ak.kb })"
+              >
+                {{ ak.t }}
+              </button>
+            </div>
+          </div>
+
+          <!-- 2. 访问步长自由连续调节（完整涵盖 1B~32B 行内元素级 + 64B 缓存行 + 4K/8K 跨页/行） -->
+          <div class="csp-ctrl-box stride-box">
+            <div class="ccb-head">
+              <span class="ccb-name">
+                步长 (B)
+                <em class="ccb-micro-tag">{{ formatStrideMicroTag(syncStrideVal) }}</em>
+              </span>
+              <div class="ccb-num-wrap">
+                <input
+                  :value="syncStrideVal"
+                  type="number"
+                  min="1"
+                  max="65536"
+                  step="1"
+                  list="lo-stride-suggestions"
+                  title="自由输入 1 ~ 65536 B 任意步长（1~32B 为单缓存行内元素步进，64B 为缓存行边界，4096B 跨页，8192B 跨 DRAM 行）"
+                  @change="emit('apply-param-scale', { param: 'stride', value: Math.max(1, Number(($event.target as HTMLInputElement).value) || 64) })"
+                />
+                <small>B</small>
+              </div>
+            </div>
+            <input
+              :value="syncStrideLog"
+              type="range"
+              min="0"
+              max="14"
+              step="0.05"
+              class="ccb-range"
+              @input="onSyncStrideSlider(Number(($event.target as HTMLInputElement).value))"
+            />
+            <div class="ccb-anchors">
+              <button
+                v-for="sb in [
+                  { b: 1, t: '1B', tip: '1字节元素 (uint8 · 每行64次)' },
+                  { b: 4, t: '4B', tip: '4字节元素 (int/float · 每行16次)' },
+                  { b: 8, t: '8B', tip: '8字节元素 (int64/double · 每行8次)' },
+                  { b: 16, t: '16B', tip: '16字节元素 (每行4次)' },
+                  { b: 32, t: '32B', tip: '半缓存行 (每行2次)' },
+                ]"
+                :key="sb.b"
+                type="button"
+                :title="sb.tip"
+                :class="{ on: syncStrideVal === sb.b }"
+                @click="emit('apply-param-scale', { param: 'stride', value: sb.b })"
+              >
+                {{ sb.t }}
+              </button>
+              <i class="ccb-sep" />
+              <button
+                v-for="sb in [
+                  { b: 64, t: '64B行', tip: '1条缓存行边界 (无行内复用)' },
+                  { b: 256, t: '256B', tip: '跨相邻行预取' },
+                  { b: 4096, t: '4K页', tip: '跨 4KiB 物理页' },
+                  { b: 8192, t: '8K行', tip: '跨 DRAM 行缓冲' },
+                ]"
+                :key="sb.b"
+                type="button"
+                :title="sb.tip"
+                :class="{ on: syncStrideVal === sb.b }"
+                @click="emit('apply-param-scale', { param: 'stride', value: sb.b })"
+              >
+                {{ sb.t }}
+              </button>
+            </div>
+          </div>
+
+          <!-- 3. 占空比自由连续调节 -->
+          <div class="csp-ctrl-box">
+            <div class="ccb-head">
+              <span class="ccb-name">占空比 (%)</span>
+              <div class="ccb-num-wrap">
+                <input
+                  :value="syncDutyVal"
+                  type="number"
+                  min="1"
+                  max="100"
+                  step="1"
+                  title="自由输入 1% ~ 100% 任意注入占空比"
+                  @change="emit('apply-param-scale', { param: 'duty', value: Math.max(1, Math.min(100, Number(($event.target as HTMLInputElement).value) || 100)) })"
+                />
+                <small>%</small>
+              </div>
+            </div>
+            <input
+              :value="syncDutyVal"
+              type="range"
+              min="1"
+              max="100"
+              step="1"
+              class="ccb-range"
+              @input="emit('apply-param-scale', { param: 'duty', value: Number(($event.target as HTMLInputElement).value) })"
+            />
+            <div class="ccb-anchors">
+              <button
+                v-for="dt in [25, 50, 75, 100]"
+                :key="dt"
+                type="button"
+                :class="{ on: syncDutyVal === dt }"
+                @click="emit('apply-param-scale', { param: 'duty', value: dt })"
+              >
+                {{ dt }}%
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
-      <!-- 快捷全局干扰强度标尺 -->
-      <div class="duo-quick-rulers">
-        <div class="dqr-group">
-          <span>干扰工作集</span>
-          <button type="button" @click="emit('apply-param-scale', { param: 'ws', value: halfLlc })">0.5×LLC ({{ halfLlc }}K)</button>
-          <button type="button" @click="emit('apply-param-scale', { param: 'ws', value: llcKb })">★1×LLC ({{ llcKb }}K)</button>
-          <button type="button" @click="emit('apply-param-scale', { param: 'ws', value: twoLlc })">★2×LLC ({{ twoLlc }}K)</button>
-        </div>
-        <div class="dqr-group">
-          <span>步长</span>
-          <button type="button" @click="emit('apply-param-scale', { param: 'stride', value: 64 })">64B 缓存行</button>
-          <button type="button" @click="emit('apply-param-scale', { param: 'stride', value: 4096 })">4KB 跨页</button>
-          <button type="button" @click="emit('apply-param-scale', { param: 'stride', value: 8192 })">8KB 跨DRAM行</button>
-        </div>
-        <div class="dqr-group">
-          <span>占空比</span>
-          <button type="button" @click="emit('apply-param-scale', { param: 'duty', value: 50 })">50%</button>
-          <button type="button" @click="emit('apply-param-scale', { param: 'duty', value: 75 })">75%</button>
-          <button type="button" @click="emit('apply-param-scale', { param: 'duty', value: 100 })">100%</button>
-        </div>
-      </div>
+      <datalist id="lo-stride-suggestions">
+        <option v-for="v in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]" :key="v" :value="v" />
+      </datalist>
+      <datalist id="lo-ws-suggestions">
+        <option v-for="v in [8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]" :key="v" :value="v" />
+      </datalist>
 
-      <!-- 居中的四核芯片可视化卡片网格 -->
+      <!-- 居中的四核独立可调卡片网格（每颗核均可单独输入任意工作集、任意 <64B / ≥64B 步长、模式与占空比） -->
       <div class="duo-cores-grid">
         <div
           v-for="cid in physicalCoreList"
@@ -1329,41 +1530,97 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
               class="dcc-code-link"
               @click="emit('inspect-core-code', cid)"
             >
-              代码/控制流 →
+              结构/代码 →
             </button>
           </div>
 
-          <!-- A: 被测核表单 -->
+          <!-- A: 被测核独立参数表单 -->
           <div v-if="cid === victimCid" class="dcc-body">
             <div class="dcc-row">
-              <span>当前被测负载</span>
+              <span class="vli-kind-tag" :class="victimIsSynthetic ? 'synth' : 'real'">
+                {{ victimIsSynthetic ? '合成' : '真实' }}
+              </span>
               <strong>{{ victimTitle }}</strong>
-              <button type="button" class="dsc-inline-link" @click="emit('update:hubNode', 'victim')">
-                更换程序 →
+              <button type="button" class="dsc-inline-link" style="margin-left: auto" @click="emit('update:hubNode', 'victim')">
+                选程序 →
               </button>
             </div>
-            <div class="dcc-inputs">
+
+            <div class="dcc-inputs" :class="{ four: victimIsSynthetic }">
               <label>
-                <span>工作集 (KiB)</span>
-                <input v-model.number="victim.working_set_kb" type="number" min="32" max="32768" step="64" />
+                <span>工作集(KiB)</span>
+                <input
+                  v-model.number="victim.working_set_kb"
+                  type="number"
+                  min="4"
+                  max="65536"
+                  step="1"
+                  list="lo-ws-suggestions"
+                />
+              </label>
+              <label v-if="victimIsSynthetic">
+                <span>步长(B) <em>{{ formatStrideMicroTag(victim.stride_bytes) }}</em></span>
+                <input
+                  v-model.number="victim.stride_bytes"
+                  type="number"
+                  min="1"
+                  max="65536"
+                  step="1"
+                  list="lo-stride-suggestions"
+                />
+              </label>
+              <label v-if="victimIsSynthetic">
+                <span>模式</span>
+                <select v-model="victim.access_mode">
+                  <option value="write">写入</option>
+                  <option value="read_write">读改写</option>
+                  <option value="read">只读</option>
+                  <option value="random">随机</option>
+                </select>
               </label>
               <label>
                 <span>单轮迭代</span>
                 <input v-model.number="victim.iterations" type="number" min="1" max="500" step="1" />
               </label>
-              <label>
-                <span>GCC 优化</span>
-                <select v-model="victim.compile_flags">
-                  <option value="-O0">-O0</option>
-                  <option value="-O1">-O1</option>
-                  <option value="-O2">-O2</option>
-                  <option value="-O3">-O3</option>
+            </div>
+
+            <div v-if="victimIsSynthetic" class="dcc-mini-strides">
+              <button
+                v-for="sb in [1, 4, 8, 16, 32, 64, 256, 4096, 8192]"
+                :key="sb"
+                type="button"
+                :class="{ on: (victim.stride_bytes || 64) === sb }"
+                @click="victim.stride_bytes = sb"
+              >
+                {{ sb >= 1024 ? `${sb / 1024}K` : `${sb}B` }}
+              </button>
+            </div>
+
+            <!-- 真实被测程序的 @param 可调参数 -->
+            <div v-if="victimParamTags.length > 0" class="dcc-inputs">
+              <label v-for="tg in victimParamTags" :key="tg.name" :title="tg.desc || tg.name">
+                <span>{{ tg.label || tg.name }}</span>
+                <select
+                  v-if="tg.kind === 'enum' && tg.options?.length"
+                  :value="victim.tag_params?.[tg.name] ?? tg.defaultVal"
+                  @change="setTagParamVal(victim, tg, ($event.target as HTMLSelectElement).value)"
+                >
+                  <option v-for="op in tg.options" :key="String(op)" :value="op">{{ op }}</option>
                 </select>
+                <input
+                  v-else
+                  :value="victim.tag_params?.[tg.name] ?? tg.defaultVal"
+                  type="number"
+                  :min="tg.min"
+                  :max="tg.max"
+                  :step="tg.step || 1"
+                  @change="setTagParamVal(victim, tg, ($event.target as HTMLInputElement).value)"
+                />
               </label>
             </div>
           </div>
 
-          <!-- B: 干扰核表单 -->
+          <!-- B: 干扰核独立参数表单 -->
           <div v-else-if="getCoreInterferer(cid)?.enabled" class="dcc-body">
             <div class="dcc-mode-bar">
               <button
@@ -1371,14 +1628,14 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
                 :class="{ active: !isCoreRealMode(getCoreInterferer(cid)) }"
                 @click="emit('set-core-source-mode', { coreId: cid, sourceMode: 'synthetic' })"
               >
-                内置干扰程序
+                合成干扰程序
               </button>
               <button
                 type="button"
                 :class="{ active: isCoreRealMode(getCoreInterferer(cid)) }"
                 @click="emit('set-core-source-mode', { coreId: cid, sourceMode: 'real' })"
               >
-                真实测试程序共跑
+                真实程序共跑
               </button>
             </div>
 
@@ -1395,11 +1652,25 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
               <div class="dcc-inputs four">
                 <label>
                   <span>工作集(K)</span>
-                  <input v-model.number="getCoreInterferer(cid)!.working_set_kb" type="number" min="32" max="16384" step="64" />
+                  <input
+                    v-model.number="getCoreInterferer(cid)!.working_set_kb"
+                    type="number"
+                    min="4"
+                    max="65536"
+                    step="1"
+                    list="lo-ws-suggestions"
+                  />
                 </label>
                 <label>
-                  <span>步长(B)</span>
-                  <input v-model.number="getCoreInterferer(cid)!.stride_bytes" type="number" min="64" max="32768" step="64" />
+                  <span>步长(B) <em>{{ formatStrideMicroTag(getCoreInterferer(cid)!.stride_bytes) }}</em></span>
+                  <input
+                    v-model.number="getCoreInterferer(cid)!.stride_bytes"
+                    type="number"
+                    min="1"
+                    max="65536"
+                    step="1"
+                    list="lo-stride-suggestions"
+                  />
                 </label>
                 <label>
                   <span>模式</span>
@@ -1412,8 +1683,25 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
                 </label>
                 <label>
                   <span>占空比(%)</span>
-                  <input v-model.number="getCoreInterferer(cid)!.duty_pct" type="number" min="10" max="100" step="5" />
+                  <input
+                    v-model.number="getCoreInterferer(cid)!.duty_pct"
+                    type="number"
+                    min="1"
+                    max="100"
+                    step="1"
+                  />
                 </label>
+              </div>
+              <div class="dcc-mini-strides">
+                <button
+                  v-for="sb in [1, 4, 8, 16, 32, 64, 256, 4096, 8192]"
+                  :key="sb"
+                  type="button"
+                  :class="{ on: getCoreInterferer(cid)!.stride_bytes === sb }"
+                  @click="getCoreInterferer(cid)!.stride_bytes = sb"
+                >
+                  {{ sb >= 1024 ? `${sb / 1024}K` : `${sb}B` }}
+                </button>
               </div>
             </template>
 
@@ -1429,15 +1717,45 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
               </select>
               <div class="dcc-inputs">
                 <label>
-                  <span>共跑缓冲区 (KiB)</span>
-                  <input v-model.number="getCoreInterferer(cid)!.working_set_kb" type="number" min="64" max="16384" step="64" />
+                  <span>工作集(KiB)</span>
+                  <input
+                    v-model.number="getCoreInterferer(cid)!.working_set_kb"
+                    type="number"
+                    min="4"
+                    max="65536"
+                    step="1"
+                    list="lo-ws-suggestions"
+                  />
+                </label>
+                <label
+                  v-for="tg in getCoreRealParamTags(getCoreInterferer(cid))"
+                  :key="tg.name"
+                  :title="tg.desc || tg.name"
+                >
+                  <span>{{ tg.label || tg.name }}</span>
+                  <select
+                    v-if="tg.kind === 'enum' && tg.options?.length"
+                    :value="getCoreInterferer(cid)!.tag_params?.[tg.name] ?? tg.defaultVal"
+                    @change="setTagParamVal(getCoreInterferer(cid)!, tg, ($event.target as HTMLSelectElement).value)"
+                  >
+                    <option v-for="op in tg.options" :key="String(op)" :value="op">{{ op }}</option>
+                  </select>
+                  <input
+                    v-else
+                    :value="getCoreInterferer(cid)!.tag_params?.[tg.name] ?? tg.defaultVal"
+                    type="number"
+                    :min="tg.min"
+                    :max="tg.max"
+                    :step="tg.step || 1"
+                    @change="setTagParamVal(getCoreInterferer(cid)!, tg, ($event.target as HTMLInputElement).value)"
+                  />
                 </label>
               </div>
             </template>
           </div>
 
           <div v-else class="dcc-idle-msg">
-            当前核心保持休眠静默，不注入共享存储流量
+            休眠静默
           </div>
         </div>
       </div>
@@ -2263,43 +2581,150 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
   color: var(--rvs-text-muted);
 }
 
-/* 节点 3：四核可视化微调卡片 */
-.duo-quick-rulers {
+/* 节点 3：连续自由输入 + 滑块 + 常用锚点同步面板 & 四核独立卡片 */
+.cores-sync-panel {
   background: var(--rvs-bg-panel);
   border: 1.5px solid var(--rvs-border);
-  border-radius: 14px;
-  padding: 10px 14px;
+  border-radius: 12px;
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.csp-prim-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--rvs-border);
 }
-.dqr-group {
+.csp-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rvs-text-muted);
+}
+.csp-chips {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
-.dqr-group span {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--rvs-text-muted);
-  margin-right: 2px;
-}
-.dqr-group button {
+.csp-chips button {
   background: var(--rvs-bg-sub);
   border: 1px solid var(--rvs-border);
-  border-radius: 8px;
+  border-radius: 7px;
   padding: 4px 10px;
   font-size: 12px;
   font-weight: 700;
   color: var(--rvs-text-main);
   cursor: pointer;
 }
-.dqr-group button:hover {
-  border-color: var(--rvs-accent);
-  color: var(--rvs-accent);
+.csp-chips button:hover,
+.csp-chips button.active {
+  background: var(--rvs-accent-soft);
+  border-color: var(--rvs-accent-bright);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+}
+
+.csp-sliders-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.48fr 0.85fr;
+  gap: 10px;
+}
+@media (max-width: 980px) {
+  .csp-sliders-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.csp-ctrl-box {
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ccb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ccb-name {
+  font-size: 11.8px;
+  font-weight: 700;
+  color: var(--rvs-text-main);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ccb-micro-tag {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--rvs-accent-soft);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+}
+.ccb-num-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ccb-num-wrap input {
+  width: 72px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--rvs-border-strong);
+  background: var(--rvs-bg-panel);
+  color: var(--rvs-text-main);
+  font-family: Consolas, monospace;
+  font-size: 12.2px;
+  font-weight: 700;
+  text-align: right;
+}
+.ccb-num-wrap small {
+  font-size: 11px;
+  color: var(--rvs-text-muted);
+  font-weight: 600;
+}
+.ccb-range {
+  width: 100%;
+  accent-color: var(--rvs-accent);
+  cursor: pointer;
+  height: 5px;
+}
+.ccb-anchors {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.ccb-anchors button {
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 10.8px;
+  font-weight: 700;
+  font-family: Consolas, 'Microsoft YaHei', sans-serif;
+  color: var(--rvs-text-muted);
+  cursor: pointer;
+}
+.ccb-anchors button:hover,
+.ccb-anchors button.on {
+  background: var(--rvs-accent-soft);
+  border-color: var(--rvs-accent-bright);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+}
+.ccb-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--rvs-border-strong);
+  margin: 0 2px;
 }
 
 .duo-cores-grid {
@@ -2423,13 +2848,53 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
   color: var(--rvs-text-muted);
   font-weight: 600;
 }
+.dcc-inputs label span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  white-space: nowrap;
+}
+.dcc-inputs label em {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+}
 .dcc-inputs input,
 .dcc-inputs select {
   padding: 6px 8px;
   border-radius: 8px;
   border: 1px solid var(--rvs-border-strong);
+  background: var(--rvs-bg-panel);
+  color: var(--rvs-text-main);
   font-size: 12.5px;
   font-weight: 700;
+  width: 100%;
+  box-sizing: border-box;
+}
+.dcc-mini-strides {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.dcc-mini-strides button {
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border);
+  border-radius: 5px;
+  padding: 1.5px 6px;
+  font-size: 10.6px;
+  font-weight: 700;
+  font-family: Consolas, monospace;
+  color: var(--rvs-text-muted);
+  cursor: pointer;
+}
+.dcc-mini-strides button:hover,
+.dcc-mini-strides button.on {
+  background: var(--rvs-accent-soft);
+  border-color: var(--rvs-accent-bright);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
 }
 .dcc-idle-msg {
   padding: 18px 8px;

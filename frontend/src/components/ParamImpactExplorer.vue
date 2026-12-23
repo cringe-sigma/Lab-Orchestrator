@@ -109,11 +109,13 @@ function modelInterferenceIf(
   const { wsMult, strideB, dutyPct, cores, mode } = params
   let basePeakDelta = 0.85
 
-  // 1. Stride 因子 f_stride in [0.08, 1.08]
+  // 1. Stride 因子 f_stride in [0.08, 1.08]（含 <64B 缓存行内元素级访存的局部命中/写合并效应）
+  const subLineScale = strideB < 64 ? 0.44 + 0.56 * Math.pow(Math.max(1, strideB) / 64, 0.42) : 1.0
   let fStride = 1.0
   if (prim === 'cache') {
     basePeakDelta = 0.88
-    if (strideB <= 64) fStride = 1.0
+    if (strideB < 64) fStride = subLineScale
+    else if (strideB <= 64) fStride = 1.0
     else if (strideB <= 128) fStride = 0.91
     else if (strideB <= 256) fStride = 0.84
     else if (strideB <= 512) fStride = 0.68
@@ -123,7 +125,8 @@ function modelInterferenceIf(
     else fStride = 0.14
   } else if (prim === 'memory') {
     basePeakDelta = 0.96
-    if (strideB <= 64) fStride = 1.0
+    if (strideB < 64) fStride = 0.52 + 0.48 * Math.pow(Math.max(1, strideB) / 64, 0.36)
+    else if (strideB <= 64) fStride = 1.0
     else if (strideB <= 128) fStride = 0.88
     else if (strideB <= 256) fStride = 0.72
     else if (strideB <= 512) fStride = 0.51
@@ -132,31 +135,34 @@ function modelInterferenceIf(
     else fStride = 0.11
   } else if (prim === 'row_buffer') {
     basePeakDelta = 1.28
-    const effSt = Math.max(4096, strideB)
-    if (effSt <= 4096) fStride = 0.72
-    else if (effSt <= 8192) fStride = 1.0 // ★ 8KiB 同 Bank 跨行冲突甜点
-    else if (effSt <= 16384) fStride = 1.04 // ★ 16KiB 双倍行距峰值
+    if (strideB < 64) fStride = 0.32 * subLineScale
+    else if (strideB < 4096) fStride = 0.42 + 0.26 * (Math.log2(strideB) / 12)
+    else if (strideB <= 4096) fStride = 0.72
+    else if (strideB <= 8192) fStride = 1.0 // ★ 8KiB 同 Bank 跨行冲突甜点
+    else if (strideB <= 16384) fStride = 1.04 // ★ 16KiB 双倍行距峰值
     else fStride = 0.83
   } else if (prim === 'tlb') {
     basePeakDelta = 1.06
-    const effSt = Math.max(4096, strideB)
-    if (effSt <= 4096) fStride = 1.0 // ★ 4KiB 每页触碰1次，PTW 密度最高
-    else if (effSt <= 8192) fStride = 0.74
-    else if (effSt <= 16384) fStride = 0.49
+    if (strideB < 64) fStride = 0.24 * subLineScale
+    else if (strideB < 4096) fStride = 0.35 + 0.45 * (strideB / 4096)
+    else if (strideB <= 4096) fStride = 1.0 // ★ 4KiB 每页触碰1次，PTW 密度最高
+    else if (strideB <= 8192) fStride = 0.74
+    else if (strideB <= 16384) fStride = 0.49
     else fStride = 0.28
   } else if (prim === 'ss_ptr_chase') {
     basePeakDelta = 1.02
-    fStride = 1.0 // 固定 64B 槽位单环追踪
+    fStride = strideB < 64 ? 0.55 + 0.45 * (Math.max(4, strideB) / 64) : strideB <= 64 ? 1.0 : 0.86
   } else if (prim === 'bus_coherency') {
     basePeakDelta = 0.94
-    fStride = strideB <= 64 ? 1.0 : strideB <= 256 ? 0.92 : strideB <= 1024 ? 0.81 : 0.68
+    fStride = strideB < 64 ? 0.84 + 0.16 * (strideB / 64) : strideB <= 64 ? 1.0 : strideB <= 256 ? 0.92 : strideB <= 1024 ? 0.81 : 0.68
   } else if (prim === 'tim_duty_mixer') {
     basePeakDelta = 1.14
-    fStride = strideB <= 64 ? 1.0 : strideB <= 256 ? 0.91 : strideB <= 4096 ? 0.82 : 0.55
+    fStride = strideB < 64 ? 0.72 + 0.28 * (strideB / 64) : strideB <= 64 ? 1.0 : strideB <= 256 ? 0.91 : strideB <= 4096 ? 0.82 : 0.55
   } else {
     // asm_micro
     basePeakDelta = 1.18
-    if (strideB <= 64) fStride = 1.0
+    if (strideB < 64) fStride = 0.68 + 0.32 * (Math.max(8, strideB) / 64)
+    else if (strideB <= 64) fStride = 1.0
     else if (strideB <= 256) fStride = 0.93
     else if (strideB <= 1024) fStride = 0.71
     else if (strideB <= 4096) fStride = 0.54
@@ -291,7 +297,7 @@ const sensitivityRanking = computed(() => {
       name: '访问步长 (Stride Bytes)',
       sweepType: 'stride_sweep' as const,
       span: calcSpan((p) =>
-        (p === 'ss_ptr_chase' ? [64] : [64, 256, 1024, 4096, 8192, 16384, 32768]).map((st) =>
+        [1, 4, 8, 16, 32, 64, 256, 1024, 4096, 8192, 16384, 32768].map((st) =>
           modelInterferenceIf(p, {
             wsMult: 2,
             strideB: st,
@@ -496,17 +502,19 @@ function onPieSvgLeave(chart: PieChartKey) {
 }
 
 // ================================================================
-//  图 A：访问步长 Stride (64B → 32KiB) 对干扰强度的影响曲线
+//  图 A：访问步长 Stride (1B 元素级 → 64B 缓存行 → 32KiB) 对干扰强度的影响曲线
 // ================================================================
 const STRIDE_TICKS = [
-  { b: 64, label: '64B' },
-  { b: 128, label: '128B' },
+  { b: 1, label: '1B' },
+  { b: 4, label: '4B' },
+  { b: 8, label: '8B' },
+  { b: 16, label: '16B' },
+  { b: 32, label: '32B' },
+  { b: 64, label: '64B行' },
   { b: 256, label: '256B' },
-  { b: 512, label: '512B' },
   { b: 1024, label: '1K' },
   { b: 4096, label: '4K页' },
   { b: 8192, label: '8K行' },
-  { b: 16384, label: '16K' },
   { b: 32768, label: '32K' },
 ]
 
@@ -521,10 +529,10 @@ const strideChart = computed(() => {
   const innerH = H - padT - padB
   const cMax = Math.max(2, Math.min(4, props.bgCores || 3))
 
-  const logMin = Math.log2(64)
+  const logMin = Math.log2(1)
   const logMax = Math.log2(32768)
   const xOfB = (b: number) => {
-    const clamped = Math.max(64, Math.min(32768, b))
+    const clamped = Math.max(1, Math.min(32768, b))
     return padL + ((Math.log2(clamped) - logMin) / (logMax - logMin)) * innerW
   }
 
