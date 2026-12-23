@@ -436,9 +436,10 @@ const activeSavedCoreCount = computed(() => props.savedCores.filter((c) => c.ena
   user-select: none;
 }
 
-/* 100% 绑定当前网页主题单色五阶梯度，零杂色、零网格干扰 */
+/* 轻盈克制的五阶配色映射：无深色沉重实心砖块，纯白节点 + 柔和浅底目标节点 */
 .vf-canvas {
   fill: var(--rvs-bg-sub);
+  fill-opacity: 0.55;
   stroke: var(--rvs-border);
   stroke-width: 1;
 }
@@ -446,68 +447,69 @@ const activeSavedCoreCount = computed(() => props.savedCores.filter((c) => c.ena
 .vf-node {
   fill: var(--rvs-bg-panel);
   stroke: var(--rvs-border-strong);
-  stroke-width: 1.4;
+  stroke-width: 1.25;
 }
 .vf-node-tint {
-  fill: var(--rvs-accent-soft);
-  stroke: var(--rvs-accent-border);
-  stroke-width: 1.45;
+  fill: var(--rvs-bg-panel);
+  stroke: var(--rvs-ramp-light, var(--rvs-accent-border));
+  stroke-width: 1.35;
 }
 .vf-node-solid {
-  fill: var(--rvs-accent);
-  stroke: var(--rvs-accent);
-  stroke-width: 1.4;
+  fill: var(--rvs-ramp-lighter, var(--rvs-accent-soft));
+  stroke: var(--rvs-ramp-dark, var(--rvs-accent-bright));
+  stroke-width: 1.5;
 }
 
 .vf-edge {
-  stroke: var(--rvs-accent-bright);
-  stroke-width: 1.75;
+  stroke: var(--rvs-ramp-base, var(--rvs-accent-mid));
+  stroke-width: 1.65;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 .vf-edge-thin {
   stroke: var(--rvs-border-strong);
-  stroke-width: 1.3;
+  stroke-width: 1.25;
 }
 .vf-rule-dash {
-  stroke: var(--rvs-accent-bright);
-  stroke-width: 1.35;
+  stroke: var(--rvs-ramp-base, var(--rvs-accent-mid));
+  stroke-width: 1.3;
   stroke-dasharray: 3 2.5;
 }
 .vf-bracket {
   stroke: var(--rvs-border-strong);
-  stroke-width: 1.25;
+  stroke-width: 1.2;
 }
 .vf-arrow-fill {
-  fill: var(--rvs-accent-bright);
+  fill: var(--rvs-ramp-base, var(--rvs-accent-mid));
 }
 
 .vf-dot-on {
-  fill: var(--rvs-accent-bright);
+  fill: var(--rvs-ramp-base, var(--rvs-accent-mid));
 }
 .vf-dot-off {
   fill: var(--rvs-border-strong);
-  opacity: 0.55;
+  opacity: 0.48;
 }
 .vf-dot-inv {
-  fill: #ffffff;
+  fill: var(--rvs-ramp-dark, var(--rvs-accent));
 }
 .vf-track-inv {
-  fill: rgba(255, 255, 255, 0.28);
+  fill: var(--rvs-ramp-light, var(--rvs-accent-border));
+  opacity: 0.55;
 }
 
 .vf-curve-tint {
-  fill: var(--rvs-accent-soft);
-  stroke: var(--rvs-accent-mid);
-  stroke-width: 1.8;
+  fill: var(--rvs-bg-panel);
+  stroke: var(--rvs-border-strong);
+  stroke-width: 1.6;
 }
 .vf-curve-solid {
-  fill: var(--rvs-accent-soft);
-  stroke: var(--rvs-accent);
-  stroke-width: 2;
+  fill: var(--rvs-ramp-lighter, var(--rvs-accent-soft));
+  stroke: var(--rvs-ramp-dark, var(--rvs-accent));
+  stroke-width: 1.85;
 }
 
-/* 大字号清爽排版 */
+/* 大字号清爽排版（目标节点采用深主色高对比字，彻底告别沉重黑绿/深蓝实心块） */
 .vf-title {
   fill: var(--rvs-text-main);
   font-size: 10.5px;
@@ -515,37 +517,37 @@ const activeSavedCoreCount = computed(() => props.savedCores.filter((c) => c.ena
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
 }
 .vf-title-accent {
-  fill: var(--rvs-accent);
+  fill: var(--rvs-text-main);
   font-size: 10.5px;
   font-weight: 700;
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
 }
 .vf-title-inv {
-  fill: #ffffff;
+  fill: var(--rvs-ramp-darker, var(--rvs-accent));
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 800;
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
 }
 .vf-sub-accent {
-  fill: var(--rvs-accent);
+  fill: var(--rvs-text-main);
   font-size: 9.4px;
-  font-weight: 700;
+  font-weight: 600;
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
 }
 .vf-sub-muted {
   fill: var(--rvs-text-muted);
   font-size: 8.8px;
-  font-weight: 600;
+  font-weight: 500;
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
 }
 .vf-sub-inv {
-  fill: rgba(255, 255, 255, 0.92);
+  fill: var(--rvs-ramp-dark, var(--rvs-accent));
   font-size: 8.8px;
-  font-weight: 600;
+  font-weight: 700;
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
 }
 .vf-loop-lbl {
-  fill: var(--rvs-accent);
+  fill: var(--rvs-ramp-darker, var(--rvs-accent));
   font-size: 8.8px;
   font-weight: 700;
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
@@ -553,7 +555,7 @@ const activeSavedCoreCount = computed(() => props.savedCores.filter((c) => c.ena
 .vf-caption {
   fill: var(--rvs-text-muted);
   font-size: 8.8px;
-  font-weight: 600;
+  font-weight: 500;
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
 }
 </style>

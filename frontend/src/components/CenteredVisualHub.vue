@@ -58,7 +58,7 @@ const emit = defineEmits<{
   (e: 'launch-run'): void
 }>()
 
-const schemeGalleryTab = ref<'featured' | 'saved'>('featured')
+const schemeGalleryTab = ref<'recommended' | 'all' | 'custom'>('recommended')
 const victimGalleryTab = ref<'real' | 'synthetic'>('real')
 const victimSearch = ref('')
 const activeSelectedSchemeKey = ref<string>('paired_3phase')
@@ -129,6 +129,7 @@ const FEATURED_SCHEMES = computed<FeaturedVisualScheme[]>(() => [
     title: '逐通道单独排查方案',
     badge: '4步顺序序列 · 定位主因',
     stepCount: 4,
+    recommended: true,
     hoverSummary:
       '执行顺序：① 仅开启共享缓存干扰 → ② 仅开启主存带宽干扰 → ③ 仅开启 DRAM 跨行 → ④ 仅开启 TLB 页表\n每次只激活一类共享硬件通道，按序跑完自动对比谁是最大减速主因',
     detailDesc:
@@ -140,6 +141,7 @@ const FEATURED_SCHEMES = computed<FeaturedVisualScheme[]>(() => [
     title: '干扰核数递增方案',
     badge: '3步阶梯序列 · 1→2→3核',
     stepCount: 3,
+    recommended: true,
     hoverSummary:
       '执行顺序：① 0核单核基线 → ② +1核并发干扰 → ③ +2核并发干扰 → ④ +3核全满载干扰\n保持干扰类型不变，按并发核数阶梯递增执行，观察耗时非线性拐点',
     detailDesc:
@@ -181,6 +183,7 @@ const FEATURED_SCHEMES = computed<FeaturedVisualScheme[]>(() => [
     key: 'real_corun_verify',
     title: '真实多业务共跑验收方案',
     badge: '真实程序混部 + 时限判定',
+    recommended: true,
     hoverSummary:
       '执行顺序：① 被测业务单核计时 → ② 其余核心并发挂载真实业务程序共跑 → ③ 校验最坏耗时是否满足实时截止期\n面向真实车载/机器人多任务同板部署前的时限达标验收',
     detailDesc:
@@ -188,6 +191,13 @@ const FEATURED_SCHEMES = computed<FeaturedVisualScheme[]>(() => [
     remark: '备注：可在「选干扰负载」中为各核自由指定任意真实业务程序',
   },
 ])
+
+const recommendedSchemes = computed(() => FEATURED_SCHEMES.value.filter((s) => s.recommended))
+const displayedBuiltinSchemes = computed(() =>
+  schemeGalleryTab.value === 'recommended' ? recommendedSchemes.value : FEATURED_SCHEMES.value,
+)
+const customSchemeCount = computed(() => props.savedSchemes.length || props.schemeTotalCount)
+const totalLibraryCount = computed(() => FEATURED_SCHEMES.value.length + customSchemeCount.value)
 
 const activeSchemeObj = computed(
   () => FEATURED_SCHEMES.value.find((s) => s.key === activeSelectedSchemeKey.value) || FEATURED_SCHEMES.value[0],
@@ -331,17 +341,27 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
         <div class="duo-pill-tabs">
           <button
             type="button"
-            :class="{ active: schemeGalleryTab === 'featured' }"
-            @click="schemeGalleryTab = 'featured'"
+            :class="{ active: schemeGalleryTab === 'recommended' }"
+            title="从方案总库中精选的 4 套最高频常用方案（推荐方案 ⊂ 全部方案库）"
+            @click="schemeGalleryTab = 'recommended'"
           >
-            推荐方案 ({{ FEATURED_SCHEMES.length }})
+            推荐方案 ({{ recommendedSchemes.length }})
           </button>
           <button
             type="button"
-            :class="{ active: schemeGalleryTab === 'saved' }"
-            @click="schemeGalleryTab = 'saved'"
+            :class="{ active: schemeGalleryTab === 'all' }"
+            title="方案总库全集：包含全部 7 套系统内置标准方案 + 用户保存与团队共享方案"
+            @click="schemeGalleryTab = 'all'"
           >
-            方案库 ({{ savedSchemes.length || schemeTotalCount }})
+            全部方案库 ({{ totalLibraryCount }})
+          </button>
+          <button
+            type="button"
+            :class="{ active: schemeGalleryTab === 'custom' }"
+            title="仅查看自己保存或团队成员共享的自定义方案"
+            @click="schemeGalleryTab = 'custom'"
+          >
+            自定义与共享 ({{ customSchemeCount }})
           </button>
           <button type="button" class="ghost-act" @click="emit('save-current-scheme')">
             + 保存当前方案
@@ -349,10 +369,14 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
         </div>
       </header>
 
-      <!-- A: 推荐方案视觉示例图网格 -->
-      <div v-if="schemeGalleryTab === 'featured'" class="duo-visual-grid">
+      <!-- A: 推荐子集 (4套，2×2宽敞排布) 或 全部方案库 (内置7套 + 自定义方案同台展示) -->
+      <div
+        v-if="schemeGalleryTab === 'recommended' || schemeGalleryTab === 'all'"
+        class="duo-visual-grid"
+        :class="{ 'two-col': schemeGalleryTab === 'recommended' }"
+      >
         <article
-          v-for="sc in FEATURED_SCHEMES"
+          v-for="sc in displayedBuiltinSchemes"
           :key="sc.key"
           class="duo-scheme-card"
           :class="{
@@ -364,12 +388,10 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           @mouseleave="hoveredCardKey = null"
           @click="selectFeaturedScheme(sc.key)"
         >
-          <!-- 卡片中心：Visio 工程级微架构争用框图（自动跟随网页当前配色方案） -->
           <div class="dsc-diagram-box">
             <VisioSchematics mode="scheme" :variant="sc.key" :llc-kb="llcKb" />
           </div>
 
-          <!-- 卡片底部：仅保留清晰方案名 + 可选展开键 -->
           <div class="dsc-footer">
             <div class="dsc-title-row">
               <span class="dsc-check" :class="{ on: detectedActiveSchemeKey === sc.key }">
@@ -385,7 +407,10 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
                 {{ expandedCardRemarks[`sc:${sc.key}`] ? '▾' : '▸' }}
               </button>
             </div>
-            <span class="dsc-sub-pill">{{ sc.badge }}</span>
+            <div class="dsc-pill-row">
+              <span class="dsc-sub-pill">{{ sc.badge }}</span>
+              <span v-if="schemeGalleryTab === 'all'" class="dsc-origin-tag">内置标准</span>
+            </div>
 
             <div v-if="expandedCardRemarks[`sc:${sc.key}`]" class="dsc-remark-box" @click.stop>
               <p>{{ sc.detailDesc }}</p>
@@ -393,6 +418,59 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
             </div>
           </div>
         </article>
+
+        <!-- 在「全部方案库」视图下，一并展示用户自定义与团队共享方案，构成真正的总库全集 -->
+        <template v-if="schemeGalleryTab === 'all'">
+          <article
+            v-for="sc in savedSchemes"
+            :key="'all-sv-' + sc.id"
+            class="duo-scheme-card"
+            :class="{
+              selected: activeSelectedSchemeKey === `saved:${sc.id}`,
+              expanded: !!expandedCardRemarks[`sv:${sc.id}`],
+            }"
+            :data-hover-tip="expandedCardRemarks[`sv:${sc.id}`] ? '' : `${sc.summary_line}\n${sc.description || ''}`"
+            @mouseenter="hoveredCardKey = `sv:${sc.id}`"
+            @mouseleave="hoveredCardKey = null"
+            @click="activeSelectedSchemeKey = `saved:${sc.id}`; emit('apply-saved-scheme', sc)"
+          >
+            <div class="dsc-diagram-box">
+              <VisioSchematics
+                mode="saved"
+                variant="saved"
+                :llc-kb="sc.ref_llc_kb || llcKb"
+                :saved-cores="savedSchemeVisualModel(sc)"
+                :is-suite="sc.scheme_type === 'suite'"
+                :suite-count="sc.config_count || 1"
+                :rounds="sc.rounds || 6"
+              />
+            </div>
+            <div class="dsc-footer">
+              <div class="dsc-title-row">
+                <span class="dsc-check" :class="{ on: activeSelectedSchemeKey === `saved:${sc.id}` }">
+                  {{ activeSelectedSchemeKey === `saved:${sc.id}` ? '✓' : '' }}
+                </span>
+                <strong class="dsc-name">{{ sc.name }}</strong>
+                <button
+                  type="button"
+                  class="dsc-exp-btn"
+                  @click.stop="toggleRemark(`sv:${sc.id}`)"
+                >
+                  {{ expandedCardRemarks[`sv:${sc.id}`] ? '▾' : '▸' }}
+                </button>
+              </div>
+              <div class="dsc-pill-row">
+                <span class="dsc-sub-pill">
+                  {{ sc.scheme_type === 'suite' ? `多步序列 (${sc.config_count}步)` : '单次方案' }}
+                </span>
+                <span class="dsc-origin-tag custom">自定义保存</span>
+              </div>
+              <div v-if="expandedCardRemarks[`sv:${sc.id}`]" class="dsc-remark-box" @click.stop>
+                <p>{{ sc.description || sc.summary_line }}</p>
+              </div>
+            </div>
+          </article>
+        </template>
       </div>
 
       <!-- B: 平台已保存与团队共享方案视觉网格 -->
@@ -971,35 +1049,39 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
 .duo-pill-tabs button,
 .duo-opt-sel {
   background: var(--rvs-bg-panel);
-  border: 1.5px solid var(--rvs-border);
-  border-bottom-width: 3px;
-  color: var(--rvs-text-main);
-  font-size: 12.8px;
-  font-weight: 700;
-  padding: 7px 14px;
-  border-radius: 12px;
+  border: 1px solid var(--rvs-border-strong);
+  color: var(--rvs-text-muted);
+  font-size: 12.6px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border-radius: 999px;
   cursor: pointer;
   transition: all 0.14s ease;
 }
 .duo-pill-tabs button:hover,
 .duo-opt-sel:hover {
   border-color: var(--rvs-accent-bright);
+  color: var(--rvs-text-main);
 }
 .duo-pill-tabs button.active {
   background: var(--rvs-accent-soft);
-  border-color: var(--rvs-accent);
-  color: var(--rvs-accent);
+  border-color: var(--rvs-accent-bright);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+  font-weight: 700;
 }
 .duo-pill-tabs button.ghost-act {
-  color: var(--rvs-accent);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
   border-style: dashed;
-  border-bottom-style: solid;
 }
 
 .duo-visual-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
+  gap: 16px;
+}
+.duo-visual-grid.two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 920px;
 }
 @media (max-width: 1020px) {
   .duo-visual-grid {
@@ -1007,32 +1089,33 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
   }
 }
 @media (max-width: 680px) {
-  .duo-visual-grid {
+  .duo-visual-grid,
+  .duo-visual-grid.two-col {
     grid-template-columns: 1fr;
   }
 }
 
 .duo-scheme-card {
   background: var(--rvs-bg-panel);
-  border: 2px solid var(--rvs-border);
-  border-bottom-width: 4px;
-  border-radius: 16px;
-  padding: 14px 14px 13px;
+  border: 1.5px solid var(--rvs-border);
+  border-radius: 12px;
+  padding: 14px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 11px;
-  transition: transform 0.13s ease, border-color 0.13s ease, box-shadow 0.13s ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
 }
 .duo-scheme-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--rvs-accent-mid);
-  box-shadow: 0 8px 20px rgba(15, 92, 77, 0.08);
+  transform: translateY(-1px);
+  border-color: var(--rvs-border-strong);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.06);
 }
 .duo-scheme-card.selected {
-  border-color: var(--rvs-accent);
-  background: linear-gradient(180deg, var(--rvs-bg-panel) 0%, var(--rvs-accent-soft) 100%);
-  box-shadow: 0 8px 22px rgba(15, 92, 77, 0.12);
+  border-color: var(--rvs-accent-bright);
+  background: var(--rvs-bg-panel);
+  box-shadow: 0 0 0 3px var(--rvs-accent-soft), 0 6px 16px rgba(15, 23, 42, 0.05);
 }
 
 .dsc-diagram-box {
@@ -1094,20 +1177,46 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
   background: var(--rvs-accent-soft);
   color: var(--rvs-accent);
 }
+.dsc-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 28px;
+  flex-wrap: wrap;
+}
 .dsc-sub-pill {
   align-self: flex-start;
-  margin-left: 28px;
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: 11.4px;
+  font-weight: 500;
   color: var(--rvs-text-muted);
   background: var(--rvs-bg-sub);
   padding: 2px 9px;
   border-radius: 999px;
 }
+.dsc-pill-row + .dsc-remark-box,
+.dsc-sub-pill {
+  margin-left: 0;
+}
+.dsc-footer > .dsc-sub-pill {
+  margin-left: 28px;
+}
+.dsc-origin-tag {
+  font-size: 10.8px;
+  font-weight: 600;
+  color: var(--rvs-text-muted);
+  border: 1px solid var(--rvs-border);
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.dsc-origin-tag.custom {
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+  background: var(--rvs-accent-soft);
+  border-color: var(--rvs-accent-border);
+}
 .duo-scheme-card.selected .dsc-sub-pill {
-  background: var(--rvs-bg-panel);
-  border: 1px solid var(--rvs-accent-border);
-  color: var(--rvs-accent);
+  background: var(--rvs-accent-soft);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+  font-weight: 600;
 }
 
 .dsc-remark-box {
@@ -1378,11 +1487,10 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
   max-width: 1120px;
   margin: 0 auto;
   background: var(--rvs-bg-panel);
-  border: 2px solid var(--rvs-border-strong);
-  border-bottom-width: 4px;
-  border-radius: 16px;
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 14px;
   padding: 8px 14px;
-  box-shadow: 0 10px 28px rgba(15, 45, 38, 0.12);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1521,20 +1629,19 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
   cursor: pointer;
 }
 .dbd-run-btn {
-  background: var(--rvs-accent-bright, #14846e);
+  background: var(--rvs-accent);
   color: #ffffff;
   border: none;
-  border-bottom: 3px solid var(--rvs-accent, #0f5c4d);
-  padding: 7px 14px;
-  border-radius: 12px;
+  padding: 8px 16px;
+  border-radius: 10px;
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
-  transition: filter 0.12s ease, transform 0.1s ease;
+  transition: background 0.14s ease, transform 0.1s ease;
 }
 .dbd-run-btn:hover:not(:disabled) {
-  filter: brightness(1.05);
+  background: var(--rvs-accent-hover);
   transform: translateY(-1px);
 }
 .dbd-run-btn:disabled {

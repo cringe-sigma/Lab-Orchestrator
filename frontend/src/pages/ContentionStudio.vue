@@ -4943,6 +4943,7 @@ function exportSelectedCsv() {
           class="sl-load-link"
           :title="`当前开发板存在外部进程负载 (LoadAvg: ${highExternalLoad})，点击排查`"
         >
+          <span class="sl-load-dot"></span>
           负载 {{ Number(String(highExternalLoad).split(' ')[0] || 0).toFixed(1) }}
         </router-link>
       </div>
@@ -5055,10 +5056,10 @@ function exportSelectedCsv() {
             type="button"
             class="dpt-pill-btn"
             :class="{ active: showSchemeDrawer }"
-            title="打开平台方案库（保存/分享/套用）"
+            title="管理自定义保存与团队共享方案（分享 / 克隆 / 删除）"
             @click="showSchemeDrawer = !showSchemeDrawer"
           >
-            方案库({{ schemeCounts.all }})
+            自定义管理({{ schemeCounts.all }})
           </button>
         </template>
 
@@ -8029,15 +8030,24 @@ function exportSelectedCsv() {
 }
 
 .sl-load-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11.2px;
-  font-weight: 700;
-  color: #9a6728;
-  background: #fef6e4;
-  border: 1px solid #ead4a8;
+  font-weight: 600;
+  color: var(--rvs-text-muted);
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border);
   padding: 3px 9px;
   border-radius: 999px;
   white-space: nowrap;
   text-decoration: none;
+}
+.sl-load-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #d97706;
 }
 .sl-load-link:hover {
   text-decoration: underline;
@@ -9686,16 +9696,16 @@ function exportSelectedCsv() {
   white-space: nowrap;
 }
 .dpt-step-node:hover {
-  color: var(--rvs-accent, #1f6f54);
-  background: rgba(31, 111, 84, 0.06);
+  color: var(--rvs-accent);
+  background: var(--rvs-accent-soft);
 }
 .dpt-step-idx {
   width: 20px;
   height: 20px;
   border-radius: 50%;
   background: var(--rvs-bg-panel, #ffffff);
-  border: 1.5px solid var(--rvs-border-strong, #bfd0c7);
-  color: var(--rvs-text-muted, #586d63);
+  border: 1.5px solid var(--rvs-border-strong);
+  color: var(--rvs-text-muted);
   font-family: 'Consolas', monospace;
   font-size: 11px;
   font-weight: 800;
@@ -9704,13 +9714,13 @@ function exportSelectedCsv() {
   justify-content: center;
 }
 .dpt-step-node.has-data .dpt-step-idx {
-  border-color: var(--rvs-ok, #1e7f5c);
-  color: var(--rvs-ok, #1e7f5c);
+  border-color: var(--rvs-ok);
+  color: var(--rvs-ok);
 }
 .dpt-step-node.active {
-  background: var(--rvs-accent, #1f6f54);
+  background: var(--rvs-accent);
   color: #ffffff;
-  box-shadow: 0 2px 0 rgba(18, 68, 51, 0.35);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
 }
 .dpt-step-node.active .dpt-step-idx {
   background: rgba(255, 255, 255, 0.2);
