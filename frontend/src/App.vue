@@ -89,8 +89,21 @@ function handleSelectDensity(id: LabDensityId) {
   applyLabTheme(currentThemeId.value, id)
 }
 
-// 移动端自动适配 + 手动桌面/移动模式切换
-const isMobileViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 820 : false)
+// 移动端自动适配 + 手动桌面/移动模式切换（仅对真实触屏移动设备或超窄手机屏自动切简版，避免桌面 IDE 分屏浏览器被误切）
+function detectAutoMobileViewport(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window.innerWidth
+  if (w <= 500) return true
+  if (w > 820) return false
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : ''
+  const isMobileUa = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(ua)
+  const isCoarseTouch =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse) and (hover: none)').matches
+  return isMobileUa || isCoarseTouch
+}
+
+const isMobileViewport = ref(detectAutoMobileViewport())
 const savedViewMode =
   typeof sessionStorage !== 'undefined'
     ? (sessionStorage.getItem('lo_view_mode') as 'auto' | 'mobile' | 'desktop' | null)
@@ -99,7 +112,7 @@ const viewModeOverride = ref<'auto' | 'mobile' | 'desktop'>(savedViewMode || 'au
 
 function updateViewportFlag() {
   if (typeof window !== 'undefined') {
-    isMobileViewport.value = window.innerWidth <= 820
+    isMobileViewport.value = detectAutoMobileViewport()
   }
 }
 

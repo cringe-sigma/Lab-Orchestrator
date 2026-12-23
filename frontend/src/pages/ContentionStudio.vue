@@ -1694,6 +1694,9 @@ watch(
   { immediate: true },
 )
 
+// 全核共享程序库无框内联多维检索与收藏选择器（提前声明以避免 manualStep immediate watcher 触发 TDZ ReferenceError）
+const openLibPickerCoreId = ref<number | null>(null)
+
 // 按当前配置步骤自动折叠左栏不相关的 CPU 核表单与底部通道条
 watch(
   manualStep,
@@ -1812,7 +1815,6 @@ function handleApplyVictimFromLibrary(payload: {
 }
 
 // 全核共享程序库无框内联多维检索与收藏选择器（支持任意 CPU 作为被测或干扰时直接选程序！）
-const openLibPickerCoreId = ref<number | null>(null)
 const showCpu0LibPicker = computed({
   get: () => openLibPickerCoreId.value === victimCoreId.value,
   set: (v: boolean) => {

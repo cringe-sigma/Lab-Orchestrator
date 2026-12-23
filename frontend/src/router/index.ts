@@ -112,4 +112,38 @@ router.beforeEach((to, _from) => {
   }
 })
 
+// 当前端重新构建产生新哈希 chunk 时，为已打开的旧标签页自动无感刷新一次，防止出现「只有菜单、右侧空白」
+function tryAutoReloadOnStaleChunk(targetUrl?: string) {
+  if (typeof window === 'undefined') return
+  const key = 'lo_chunk_reload_ts'
+  const last = Number(sessionStorage.getItem(key) || '0')
+  const now = Date.now()
+  if (now - last < 12000) return
+  sessionStorage.setItem(key, String(now))
+  if (targetUrl) {
+    window.location.assign(targetUrl)
+  } else {
+    window.location.reload()
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (ev) => {
+    ev.preventDefault()
+    tryAutoReloadOnStaleChunk()
+  })
+}
+
+router.onError((err, to) => {
+  const msg = String((err as any)?.message || err || '')
+  if (
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('Unable to preload CSS') ||
+    msg.includes('error loading dynamically imported module')
+  ) {
+    tryAutoReloadOnStaleChunk(to?.fullPath)
+  }
+})
+
 export default router

@@ -181,10 +181,15 @@ if os.path.isdir(_frontend_dist) and os.path.isfile(os.path.join(_frontend_dist,
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def serve_spa_fallback(full_path: str):
-        if full_path == "api" or full_path.startswith("api/"):
+        if full_path == "api" or full_path.startswith("api/") or full_path.startswith("assets/"):
             from fastapi import HTTPException
-            raise HTTPException(status_code=404, detail="API endpoint not found")
+            raise HTTPException(status_code=404, detail="Resource not found")
         candidate = os.path.abspath(os.path.join(_frontend_dist, full_path))
         if full_path and candidate.startswith(_frontend_dist) and os.path.isfile(candidate):
-            return FileResponse(candidate)
-        return FileResponse(os.path.join(_frontend_dist, "index.html"))
+            resp = FileResponse(candidate)
+            if full_path.endswith(".html"):
+                resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            return resp
+        index_resp = FileResponse(os.path.join(_frontend_dist, "index.html"))
+        index_resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        return index_resp

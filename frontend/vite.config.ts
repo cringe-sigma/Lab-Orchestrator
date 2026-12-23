@@ -28,6 +28,8 @@ export default defineConfig(({ mode }) => {
       },
     },
     build: {
+      // 保留历史哈希 chunk，避免热更新构建期间已打开的浏览器标签页异步加载旧 chunk 报 404 白屏
+      emptyOutDir: false,
       chunkSizeWarningLimit: 550,
       rollupOptions: {
         output: {
