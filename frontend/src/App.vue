@@ -204,32 +204,26 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
   },
   {
     id: 'arch',
-    label: '程序与拓扑',
+    label: '程序库与拓扑',
     icon: 'arch',
-    to: { path: '/contention', query: { view: 'code_cfg', inspect: 'core' } },
-    summary: '按需查看代码与控制流图、共享存储拓扑与参数影响曲线',
+    to: { path: '/contention', query: { view: 'code_cfg' } },
+    summary: '独立于具体 CPU 核心的程序与干扰原语代码/控制流图，以及开发板硬件共享存储层次拓扑（不含测试结果）',
     match: () =>
       route.path === '/contention' &&
       (!route.query.tab || route.query.tab === 'manual') &&
-      ['code_cfg', 'topology', 'charts'].includes(String(route.query.view || '')),
+      ['code_cfg', 'topology'].includes(String(route.query.view || '')),
     children: [
       {
         id: 'code_cfg',
         label: '代码与控制流图',
-        to: { path: '/contention', query: { view: 'code_cfg', inspect: 'core' } },
+        to: { path: '/contention', query: { view: 'code_cfg' } },
         match: () => route.path === '/contention' && route.query.view === 'code_cfg',
       },
       {
         id: 'topology',
-        label: '共享存储拓扑与 PMU',
+        label: '硬件共享存储拓扑',
         to: { path: '/contention', query: { view: 'topology' } },
         match: () => route.path === '/contention' && route.query.view === 'topology',
-      },
-      {
-        id: 'param_charts',
-        label: '参数影响分析',
-        to: { path: '/contention', query: { view: 'charts' } },
-        match: () => route.path === '/contention' && route.query.view === 'charts',
       },
     ],
   },
@@ -238,10 +232,11 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
     label: '测试结果与数据',
     icon: 'chart',
     to: { path: '/contention', query: { tab: 'analytics', layer: 'wcet_timing' } },
-    summary: '查看执行耗时分布、PMU 硬件性能计数图表与全部历史实验数据',
+    summary: '统一查看执行耗时分布、PMU 硬件性能计数、五维参数影响曲线与全部历史实验数据',
     match: () =>
       route.path === '/contention' &&
-      ['analytics', 'workbook'].includes(String(route.query.tab || '')),
+      (['analytics', 'workbook'].includes(String(route.query.tab || '')) ||
+        route.query.view === 'charts'),
     children: [
       {
         id: 'analytics',
@@ -260,6 +255,12 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
           route.path === '/contention' &&
           route.query.tab === 'analytics' &&
           route.query.layer === 'pmu_attribution',
+      },
+      {
+        id: 'param_charts',
+        label: '参数影响分析',
+        to: { path: '/contention', query: { view: 'charts' } },
+        match: () => route.path === '/contention' && route.query.view === 'charts',
       },
       {
         id: 'workbook',

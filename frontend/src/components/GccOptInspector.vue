@@ -23,6 +23,8 @@ const props = withDefaults(
     workingSetKb?: number
     iterations?: number
     activeFlags?: string
+    /** 设为 true 时仅展示纯静态代码、指令统计与汇编 CFG 对比，不混入多核争用耗时实测与结果表 */
+    staticCodeOnly?: boolean
   }>(),
   {
     boardId: null,
@@ -35,6 +37,7 @@ const props = withDefaults(
     workingSetKb: 1024,
     iterations: 4,
     activeFlags: '-O2',
+    staticCodeOnly: false,
   },
 )
 
@@ -511,6 +514,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
             {{ liveCompiling ? '板端编译提取中...' : '实板 GCC 提取 A↔B' }}
           </button>
           <button
+            v-if="!staticCodeOnly"
             type="button"
             class="gcb-btn primary"
             :disabled="benchmarking"
@@ -526,6 +530,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
             }}
           </button>
           <button
+            v-if="!staticCodeOnly"
             type="button"
             class="gcb-btn secondary"
             :disabled="benchmarking"
@@ -639,8 +644,8 @@ function fmtDelta(a: number, b: number, unit = ''): string {
       </div>
     </div>
 
-    <!-- 4. 实板配对争用行为学术三线表 (支持 A↔B 双方案 δI 净干扰增量判定 与 五级全扫) -->
-    <div v-if="benchData?.rows?.length" class="gcc-bench-section">
+    <!-- 4. 实板配对争用行为学术三线表 (仅在非纯静态代码检视模式下显示) -->
+    <div v-if="!staticCodeOnly && benchData?.rows?.length" class="gcc-bench-section">
       <div class="gbs-head">
         <div>
           <strong>

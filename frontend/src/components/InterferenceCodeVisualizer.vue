@@ -23,7 +23,7 @@ const props = withDefaults(
     coRunnerPrimitive?: string
   }>(),
   {
-    coreLabel: '干扰核',
+    coreLabel: '',
     workingSetKb: 1024,
     llcKb: 1024,
     strideBytes: 64,
@@ -224,15 +224,15 @@ const meta = computed<VisualMeta>(() => {
         geometrySummary: `按 +${st}B 步长循环扫掠 ${touchedLines.value} 条缓存行，覆盖工作集约 ${wsRatio.value}×C_LLC`,
         targetSummary: isWriteLike.value ? '共享末级缓存 (LLC 组相联路) + 脏行回写队列 (WBQ)' : '共享末级缓存 (LLC 组相联路容量替换)',
         impactSummary: isWriteLike.value
-          ? '持续将缓存行置为 Dirty 并挤出 Core 0 热数据，驱逐时额外触发主存回写流量放大'
-          : '高频抢占共享 LLC 缓存路，迫使 Core 0 复用数据降级为远端 DRAM 读取',
+          ? '持续将缓存行置为 Dirty 并挤出共享缓存中的共存热数据，驱逐时额外触发主存回写流量放大'
+          : '高频抢占共享 LLC 缓存路，迫使共存任务的缓存复用数据降级为远端 DRAM 读取',
         codeLines: [
           { tag: '①', text: `// 工作集 len = ${ws} KiB (${wsRatio.value}×C_LLC), 步长 stride = ${st} B` },
           { tag: '①', text: `for (size_t i = 0; i < len; i += ${st}) {` },
           isWriteLike.value
             ? { tag: '②', text: `    buf[i] = (uint8_t)(buf[i] + 1u); // 置 Dirty=1，抢占 LLC 缓存路` }
             : { tag: '②', text: `    acc += buf[i];                   // 纯读取填充 LLC 缓存集` },
-          { tag: '③', text: `    // 满路驱逐 Core 0 缓存行${isWriteLike.value ? '，脏行推入 WBQ 回写主存' : ''}` },
+          { tag: '③', text: `    // 满路替换共享 LLC 缓存行${isWriteLike.value ? '，脏行推入 WBQ 回写主存' : ''}` },
           { tag: '', text: `}` },
         ],
         asmLines: [
@@ -254,7 +254,7 @@ const meta = computed<VisualMeta>(() => {
         targetSummary: '主存控制器请求队列 (MC FIFO) + 片上总线 bus₂ + DRAM 数据通道',
         impactSummary:
           rw === 'read'
-            ? '连续读突发占满内存控制器调度队列，令 Core 0 缓存缺失请求遭遇队头排队等待'
+            ? '连续读突发占满内存控制器调度队列，令共享队列上的其余缓存缺失请求遭遇队头排队等待'
             : '持续写流塞满写合并与控制器队列，并诱发 DRAM 读写方向切换惩罚 (t_WTR)',
         codeLines: [
           { tag: '①', text: `// 超缓存工作集 len = ${ws} KiB (>= ${wsRatio.value}×C_LLC)，直接穿透 LLC` },
@@ -262,7 +262,7 @@ const meta = computed<VisualMeta>(() => {
           rw === 'read'
             ? { tag: '②', text: `    acc += buf[i];           // 连续读突发灌满 MC 读请求队列` }
             : { tag: '②', text: `    buf[i] = (uint8_t)i;     // 连续写突发灌满 MC 写队列与 bus₂` },
-          { tag: '③', text: `    // Core 0 的 LLC Miss 请求在控制器 FIFO 尾部排队阻塞` },
+          { tag: '③', text: `    // 并发访存请求在内存控制器 FIFO 队列中排队等待` },
           { tag: '', text: `}` },
         ],
         asmLines: [
@@ -353,7 +353,7 @@ const meta = computed<VisualMeta>(() => {
         accent: '#3d6278',
         geometrySummary: '多核同时对全局共享 64B 对齐数组执行 ACQ_REL 原子加，叠加私有工作集扫掠',
         targetSummary: 'bus₁ 缓存一致性互连总线 + 窥探过滤器 (Snoop Filter / Directory)',
-        impactSummary: '在各核私有 L1 与共享 LLC 间高频广播 RFO 独占请求与 Invalidate 作废消息，阻塞 Core 0 一致性仲裁',
+        impactSummary: '在各核私有 L1 与共享 LLC 间高频广播 RFO 独占请求与 Invalidate 作废消息，占用一致性互连仲裁带宽',
         codeLines: [
           { tag: '①', text: `// 全局跨核共享 64B 对齐行: shared_coherency_ring[64]` },
           { tag: '②', text: `for (size_t k = 0; k < 256; ++k) {` },
@@ -430,7 +430,7 @@ const meta = computed<VisualMeta>(() => {
   <div class="icv-wrap" :style="{ '--icv-accent': meta.accent }">
     <div class="icv-head">
       <div class="icv-title-row">
-        <span class="icv-core-tag">{{ coreLabel }}</span>
+        <span v-if="coreLabel" class="icv-core-tag">{{ coreLabel }}</span>
         <strong>{{ meta.title }}</strong>
       </div>
       <div class="icv-head-right">
@@ -501,11 +501,11 @@ const meta = computed<VisualMeta>(() => {
           <text x="26" y="105" font-size="11" font-weight="700" fill="#1f2937">
             [②] 共享 LLC 组相联缓存路 (Shared LLC Set · 容量 {{ llcKb }} KiB)
           </text>
-          <!-- 干扰核挤入的块 -->
+          <!-- 刷入共享缓存集的块 -->
           <g v-for="w in 5" :key="'in-' + w" :transform="`translate(${26 + (w - 1) * 60}, 113)`">
             <rect width="54" height="28" rx="2" fill="#3b5b85" />
             <text x="27" y="18" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">
-              {{ coreLabel }} {{ isWriteLike ? '脏行' : '占用' }}
+              {{ coreLabel && coreLabel.length <= 5 ? `${coreLabel} ` : '刷入' }}{{ isWriteLike ? '脏行' : '缓存' }}
             </text>
           </g>
           <!-- 被挤出的 Core 0 块 -->
@@ -513,8 +513,8 @@ const meta = computed<VisualMeta>(() => {
           <polygon points="364,122 373,127 364,132" fill="#7f3b36" />
           <text x="350" y="119" text-anchor="middle" font-size="9" font-weight="700" fill="#7f3b36">驱逐</text>
           <rect x="378" y="113" width="96" height="28" rx="2" fill="#edf3f2" stroke="#3d6b66" stroke-dasharray="4 2" stroke-width="1.4" />
-          <text x="426" y="126" text-anchor="middle" font-size="9.5" font-weight="700" fill="#2d5450">Core 0 热数据</text>
-          <text x="426" y="137" text-anchor="middle" font-size="8.5" fill="#3d6b66">(被迫失效重取)</text>
+          <text x="426" y="126" text-anchor="middle" font-size="9.5" font-weight="700" fill="#2d5450">共存热数据块</text>
+          <text x="426" y="137" text-anchor="middle" font-size="8.5" fill="#3d6b66">(被替换失效)</text>
 
           <!-- [3] 底部回写队列 -->
           <rect
@@ -530,7 +530,7 @@ const meta = computed<VisualMeta>(() => {
             {{
               isWriteLike
                 ? '[③] 脏行驱逐触发 Write-Back 回写队列冲刷 → 额外消耗 bus₂ 与 DRAM 写带宽'
-                : '[③] 顺序只读模式：无脏行回写，纯测试 LLC 容量路替换对 Core 0 的冲击'
+                : '[③] 顺序只读模式：无脏行回写，纯产生共享 LLC 组相联路容量替换'
             }}
           </text>
         </svg>
@@ -572,18 +572,18 @@ const meta = computed<VisualMeta>(() => {
               rx="3"
               :fill="slot === 1 ? '#16a34a' : '#dc2626'"
             />
-            <text x="10" y="34" text-anchor="middle" font-size="9" font-weight="700" fill="#fff">
-              {{ slot === 1 ? 'C0' : accessMode === 'read' ? 'R' : 'W' }}
+            <text x="10" y="34" text-anchor="middle" font-size="8.5" font-weight="700" fill="#fff">
+              {{ slot === 1 ? '主' : accessMode === 'read' ? 'R' : 'W' }}
             </text>
           </g>
-          <text x="204" y="143" text-anchor="middle" font-size="8.5" font-weight="700" fill="#166534">Core0</text>
+          <text x="204" y="143" text-anchor="middle" font-size="8.5" font-weight="700" fill="#166534">共存请求</text>
           <text x="292" y="143" text-anchor="middle" font-size="9" font-weight="700" fill="#dc2626">
-            ← {{ coreLabel }} 密集请求塞满队列 →
+            ← 连续突发请求塞满共享队列 →
           </text>
 
           <rect x="194" y="154" width="170" height="28" rx="4" fill="#fef2f2" stroke="#fca5a5" />
           <text x="279" y="172" text-anchor="middle" font-size="9.5" font-weight="700" fill="#991b1b">
-            Core 0 排队等待 Δt_queue {{ accessMode !== 'read' ? '+ 读写切换 t_WTR' : '' }}
+            共存访存排队等待 Δt_queue {{ accessMode !== 'read' ? '+ 读写切换 t_WTR' : '' }}
           </text>
 
           <!-- [3] DRAM 总线满载 -->
@@ -620,7 +620,7 @@ const meta = computed<VisualMeta>(() => {
           <text x="255" y="64" text-anchor="middle" font-size="9.5" font-weight="700" fill="#92400e">Row r₁ (buf 前半区)</text>
 
           <rect x="178" y="76" width="154" height="20" rx="3" fill="#dcfce7" stroke="#16a34a" />
-          <text x="255" y="90" text-anchor="middle" font-size="9" font-weight="700" fill="#166534">Row r_victim (Core 0 所在行)</text>
+          <text x="255" y="90" text-anchor="middle" font-size="9" font-weight="700" fill="#166534">Row r_other (共存任务当前行)</text>
 
           <rect x="178" y="101" width="154" height="22" rx="3" fill="#fee2e2" stroke="#dc2626" stroke-width="1.5" />
           <text x="255" y="116" text-anchor="middle" font-size="9.5" font-weight="700" fill="#991b1b">Row r₂ (buf 后半区)</text>
@@ -640,7 +640,7 @@ const meta = computed<VisualMeta>(() => {
           <rect x="368" y="94" width="108" height="32" rx="3" fill="#dc2626" />
           <text x="422" y="108" text-anchor="middle" font-size="9" font-weight="700" fill="#fff">PRE(t_RP)+ACT(t_RCD)</text>
           <text x="422" y="121" text-anchor="middle" font-size="9" fill="#fee2e2">Row Conflict ~62ns</text>
-          <text x="422" y="152" text-anchor="middle" font-size="9.5" font-weight="700" fill="#7f1d1d">Core 0 行局部性</text>
+          <text x="422" y="152" text-anchor="middle" font-size="9.5" font-weight="700" fill="#7f1d1d">同 Bank 行局部性</text>
           <text x="422" y="167" text-anchor="middle" font-size="9.5" font-weight="700" fill="#7f1d1d">被反复强制关行</text>
         </svg>
 
@@ -671,7 +671,7 @@ const meta = computed<VisualMeta>(() => {
           </text>
           <rect x="28" y="155" width="150" height="28" rx="4" fill="#dc2626" />
           <text x="103" y="173" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">
-            Core 0 页表映射被驱逐!
+            共享 TLB 页表项频繁替换!
           </text>
 
           <line x1="193" y1="152" x2="218" y2="152" stroke="#7c3aed" stroke-width="2.2" />
@@ -745,13 +745,13 @@ const meta = computed<VisualMeta>(() => {
 
           <!-- 顶排核心 -->
           <rect x="18" y="18" width="96" height="44" rx="5" fill="#dcfce7" stroke="#16a34a" stroke-width="1.6" />
-          <text x="66" y="37" text-anchor="middle" font-size="10" font-weight="700" fill="#166534">Core 0 (被测核)</text>
+          <text x="66" y="37" text-anchor="middle" font-size="10" font-weight="700" fill="#166534">共存访存核</text>
           <text x="66" y="52" text-anchor="middle" font-size="9" fill="#15803d">常规缓存读写</text>
 
           <g v-for="c in 3" :key="c" :transform="`translate(${136 + (c - 1) * 116}, 18)`">
             <rect width="104" height="44" rx="5" fill="#fee2e2" stroke="#dc2626" stroke-width="1.6" />
             <text x="52" y="36" text-anchor="middle" font-size="10" font-weight="700" fill="#991b1b">
-              [①] Core {{ c }} 原子加
+              [①] 并发核 {{ c }} 原子加
             </text>
             <text x="52" y="51" text-anchor="middle" font-size="8.5" font-family="Consolas, monospace" fill="#b91c1c">
               atomic_fetch_add
@@ -768,7 +768,7 @@ const meta = computed<VisualMeta>(() => {
             [②] bus₁ 缓存一致性互连总线 · RFO 独占请求 &amp; Snoop Invalidate 全核广播风暴
           </text>
           <text x="250" y="129" text-anchor="middle" font-size="9.5" fill="#dc2626" font-weight="600">
-            ⇄ 缓存行状态在各核间高频 Modified (M) ↔ Invalid (I) 乒乓迁移，阻塞 Core 0 窥探仲裁
+            ⇄ 缓存行状态在多核间高频 Modified (M) ↔ Invalid (I) 乒乓迁移，占用窥探仲裁带宽
           </text>
 
           <line x1="250" y1="138" x2="250" y2="156" stroke="#0284c7" stroke-width="2.2" />
@@ -894,7 +894,7 @@ const meta = computed<VisualMeta>(() => {
             LL/SC 独占锁 + 内部共享域事务同步等待
           </text>
           <text x="370" y="149" text-anchor="middle" font-size="9" font-weight="700" fill="#3d6278">
-            持续争抢 Core 0 的 bus₁ 一致性窥探通道
+            持续占用 bus₁ 一致性窥探仲裁通道
           </text>
 
           <rect x="16" y="168" width="468" height="30" rx="2" fill="#f3f0e8" stroke="#c8bc9e" />

@@ -77,7 +77,7 @@ const tauPrimeCfg = computed<ParsedProgramCfg>(() => {
     })
     return analyzeCProgramCfg(vCode, {
       taskSymbol: 'τ',
-      title: 'CPU 0 被测程序 (二维滑窗图像规约)',
+      title: '对照程序 (二维滑窗图像规约)',
       workingSetKb: props.llcKb,
       llcKb: props.llcKb,
       kappa: kappa.value,
@@ -499,7 +499,7 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
           v-if="role === 'victim' && viewTab === 'corun_cfg'"
           v-model="selectedCoPrim"
           class="pcfg-corun-sel"
-          title="切换右侧并列共运行的后台干扰核程序 τ'"
+          title="切换右侧并排对照的参考访存程序结构"
         >
           <option v-for="op in coPrimOptions" :key="op.key" :value="op.key">
             {{ op.label }}
@@ -512,21 +512,21 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
             :class="{ active: viewTab === 'single_cfg' }"
             @click="viewTab = 'single_cfg'"
           >
-            当前核控制流图
+            程序控制流图 (CFG)
           </button>
           <button
             type="button"
             :class="{ active: viewTab === 'corun_cfg' }"
             @click="viewTab = 'corun_cfg'"
           >
-            跨核争用双图对照
+            双程序结构对照
           </button>
           <button
             type="button"
             :class="{ active: viewTab === 'cr_timeline' }"
             @click="viewTab = 'cr_timeline'"
           >
-            缓存冲突引用表
+            访存块与复用距离表
           </button>
           <button
             v-if="viewTab !== 'cr_timeline'"
@@ -561,14 +561,14 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
       </span>
     </div>
 
-    <!-- 视图一：默认单图聚焦当前核 CFG，按需切换「跨核争用双图对照」 -->
+    <!-- 视图一：默认单图聚焦程序自身 CFG，按需切换「双程序结构对照」 -->
     <div v-if="viewTab === 'single_cfg' || viewTab === 'corun_cfg'" class="pcfg-dual-stage" :class="{ single: viewTab === 'single_cfg' }">
-      <!-- 左栏: τ 受测程序 CFG -->
+      <!-- 左栏: 主检视程序 CFG -->
       <div class="pcfg-pane">
         <div class="pcfg-pane-hd">
-          <span class="math-sym">被测</span>
+          <span class="math-sym">CFG</span>
           <strong>{{ leftScene.title }}</strong>
-          <small>点击节点查看源码行与缓存复用距离</small>
+          <small>点击基本块或循环回边查看对应源码行与局部复用距离</small>
         </div>
         <div class="pcfg-svg-scroll">
           <svg
@@ -727,7 +727,7 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
               </text>
             </g>
 
-            <!-- 底部论文 Fig. 1 任务符号 τ -->
+            <!-- 底部程序循环控制流标注 -->
             <text
               :x="leftScene.centerX"
               :y="leftScene.height - 9"
@@ -737,30 +737,30 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
               fill="#1e293b"
               font-family="Consolas, 'Microsoft YaHei', sans-serif"
             >
-              被测程序
+              程序循环控制流 (CFG)
             </text>
           </svg>
         </div>
       </div>
 
-      <!-- 中间跨核 Shared LLC 争用耦合指示桥 (仅双图对照层级展开) -->
+      <!-- 中间共享 LLC 容量与复用距离对照指示桥 (仅双图对照层级展开) -->
       <div v-if="viewTab === 'corun_cfg'" class="pcfg-bridge">
         <div class="bridge-box">
           <span class="bb-tag">共享末级缓存 ({{ llcKb }}K)</span>
           <strong>{{ kappa }}路组相联替换</strong>
           <div class="bb-arrow">⇄</div>
           <p>
-            当并发干扰核访问超过剩余缓存路数（<code>{{ kappa }} − 复用距离</code>）时，会将被测程序的复用缓存行挤出至主存。
+            当共存访存程序占用的缓存路数超过剩余可用路数（<code>{{ kappa }} − 复用距离</code>）时，会将当前程序的复用缓存行挤出至主存。
           </p>
         </div>
       </div>
 
-      <!-- 右栏: 并发干扰程序 CFG (仅双图对照层级展开) -->
+      <!-- 右栏: 对照程序 CFG (仅双图对照层级展开) -->
       <div v-if="viewTab === 'corun_cfg'" class="pcfg-pane prime">
         <div class="pcfg-pane-hd">
-          <span class="math-sym prime">干扰</span>
+          <span class="math-sym prime">对照</span>
           <strong>{{ rightScene.title }}</strong>
-          <small>并发核心循环访存结构</small>
+          <small>共存程序循环访存结构</small>
         </div>
         <div class="pcfg-svg-scroll">
           <svg

@@ -77,10 +77,10 @@ function applyRouteStageQuery(qStep: unknown, qView: unknown, qInspect: unknown)
     if (qView === 'code_cfg') {
       if (qInspect === 'gcc_opt') {
         openCodeStageForCore('gcc_opt', false)
-      } else if (qInspect === 'full_asm') {
-        openCodeStageForCore('full_asm', false)
+      } else if (qInspect === 'atlas' || qInspect === 'synth') {
+        openCodeStageForCore('atlas', false)
       } else {
-        openCodeStageForCore(typeof inspectedCoreId.value === 'number' ? inspectedCoreId.value : victimCoreId.value, false)
+        stageView.value = 'code_cfg'
       }
     } else {
       stageView.value = qView as StageViewKey
@@ -269,17 +269,183 @@ function toggleGuideDetail() {
 }
 const inspectedCoreId = ref<number | 'gcc_opt' | 'full_asm' | 'full_c' | 'atlas'>(0)
 
+// ==================== 无核化『程序与干扰原语库（代码与控制流图）』独立状态 ====================
+type CodeLibrarySection = 'real_lib' | 'synth_lib' | 'gcc_cfg'
+const codeLibSection = ref<CodeLibrarySection>('real_lib')
+const codeLibSearch = ref<string>('')
+const codeLibSelectedKey = ref<string>('builtin:disparity_sad')
+const codeLibTagValues = ref<Record<string, number | string>>({})
+const codeLibShowRawSource = ref<boolean>(false)
+
+const synthPreviewWsKb = ref<number>(1024)
+const synthPreviewStrideB = ref<number>(64)
+const synthPreviewMode = ref<string>('write')
+const synthPreviewDuty = ref<number>(100)
+
+const filteredCodeLibPrograms = computed(() => {
+  const list = cLibraryPrograms.value || []
+  const kw = codeLibSearch.value.trim().toLowerCase()
+  if (!kw) return list
+  return list.filter((p) => {
+    const hay = `${p.name} ${p.category} ${(p.shared_resources || []).join(' ')} ${p.sensitivity_tags || ''}`.toLowerCase()
+    return hay.includes(kw)
+  })
+})
+
+const activeCodeLibProg = computed(() => {
+  const list = cLibraryPrograms.value || []
+  if (!list.length) return null
+  return list.find((p) => p.key === codeLibSelectedKey.value) || list[0]
+})
+
+watch(
+  activeCodeLibProg,
+  (prog) => {
+    if (!prog) return
+    if (codeLibSelectedKey.value !== prog.key) {
+      codeLibSelectedKey.value = prog.key
+    }
+    const defaults: Record<string, number | string> = {}
+    for (const t of prog.param_tags || []) {
+      defaults[t.name] = t.default
+    }
+    codeLibTagValues.value = defaults
+  },
+  { immediate: true },
+)
+
+function selectSynthLibraryPrimitive(primKey: string) {
+  const found = atlasPrimList.find((x) => x.key === primKey && x.key !== 'custom_c') || atlasPrimList[0]
+  atlasPrimitiveKey.value = found.key
+  synthPreviewWsKb.value = Math.max(64, Math.round((boardLlcKb.value || 1024) * found.wsMult))
+  synthPreviewStrideB.value = found.stride
+  synthPreviewMode.value = found.mode
+  synthPreviewDuty.value = found.duty
+}
+
+// ==================== 纯对称『硬件共享存储拓扑』访存路径静态探索状态（不混入测试结果） ====================
+type HwArchPatternKey = 'all_arch' | 'l1_private' | 'llc_64b' | 'tlb_4k' | 'coherency_bus' | 'dram_row_8k'
+const hwArchPattern = ref<HwArchPatternKey>('all_arch')
+
+const HW_ARCH_PATTERNS: Array<{
+  key: HwArchPatternKey
+  label: string
+  touched: HwLayerKey[]
+  summary: string
+}> = [
+  {
+    key: 'all_arch',
+    label: '四核对称存储全貌',
+    touched: ['tlb', 'llc', 'bus', 'dram'],
+    summary: '4 个对称物理核心各自拥有私有 L1I/L1D 与 L1 TLB，向下共享 L2 dTLB、Shared LLC、一致性互连总线与片外 DRAM 存储体。',
+  },
+  {
+    key: 'l1_private',
+    label: '片内私有 L1 命中 (≤32K)',
+    touched: [],
+    summary: '工作集完全驻留于各核私有 L1D (32 KiB) 时，访存不穿出核心私有边界，跨核几乎零共享存储干扰。',
+  },
+  {
+    key: 'llc_64b',
+    label: '共享 LLC 缓存行 (64B)',
+    touched: ['llc', 'bus'],
+    summary: '工作集处于 0.5×~1× C_LLC 且按 64B 缓存行步进读写时，多核流量在 16 路组相联 Shared LLC 与一致性总线上交汇替换。',
+  },
+  {
+    key: 'tlb_4k',
+    label: '跨页地址转换 (+4096B)',
+    touched: ['tlb', 'llc', 'bus', 'dram'],
+    summary: '按 4096B 跨越数百个虚拟页时击穿共享 L2 dTLB，触发硬件 MMU 页表遍历器 (PTW) 发起多级页表内存读取。',
+  },
+  {
+    key: 'coherency_bus',
+    label: '跨核共享行原子同步',
+    touched: ['llc', 'bus'],
+    summary: '对跨核共享 64B 缓存行执行原子读改写或缓存清理指令时，持续占用 MOESI 一致性嗅探互连总线仲裁周期。',
+  },
+  {
+    key: 'dram_row_8k',
+    label: '超 LLC 跨行访存 (≥8192B)',
+    touched: ['llc', 'bus', 'dram'],
+    summary: '工作集超出 C_LLC 且以 ≥8192B 步长交替访问同 Bank 不同行时，穿透片上缓存并在 DRAM 行缓冲器上触发预充电冲突。',
+  },
+]
+
+const currentHwPatternMeta = computed(
+  () => HW_ARCH_PATTERNS.find((p) => p.key === hwArchPattern.value) || HW_ARCH_PATTERNS[0],
+)
+
+function isStaticHwLayerActive(layer: HwLayerKey): boolean {
+  if (selectedTopoNode.value !== 'all' && ['tlb', 'llc', 'bus', 'dram'].includes(selectedTopoNode.value)) {
+    return selectedTopoNode.value === layer
+  }
+  return currentHwPatternMeta.value.touched.includes(layer)
+}
+
+const staticHwLayerSpecs = computed(() => [
+  {
+    key: 'tlb' as HwLayerKey,
+    name: 'MMU / 共享 L2 dTLB',
+    spec: '4 KiB 页映射 · 硬件页表遍历器 (PTW)',
+    shareScope: `CPU 0 ~ CPU ${Math.max(1, boardCores.value - 1)} 共享二级页表缓存`,
+    trigger: '步长 ≥ 4096B 跨大量虚拟页随机或跳跃访问',
+  },
+  {
+    key: 'llc' as HwLayerKey,
+    name: 'Shared LLC 共享末级缓存',
+    spec: `${boardLlcKb.value} KiB · 64B 缓存行 · 16 路组相联`,
+    shareScope: `全片 ${boardCores.value} 个物理核心统一共享`,
+    trigger: '工作集 0.5× ~ 1.5× C_LLC、64B 步长密集缓存行替换与脏写',
+  },
+  {
+    key: 'bus' as HwLayerKey,
+    name: '一致性互连总线 & MC 队列',
+    spec: 'MOESI 嗅探目录 + 内存控制器读写队列',
+    shareScope: '连接各核私有 L1、共享 LLC 与片外内存控制器',
+    trigger: '跨核原子锁、dc civac 显式刷回、脏行驱逐回写突发与读写切换',
+  },
+  {
+    key: 'dram' as HwLayerKey,
+    name: '片外 DRAM 存储体与行缓冲',
+    spec: '多 Bank 并行 · 每 Bank 单行 Sense-Amp (4~8 KiB)',
+    shareScope: '所有穿透 LLC 的主存读写请求共同仲裁',
+    trigger: '工作集 > C_LLC 的连续带宽流或 ≥ 8192B 同 Bank 跨行冲突',
+  },
+])
+
 function openCodeStageForCore(target: number | 'gcc_opt' | 'full_asm' | 'full_c' | 'atlas', syncRoute = true) {
   inspectedCoreId.value = target
   stageView.value = 'code_cfg'
-  if (target === 'full_asm' || target === 'full_c') {
-    codeDrawerMode.value = target === 'full_asm' ? 'c_asm' : 'c_diff'
-    refreshCodePreview()
+  if (target === 'gcc_opt' || target === 'full_asm') {
+    codeLibSection.value = 'gcc_cfg'
+  } else if (target === 'atlas') {
+    codeLibSection.value = 'synth_lib'
+    selectSynthLibraryPrimitive(atlasPrimitiveKey.value || 'cache')
+  } else if (typeof target === 'number') {
+    if (target === victimCoreId.value) {
+      if (victimIsSyntheticMode.value) {
+        codeLibSection.value = 'synth_lib'
+        selectSynthLibraryPrimitive(victim.value.kind || 'cache')
+      } else {
+        codeLibSection.value = 'real_lib'
+        if (victim.value.prog_key && cLibraryPrograms.value.some((p) => p.key === victim.value.prog_key)) {
+          codeLibSelectedKey.value = victim.value.prog_key
+        }
+      }
+    } else {
+      const ic = getInterfererForCore(target)
+      if (ic && isInterfererRealMode(ic) && ic.real_prog_key) {
+        codeLibSection.value = 'real_lib'
+        codeLibSelectedKey.value = ic.real_prog_key
+      } else {
+        codeLibSection.value = 'synth_lib'
+        selectSynthLibraryPrimitive(ic?.primitive || 'cache')
+      }
+    }
   }
   if (syncRoute && studioTab.value === 'manual') {
-    const inspectVal = typeof target === 'string' ? target : 'core'
-    if (route.query.view !== 'code_cfg' || route.query.inspect !== inspectVal) {
-      router.replace({ path: '/contention', query: { view: 'code_cfg', inspect: inspectVal } })
+    if (route.query.view !== 'code_cfg') {
+      router.replace({ path: '/contention', query: { view: 'code_cfg' } })
     }
   }
 }
@@ -5099,39 +5265,62 @@ function exportSelectedCsv() {
         </button>
       </nav>
       <nav
-        v-else-if="studioTab === 'manual'"
+        v-else-if="studioTab === 'manual' && (stageView === 'code_cfg' || stageView === 'topology')"
         class="dpt-deep-jumps"
-        aria-label="深层分析视图切换"
+        aria-label="程序库与硬件存储拓扑切换"
       >
         <button
           type="button"
           :class="{ active: stageView === 'code_cfg' }"
-          @click="openCodeStageForCore(inspectedCoreId)"
+          @click="switchStageView('code_cfg')"
         >
-          代码与控制流
+          代码与控制流图
         </button>
         <button
           type="button"
           :class="{ active: stageView === 'topology' }"
           @click="switchStageView('topology')"
         >
-          共享存储拓扑
+          硬件共享存储拓扑
+        </button>
+      </nav>
+      <nav
+        v-else-if="studioTab === 'manual' && stageView === 'charts'"
+        class="dpt-deep-jumps"
+        aria-label="测试结果与数据视图切换"
+      >
+        <button
+          type="button"
+          @click="router.push({ path: '/contention', query: { tab: 'analytics', layer: 'wcet_timing' } })"
+        >
+          执行耗时分布
         </button>
         <button
           type="button"
-          :class="{ active: stageView === 'charts' }"
+          @click="router.push({ path: '/contention', query: { tab: 'analytics', layer: 'pmu_attribution' } })"
+        >
+          PMU 性能计数
+        </button>
+        <button
+          type="button"
+          class="active"
           @click="switchStageView('charts')"
         >
           参数影响分析
         </button>
         <button
           type="button"
-          :class="{ active: stageView === 'cli' }"
-          @click="switchStageView('cli')"
+          @click="router.push({ path: '/contention', query: { tab: 'workbook' } })"
         >
-          板端命令行
+          历史数据与图表
         </button>
       </nav>
+      <div
+        v-else-if="studioTab === 'manual' && stageView === 'cli'"
+        class="dpt-subtab-badge"
+      >
+        <strong>板端命令行</strong>
+      </div>
       <div v-else class="dpt-subtab-badge">
         <strong>{{
           studioTab === 'analytics' && route.query.layer === 'pmu_attribution'
@@ -5171,7 +5360,7 @@ function exportSelectedCsv() {
           </button>
         </template>
 
-        <template v-else-if="studioTab === 'manual'">
+        <template v-else-if="studioTab === 'manual' && stageView === 'timing'">
           <button
             type="button"
             class="dpt-run-pill"
@@ -5182,6 +5371,12 @@ function exportSelectedCsv() {
           </button>
           <button type="button" class="dpt-back-btn" @click="selectPathNode('rig')">
             ← 返回实验台
+          </button>
+        </template>
+
+        <template v-else-if="studioTab === 'manual'">
+          <button type="button" class="dpt-back-btn" @click="selectPathNode('rig')">
+            ← 前往多核实验台
           </button>
         </template>
 
@@ -5741,757 +5936,502 @@ function exportSelectedCsv() {
           </template>
         </div>
 
-        <!-- ===== 舞台视图 2：源码、@param 与 Fig.1 CFG 结构图解（支持任意被测核/干扰核与真实/合成负载） ===== -->
+        <!-- ===== 舞台视图 2：纯静态『程序与干扰原语库（代码与控制流图）』（与具体 CPU 核心解耦、不混入测试结果） ===== -->
         <div v-else-if="stageView === 'code_cfg'" class="sl-padded-stage">
-          <div class="sl-sub-tabs">
-            <button
-              v-for="cid in physicalCoreIds"
-              :key="'sc-core-' + cid"
-              type="button"
-              :class="{ active: inspectedCoreId === cid }"
-              @click="inspectedCoreId = cid"
-            >
-              <template v-if="cid === victimCoreId">
-                ★CPU {{ cid }} 被测 ({{ victimShortDisplay.slice(0, 10) }})
-              </template>
-              <template v-else>
-                CPU {{ cid }} ({{
-                  getInterfererForCore(cid)?.enabled
-                    ? isInterfererRealMode(getInterfererForCore(cid))
-                      ? getInterfererForCore(cid)?.real_prog_label || '真实程序'
-                      : primShortLabel[getInterfererForCore(cid)!.primitive] || getInterfererForCore(cid)!.primitive
-                    : '空闲'
-                }})
-              </template>
-            </button>
-            <button
-              v-if="victim.kind !== 'shell_cmd'"
-              type="button"
-              :class="{ active: inspectedCoreId === 'gcc_opt' }"
-              @click="inspectedCoreId = 'gcc_opt'"
-            >
-              GCC 优化与目标码对比 ({{ victim.compile_flags || '-O2' }})
-            </button>
-            <button type="button" :class="{ active: inspectedCoreId === 'full_asm' }" @click="openCodeStageForCore('full_asm')">
-              完整 C11 ↔ ARM64 汇编
-            </button>
-            <button type="button" :class="{ active: inspectedCoreId === 'full_c' }" @click="openCodeStageForCore('full_c')">
-              完整 C11 定制
-            </button>
-            <button type="button" :class="{ active: inspectedCoreId === 'atlas' }" @click="inspectedCoreId = 'atlas'">
-              原语机理图解库
-            </button>
+          <div class="code-lib-header">
+            <div class="clh-tabs" role="tablist" aria-label="程序库与编译结构分类">
+              <button
+                type="button"
+                class="clh-tab"
+                :class="{ active: codeLibSection === 'real_lib' }"
+                @click="codeLibSection = 'real_lib'"
+              >
+                真实 C 程序库 ({{ cLibraryPrograms.length }})
+              </button>
+              <button
+                type="button"
+                class="clh-tab"
+                :class="{ active: codeLibSection === 'synth_lib' }"
+                @click="codeLibSection = 'synth_lib'; selectSynthLibraryPrimitive(atlasPrimitiveKey || 'cache')"
+              >
+                合成干扰原语库 ({{ atlasPrimList.filter((x) => x.key !== 'custom_c').length }})
+              </button>
+              <button
+                type="button"
+                class="clh-tab"
+                :class="{ active: codeLibSection === 'gcc_cfg' }"
+                @click="codeLibSection = 'gcc_cfg'"
+              >
+                编译优化与汇编 CFG
+              </button>
+            </div>
+            <span class="clh-note">
+              静态程序库结构检视：源码、<code>@param</code> 标签与控制流图（CFG）均属于程序自身属性，与运行在哪个 CPU 核无关
+            </span>
           </div>
 
-          <!-- 当前 ★被测计时核 代码与 CFG -->
-          <div v-if="inspectedCoreId === victimCoreId">
-            <div v-if="!victimIsSyntheticMode && victim.kind !== 'custom_c' && victim.kind !== 'shell_cmd'" class="sl-stage-bar" style="margin-bottom: 10px">
-              <span>当前检视 ★CPU {{ victimCoreId }} 内置受测模板，可一键转入在线编辑或跳转至程序库编辑标签并另存</span>
-              <div style="display: flex; gap: 14px">
-                <button type="button" class="sl-link-btn" @click="editCpu0CodeOnRightStage(); inspectedCoreId = victimCoreId">
-                  就地编辑 CPU {{ victimCoreId }} 源码
-                </button>
-                <button type="button" class="sl-link-btn" @click="jumpToEditProgramInLibrary()">
-                  跳转至程序库编辑/另存 →
-                </button>
-              </div>
-            </div>
-            <div v-if="!victimIsSyntheticMode && victim.kind === 'custom_c'" style="margin-bottom: 14px">
-              <div class="sbs-bar">
-                <span><strong>★CPU {{ victimCoreId }} 受测 C11 循环体</strong>（槽位：<code>vbuf</code>, <code>vlen</code>, <code>checksum</code>）</span>
-                <div class="sbs-tools">
-                  <select v-model="victimRefKey" class="sbs-ref-sel">
-                    <option v-for="(item, k) in victimRefMap" :key="k" :value="k">{{ item.title }}</option>
-                  </select>
-                  <button type="button" class="sl-link-btn" @click="victim.custom_c_code = victimRefMap[victimRefKey].code">还原参考</button>
-                  <button type="button" class="sl-link-btn" @click="jumpToEditProgramInLibrary()">在程序库中编辑标签/另存 →</button>
-                </div>
-              </div>
-              <div class="sbs-panes">
-                <div class="sbs-pane ref">
-                  <HighlightedCodePane
-                    :code="victimRefMap[victimRefKey].code"
-                    :compare-to="victim.custom_c_code"
-                    lang="c"
-                    :min-height="170"
-                    :max-height="230"
-                    :param-values="[victim.working_set_kb, victim.iterations]"
-                    :title-tag="`REF C${victimCoreId}`"
-                  />
-                </div>
-                <div class="sbs-pane edit">
-                  <HighlightedCodePane
-                    v-model="victim.custom_c_code"
-                    :compare-to="victimRefMap[victimRefKey].code"
-                    editable
-                    lang="c"
-                    :min-height="170"
-                    :max-height="230"
-                    :param-values="[victim.working_set_kb, victim.iterations, ...Object.values(victim.tag_params || {})]"
-                    :title-tag="`CPU${victimCoreId} C11`"
-                  />
-                </div>
-              </div>
-              <CodeParamTagsBar
-                v-model="victim.tag_params"
-                :c-code="victim.custom_c_code"
-                allow-insert-snippets
-                compact
-                :title="`★CPU ${victimCoreId} @param 标签参数`"
-                @insert-tag-line="insertTagLineToVictim"
+          <!-- 1) 真实 C 程序库：任选程序查看源码、@param 宏参数与 CFG 控制流图 -->
+          <div v-if="codeLibSection === 'real_lib'" class="code-lib-panel">
+            <div class="clp-toolbar">
+              <input
+                v-model="codeLibSearch"
+                type="text"
+                class="clp-search"
+                placeholder="筛选程序名 / 算法类别 / 涉及共享资源（如 LLC、TLB、行缓冲）..."
               />
+              <button
+                type="button"
+                class="sl-link-btn"
+                @click="codeLibShowRawSource = !codeLibShowRawSource"
+              >
+                {{ codeLibShowRawSource ? '▾ 收起 C11 源码' : '▸ 查看 C11 源码' }}
+              </button>
+              <button
+                type="button"
+                class="sl-link-btn"
+                @click="jumpToEditProgramInLibrary(activeCodeLibProg?.key)"
+              >
+                在程序库中编辑 / 新增程序 →
+              </button>
             </div>
 
-            <InterferenceCodeVisualizer
-              v-if="victim.kind !== 'shell_cmd'"
-              :primitive="victimIsSyntheticMode ? victim.kind : 'victim_c'"
-              :core-label="`★CPU ${victimCoreId} [被测]`"
-              :program-title="victimShortDisplay"
-              :working-set-kb="victim.working_set_kb"
-              :stride-bytes="victim.stride_bytes || 64"
-              :access-mode="victim.access_mode || 'write'"
-              :duty-pct="victim.duty_pct || 100"
-              :iterations="victim.iterations"
-              :llc-kb="boardLlcKb"
-              :custom-c-code="victimEffectiveCode"
-              :tag-values="!victimIsSyntheticMode && victim.kind === 'custom_c' ? victim.tag_params : null"
-              :co-runner-primitive="firstActiveCoRunnerPrim"
-            />
-          </div>
+            <div class="clp-prog-pills">
+              <button
+                v-for="prog in filteredCodeLibPrograms"
+                :key="prog.key"
+                type="button"
+                class="clp-pill"
+                :class="{ active: activeCodeLibProg?.key === prog.key }"
+                @click="codeLibSelectedKey = prog.key"
+              >
+                <strong>{{ prog.name.split(' ')[0] }}</strong>
+                <small>{{ (prog.shared_resources || [])[0] || prog.category }}</small>
+              </button>
+            </div>
 
-          <!-- 被测核不同 GCC 优化等级目标码与争用行为对比工作台 -->
-          <div v-else-if="inspectedCoreId === 'gcc_opt' && victim.kind !== 'shell_cmd'">
-            <GccOptInspector
-              v-model:active-flags="victim.compile_flags"
-              :board-id="selectedBoardId || null"
-              :board-name="currentBoard?.name || ''"
-              :program-name="victimShortDisplay"
-              :c-code="victimEffectiveCode"
-              :ref-code="victim.kind === 'custom_c' ? (activeCpu0LibItem?.c_code || victimRefMap[victimRefKey].code) : ''"
-              :ref-title="victim.kind === 'custom_c' ? (activeCpu0LibItem?.name || victimRefMap[victimRefKey].title) : ''"
-              :library-programs="cLibraryPrograms"
-              :tag-params="victim.kind === 'custom_c' ? (victim.tag_params || {}) : {}"
-              :working-set-kb="victim.working_set_kb"
-              :iterations="victim.iterations"
-            />
-          </div>
+            <template v-if="activeCodeLibProg">
+              <div class="clp-meta-strip">
+                <span><strong>{{ activeCodeLibProg.name }}</strong></span>
+                <span>类别：{{ activeCodeLibProg.category }}</span>
+                <span>默认工作集：<code>{{ activeCodeLibProg.working_set_kb }} KiB</code></span>
+                <span v-if="activeCodeLibProg.shared_resources?.length">
+                  涉及共享存储层：<code>{{ activeCodeLibProg.shared_resources.join(' · ') }}</code>
+                </span>
+              </div>
 
-          <!-- 任意干扰核 代码与机理 (同时支持 custom_c 与真实程序库 real_prog) -->
-          <template v-else-if="typeof inspectedCoreId === 'number'">
-            <div v-for="ic in interferers.filter((x) => x.core_id === inspectedCoreId)" :key="ic.core_id">
-              <div v-if="ic.primitive === 'custom_c' || ic.primitive === 'real_prog'" style="margin-bottom: 14px">
-                <div class="sbs-bar">
-                  <span>
-                    <strong>
-                      CPU {{ ic.core_id }}
-                      {{ ic.primitive === 'real_prog' ? `并发真实基准 (${ic.real_prog_label || 'Real'})` : '自定义干扰 C11 / 内联汇编' }}
-                    </strong>
-                    （兼容槽位：<code>buf/vbuf</code>, <code>len/vlen</code>, <code>sink/checksum</code>）
-                  </span>
-                  <div class="sbs-tools">
-                    <select v-model="interfererRefKey" class="sbs-ref-sel">
-                      <option v-for="(item, k) in interfererRefMap" :key="k" :value="k">{{ item.title }}</option>
-                    </select>
-                    <button type="button" class="sl-link-btn" @click="ic.custom_c_code = interfererRefMap[interfererRefKey].code">载入模板</button>
-                  </div>
-                </div>
-                <div class="sbs-panes">
-                  <div class="sbs-pane ref">
-                    <HighlightedCodePane
-                      :code="interfererRefMap[interfererRefKey].code"
-                      :compare-to="ic.custom_c_code || ''"
-                      lang="c"
-                      :min-height="170"
-                      :max-height="230"
-                      :param-values="[ic.working_set_kb, ic.stride_bytes, ic.duty_pct || 100]"
-                      title-tag="REF"
-                    />
-                  </div>
-                  <div class="sbs-pane edit">
-                    <HighlightedCodePane
-                      v-model="ic.custom_c_code"
-                      :compare-to="interfererRefMap[interfererRefKey].code"
-                      editable
-                      lang="c"
-                      :min-height="170"
-                      :max-height="230"
-                      :param-values="[ic.working_set_kb, ic.stride_bytes, ic.duty_pct || 100, ...Object.values(ic.tag_params || {})]"
-                      :title-tag="`CPU${ic.core_id}`"
-                    />
-                  </div>
-                </div>
-                <CodeParamTagsBar
-                  v-model="ic.tag_params"
-                  :c-code="ic.custom_c_code"
-                  allow-insert-snippets
-                  compact
-                  :title="`CPU ${ic.core_id} @param 标签参数`"
-                  @insert-tag-line="(ln) => insertTagLineToInterferer(ic, ln)"
+              <div v-if="codeLibShowRawSource" style="margin-bottom: 10px">
+                <HighlightedCodePane
+                  :code="activeCodeLibProg.c_code"
+                  lang="c"
+                  :min-height="150"
+                  :max-height="240"
+                  :param-values="[activeCodeLibProg.working_set_kb, ...Object.values(codeLibTagValues)]"
+                  :title-tag="activeCodeLibProg.key.replace('builtin:', '').toUpperCase()"
                 />
               </div>
 
-              <InterferenceCodeVisualizer
-                :primitive="ic.primitive === 'real_prog' ? 'custom_c' : ic.primitive"
-                :core-label="`CPU ${ic.core_id}`"
-                :program-title="ic.real_prog_label || ''"
-                :working-set-kb="ic.working_set_kb"
-                :llc-kb="boardLlcKb"
-                :stride-bytes="ic.stride_bytes"
-                :access-mode="ic.access_mode"
-                :duty-pct="ic.duty_pct"
-                :custom-c-code="ic.custom_c_code"
-                :tag-values="ic.primitive === 'custom_c' || ic.primitive === 'real_prog' ? ic.tag_params : null"
+              <CodeParamTagsBar
+                v-if="activeCodeLibProg.param_tags?.length"
+                v-model="codeLibTagValues"
+                :c-code="activeCodeLibProg.c_code"
+                compact
+                :title="`${activeCodeLibProg.name.split(' ')[0]} · @param 可调宏参数预览`"
               />
-            </div>
-          </template>
 
-          <!-- 完整 C11 ↔ ARM64 汇编 -->
-          <div v-else-if="inspectedCoreId === 'full_asm'">
-            <div class="sl-stage-bar">
-              <span>板端完整 C11 同步测量源码 ↔ {{ asmArchLabel }}</span>
-              <div style="display: flex; gap: 10px">
-                <button type="button" class="sl-link-btn" :disabled="loadingAsm || !selectedBoardId" @click="fetchLiveBoardAsm">
-                  {{ loadingAsm ? '提取中...' : '实板 gcc -O2 -S 提取汇编' }}
-                </button>
-                <button type="button" class="sl-link-btn muted" :disabled="loadingCode" @click="refreshCodePreview">重新生成</button>
-              </div>
-            </div>
-            <div class="sbs-panes full-drawer-panes">
-              <div class="sbs-pane ref">
-                <HighlightedCodePane :code="previewCode || generatedBaselineCode" lang="c" :min-height="420" :max-height="540" :param-values="studioParamHighlightValues" title-tag="C11 RUNNER" />
-              </div>
-              <div class="sbs-pane edit">
-                <HighlightedCodePane :code="asmPreviewCode" lang="asm" :min-height="420" :max-height="540" :param-values="studioParamHighlightValues" title-tag="ARMv8-A ASM" />
-              </div>
-            </div>
+              <InterferenceCodeVisualizer
+                primitive="victim_c"
+                core-label=""
+                :program-title="activeCodeLibProg.name"
+                :working-set-kb="activeCodeLibProg.working_set_kb"
+                :iterations="activeCodeLibProg.default_iters || 4"
+                :llc-kb="boardLlcKb"
+                :custom-c-code="activeCodeLibProg.c_code"
+                :tag-values="codeLibTagValues"
+              />
+            </template>
           </div>
 
-          <!-- 完整 C11 定制 -->
-          <div v-else-if="inspectedCoreId === 'full_c'">
-            <div class="sl-stage-bar">
-              <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer">
-                <input v-model="useCustomFullSource" type="checkbox" />
-                <strong>启用右侧手工定制源码下发至 /dev/shm 编译</strong>
-              </label>
+          <!-- 2) 合成干扰原语库：独立检视 8 类访存干扰原语的参数化代码、CFG 与硬件触达机理 -->
+          <div v-else-if="codeLibSection === 'synth_lib'" class="code-lib-panel">
+            <div class="clp-prog-pills">
               <button
-                v-if="countDiffLines(generatedBaselineCode || previewCode, previewCode) > 0"
-                type="button"
-                class="sl-link-btn"
-                @click="previewCode = generatedBaselineCode; useCustomFullSource = false"
-              >
-                还原生成基准
-              </button>
-            </div>
-            <div class="sbs-panes full-drawer-panes">
-              <div class="sbs-pane ref">
-                <HighlightedCodePane :code="generatedBaselineCode || previewCode" :compare-to="previewCode" lang="c" :min-height="420" :max-height="540" :param-values="studioParamHighlightValues" title-tag="BASELINE" />
-              </div>
-              <div class="sbs-pane edit">
-                <HighlightedCodePane v-model="previewCode" :compare-to="generatedBaselineCode || previewCode" editable lang="c" :min-height="420" :max-height="540" :param-values="studioParamHighlightValues" title-tag="CUSTOM" @update:model-value="useCustomFullSource = true" />
-              </div>
-            </div>
-          </div>
-
-          <!-- 原语机理图解库 -->
-          <div v-else>
-            <div class="sl-sub-tabs" style="margin-bottom: 10px">
-              <button
-                v-for="ap in atlasPrimList"
+                v-for="ap in atlasPrimList.filter((x) => x.key !== 'custom_c')"
                 :key="ap.key"
                 type="button"
+                class="clp-pill"
                 :class="{ active: atlasPrimitiveKey === ap.key }"
-                @click="atlasPrimitiveKey = ap.key"
+                @click="selectSynthLibraryPrimitive(ap.key)"
               >
-                {{ ap.label }}
+                <strong>{{ ap.label }}</strong>
               </button>
             </div>
+
+            <div class="clp-synth-params">
+              <span class="csp-lbl">原语代码参数预览：</span>
+              <label>
+                工作集
+                <select v-model.number="synthPreviewWsKb" class="clp-sel mono">
+                  <option :value="Math.max(64, Math.round(boardLlcKb * 0.5))">{{ Math.max(64, Math.round(boardLlcKb * 0.5)) }} KiB (0.5×LLC)</option>
+                  <option :value="boardLlcKb">{{ boardLlcKb }} KiB (1×LLC)</option>
+                  <option :value="boardLlcKb * 2">{{ boardLlcKb * 2 }} KiB (2×LLC)</option>
+                  <option :value="boardLlcKb * 4">{{ boardLlcKb * 4 }} KiB (4×LLC)</option>
+                </select>
+              </label>
+              <label>
+                步长
+                <select v-model.number="synthPreviewStrideB" class="clp-sel mono">
+                  <option :value="64">64 B (缓存行)</option>
+                  <option :value="256">256 B</option>
+                  <option :value="4096">4096 B (4KiB页)</option>
+                  <option :value="8192">8192 B (跨行)</option>
+                  <option :value="16384">16384 B</option>
+                </select>
+              </label>
+              <label>
+                访存方式
+                <select v-model="synthPreviewMode" class="clp-sel">
+                  <option value="write">写 (Write)</option>
+                  <option value="read">只读 (Read)</option>
+                  <option value="read_write">读改写 (RMW)</option>
+                  <option value="random">随机交替</option>
+                </select>
+              </label>
+              <label>
+                占空比
+                <select v-model.number="synthPreviewDuty" class="clp-sel mono">
+                  <option :value="100">100%</option>
+                  <option :value="75">75%</option>
+                  <option :value="50">50%</option>
+                  <option :value="25">25%</option>
+                </select>
+              </label>
+            </div>
+
             <InterferenceCodeVisualizer
-              :primitive="atlasPrimitiveKey"
-              :core-label="primShortLabel[atlasPrimitiveKey] || '干扰原语'"
-              :working-set-kb="Math.max(64, Math.round(boardLlcKb * (atlasPrimList.find((x) => x.key === atlasPrimitiveKey)?.wsMult || 1)))"
+              :primitive="atlasPrimitiveKey === 'custom_c' ? 'cache' : atlasPrimitiveKey"
+              core-label="合成访存原语"
+              :working-set-kb="synthPreviewWsKb"
               :llc-kb="boardLlcKb"
-              :stride-bytes="atlasPrimList.find((x) => x.key === atlasPrimitiveKey)?.stride || 64"
-              :access-mode="atlasPrimList.find((x) => x.key === atlasPrimitiveKey)?.mode || 'write'"
-              :duty-pct="atlasPrimList.find((x) => x.key === atlasPrimitiveKey)?.duty || 75"
+              :stride-bytes="synthPreviewStrideB"
+              :access-mode="synthPreviewMode"
+              :duty-pct="synthPreviewDuty"
               :custom-c-code="interfererRefMap[interfererRefKey].code"
+            />
+          </div>
+
+          <!-- 3) 编译优化与汇编 CFG：纯静态对比不同 GCC 编译等级生成的指令与汇编控制流图（不掺杂实测结果表） -->
+          <div v-else class="code-lib-panel">
+            <div class="clp-toolbar">
+              <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600">
+                <span>选择检视程序：</span>
+                <select v-model="codeLibSelectedKey" class="clp-sel">
+                  <option v-for="p in cLibraryPrograms" :key="p.key" :value="p.key">
+                    {{ p.name }}
+                  </option>
+                </select>
+              </label>
+              <span class="clh-note">仅对比编译器生成的静态目标码与汇编基本块 CFG；运行耗时分布请前往左侧「测试结果与数据」</span>
+            </div>
+
+            <GccOptInspector
+              v-if="activeCodeLibProg"
+              static-code-only
+              :board-id="selectedBoardId || null"
+              :board-name="currentBoard?.name || ''"
+              :program-name="activeCodeLibProg.name.split(' ')[0]"
+              :c-code="activeCodeLibProg.c_code"
+              :ref-code="activeCodeLibProg.c_code"
+              :ref-title="activeCodeLibProg.name"
+              :library-programs="cLibraryPrograms"
+              :tag-params="codeLibTagValues"
+              :working-set-kb="activeCodeLibProg.working_set_kb"
+              :iterations="activeCodeLibProg.default_iters || 4"
             />
           </div>
         </div>
 
-        <!-- ===== 舞台视图 3：交互式多核共享存储层次拓扑与 PMU 路径（单图分层聚焦 + 按需固定对照） ===== -->
+        <!-- ===== 舞台视图 3：纯静态『硬件共享存储拓扑』（四核对称微架构存储层次，剥离运行时绑核与 PMU 结果表） ===== -->
         <div v-else-if="stageView === 'topology'" class="sl-padded-stage">
           <div class="sl-topo-container">
-            <!-- 一级拓扑视图层级栏：默认仅展开片上四层存储拓扑单图，可按需切换或固定主从总线树/PMU计数器表 -->
             <div class="sl-topo-tierbar">
               <div class="stt-tier-tabs">
-                <span class="stt-lbl">拓扑层级</span>
-                <div class="stt-chip" :class="{ active: topoLayer === 'soc_layers', pinned: isTopoLayerPinned('soc_layers') }">
-                  <button
-                    type="button"
-                    class="stt-chip-btn"
-                    :class="{ active: topoLayer === 'soc_layers' }"
-                    title="交互式四核与 dTLB / Shared LLC / 互连总线 / DRAM 四层共享资源使用度拓扑"
-                    @click="topoLayer = 'soc_layers'"
-                  >
-                    片上四层存储拓扑
-                  </button>
-                  <button
-                    type="button"
-                    class="stt-chip-pin"
-                    :class="{ on: isTopoLayerPinned('soc_layers') }"
-                    :title="isTopoLayerPinned('soc_layers') ? '取消固定' : '固定到下方对照'"
-                    @click.stop="togglePinTopoLayer('soc_layers')"
-                  >
-                    {{ isTopoLayerPinned('soc_layers') ? '📌' : '⊕' }}
-                  </button>
-                </div>
-
-                <div class="stt-chip" :class="{ active: topoLayer === 'master_slave', pinned: isTopoLayerPinned('master_slave') }">
-                  <button
-                    type="button"
-                    class="stt-chip-btn"
-                    :class="{ active: topoLayer === 'master_slave' }"
-                    title="主从总线架构框图 (SI/NSI) 与并发访存事务共享交集树"
-                    @click="topoLayer = 'master_slave'"
-                  >
-                    主从总线与事务树 ({{ activePmuTopology.contended_components.length }}项交集)
-                  </button>
-                  <button
-                    type="button"
-                    class="stt-chip-pin"
-                    :class="{ on: isTopoLayerPinned('master_slave') }"
-                    :title="isTopoLayerPinned('master_slave') ? '取消固定' : '固定到下方对照'"
-                    @click.stop="togglePinTopoLayer('master_slave')"
-                  >
-                    {{ isTopoLayerPinned('master_slave') ? '📌' : '⊕' }}
-                  </button>
-                </div>
-
-                <div class="stt-chip" :class="{ active: topoLayer === 'pmu_table', pinned: isTopoLayerPinned('pmu_table') }">
-                  <button
-                    type="button"
-                    class="stt-chip-btn"
-                    :class="{ active: topoLayer === 'pmu_table' }"
-                    title="查看 PMU 硬件性能计数器归一化倍率柱图、对数计数值柱图、派生指标双轨图、雷达图与三线表"
-                    @click="topoLayer = 'pmu_table'"
-                  >
-                    PMU 性能计数图表
-                  </button>
-                  <button
-                    type="button"
-                    class="stt-chip-pin"
-                    :class="{ on: isTopoLayerPinned('pmu_table') }"
-                    :title="isTopoLayerPinned('pmu_table') ? '取消固定' : '固定到下方对照'"
-                    @click.stop="togglePinTopoLayer('pmu_table')"
-                  >
-                    {{ isTopoLayerPinned('pmu_table') ? '📌' : '⊕' }}
-                  </button>
-                </div>
-              </div>
-
-              <div class="stt-tier-meta">
-                <span class="stbd-meta">
-                  {{ activePmuTopology.channel_classification }}
-                  <template v-if="activePmuTopology.first_bottleneck && activePmuTopology.first_bottleneck !== 'none'">
-                    · 首交点 <code>{{ activePmuTopology.first_bottleneck }}</code>
-                  </template>
-                </span>
+                <span class="stt-lbl">架构视图</span>
                 <button
-                  v-if="pinnedTopoLayers.length > 0"
                   type="button"
                   class="stt-pill"
-                  @click="pinnedTopoLayers = []"
+                  :class="{ active: topoLayer !== 'master_slave' }"
+                  @click="topoLayer = 'soc_layers'"
                 >
-                  清空固定 ({{ pinnedTopoLayers.length }})
+                  多核共享存储层次图
                 </button>
+                <button
+                  type="button"
+                  class="stt-pill"
+                  :class="{ active: topoLayer === 'master_slave' }"
+                  @click="topoLayer = 'master_slave'"
+                >
+                  主从互连总线框图
+                </button>
+              </div>
+              <div class="stt-tier-meta">
+                <span class="stbd-meta">
+                  目标板卡架构：{{ currentBoard?.name || 'ARM Cortex-A72 四核 SoC' }} · {{ boardCores }} 个对称核心 · 共享 LLC {{ boardLlcKb }} KiB
+                </span>
               </div>
             </div>
 
             <div class="sl-topo-toolbar">
               <div class="stt-left">
-                <span class="stt-lbl">典型对比</span>
+                <span class="stt-lbl">访存路径演示</span>
                 <button
+                  v-for="pat in HW_ARCH_PATTERNS"
+                  :key="pat.key"
                   type="button"
                   class="stt-pill"
-                  :class="{ active: activeTopoPreset === 'hetero' }"
-                  @click="applyTopoContrastPreset('hetero')"
+                  :class="{ active: hwArchPattern === pat.key }"
+                  @click="hwArchPattern = pat.key; selectedTopoNode = 'all'"
                 >
-                  三核异构
+                  {{ pat.label }}
                 </button>
-                <button
-                  type="button"
-                  class="stt-pill"
-                  :class="{ active: activeTopoPreset === 'llc' }"
-                  @click="applyTopoContrastPreset('llc')"
-                >
-                  仅压 LLC
-                </button>
-                <button
-                  type="button"
-                  class="stt-pill"
-                  :class="{ active: activeTopoPreset === 'tlb' }"
-                  @click="applyTopoContrastPreset('tlb')"
-                >
-                  仅压 dTLB
-                </button>
-                <button
-                  type="button"
-                  class="stt-pill"
-                  :class="{ active: activeTopoPreset === 'bus' }"
-                  @click="applyTopoContrastPreset('bus')"
-                >
-                  仅压总线
-                </button>
-                <button
-                  type="button"
-                  class="stt-pill"
-                  :class="{ active: activeTopoPreset === 'dram' }"
-                  @click="applyTopoContrastPreset('dram')"
-                >
-                  仅压 DRAM
-                </button>
-              </div>
-
-              <div class="stt-right">
-                <div class="stt-legend" title="底色深浅、边框粗细、连线线宽与进度条均按五级资源使用强度联动">
-                  <span><i style="background: #94a3b8"></i>&lt;15% 微弱</span>
-                  <span><i style="background: #6c8ca1"></i>轻度</span>
-                  <span><i style="background: #2f5568"></i>中度</span>
-                  <span><i style="background: #b3823e"></i>高度</span>
-                  <span><i style="background: #a84a38"></i>≥80% 饱和</span>
-                </div>
-                <div v-if="selectedRun?.metrics?.summary?.pmu_topology" class="stt-src-switch">
-                  <button
-                    type="button"
-                    :class="{ active: pmuTopoSource === 'live' }"
-                    @click="pmuTopoSource = 'live'"
-                  >
-                    实时标定
-                  </button>
-                  <button
-                    type="button"
-                    :class="{ active: pmuTopoSource === 'run' }"
-                    @click="pmuTopoSource = 'run'"
-                  >
-                    运行快照
-                  </button>
-                </div>
               </div>
             </div>
 
-            <!-- 层级 A：片上四层拓扑图 + 右紧致列对齐使用度矩阵表 -->
-            <div v-if="topoLayer === 'soc_layers' || visiblePinnedTopoLayers.includes('soc_layers')" class="sl-topo-layer-block">
-              <div v-if="topoLayer !== 'soc_layers'" class="sl-topo-pin-banner">
-                <strong>📌 片上四层存储拓扑</strong>
-                <div>
-                  <button type="button" class="sl-link-btn" @click="topoLayer = 'soc_layers'">设为主视图</button>
-                  <span class="sct-dot">·</span>
-                  <button type="button" class="sl-link-btn muted" @click="togglePinTopoLayer('soc_layers')">✕ 取消固定</button>
-                </div>
-              </div>
+            <div class="hw-pattern-note">
+              <strong>路径说明：</strong>{{ currentHwPatternMeta.summary }}
+            </div>
+
+            <div v-if="topoLayer !== 'master_slave'" class="sl-topo-layer-block">
               <div class="sl-topo-grid">
-              <div class="sl-topo-svg-col">
-                <svg viewBox="0 0 460 316" class="soc-svg interactive-topo-svg">
-                  <rect x="4" y="4" width="452" height="308" rx="2" fill="var(--rvs-bg-panel, #fbfcfd)" stroke="var(--rvs-border, #dce4ec)" stroke-width="1" @click.self="selectedTopoNode = 'all'" />
-                  <text x="16" y="22" fill="var(--rvs-text-muted, #64748b)" font-size="9.8" font-weight="600" font-family="Consolas, 'Microsoft YaHei', monospace">
-                    点击物理核或共享硬件层可高亮访存路径 · 线宽与色阶对应资源使用程度
-                  </text>
+                <div class="sl-topo-svg-col">
+                  <svg viewBox="0 0 460 316" class="soc-svg interactive-topo-svg">
+                    <rect
+                      x="4"
+                      y="4"
+                      width="452"
+                      height="308"
+                      rx="3"
+                      fill="var(--rvs-bg-panel, #fbfcfd)"
+                      stroke="var(--rvs-border, #dce4ec)"
+                      stroke-width="1"
+                      @click.self="selectedTopoNode = 'all'"
+                    />
+                    <text x="16" y="21" fill="var(--rvs-text-muted, #64748b)" font-size="9.6" font-weight="600" font-family="Consolas, 'Microsoft YaHei', monospace">
+                      对称多核私有缓存与四层共享存储拓扑（点击任意硬件层可单独聚焦）
+                    </text>
 
-                  <template v-for="cid in [0, 1, 2, 3]" :key="'topo-core-' + cid">
-                    <g
-                      v-if="cid === victimCoreId"
-                      :transform="`translate(${16 + cid * 109}, 32)`"
-                      class="topo-node"
-                      :opacity="isTopoCoreHighlighted(cid) ? 1 : 0.36"
-                      @click="selectTopoNode(`cpu${cid}` as any)"
-                    >
-                      <rect
-                        width="99"
-                        height="58"
-                        rx="2"
-                        fill="var(--rvs-accent-soft, #eff5f4)"
-                        stroke="var(--rvs-accent, #0f5c4d)"
-                        :stroke-width="selectedTopoNode === `cpu${cid}` ? 2.0 : 1.45"
-                      />
-                      <text x="49.5" y="17" text-anchor="middle" fill="var(--rvs-accent, #0f5c4d)" font-size="10.4" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
-                        ★CPU {{ cid }} [被测]
-                      </text>
-                      <text x="49.5" y="33" text-anchor="middle" fill="var(--rvs-text-main, #1e293b)" font-size="9.2" font-weight="600">
-                        {{ victimShortDisplay.slice(0, 12) }}
-                      </text>
-                      <text x="49.5" y="47" text-anchor="middle" fill="var(--rvs-text-muted, #526071)" font-size="8.6" font-family="Consolas, monospace">
-                        {{ victim.working_set_kb }}K · {{ victimIsSyntheticMode ? '探针' : '真实' }}
-                      </text>
-                    </g>
+                    <!-- 顶排 4 个完全对称的物理 CPU 核心（无『被测/干扰』硬编码角色） -->
+                    <template v-for="cid in [0, 1, 2, 3]" :key="'sym-core-' + cid">
+                      <g :transform="`translate(${16 + cid * 109}, 32)`" class="topo-node">
+                        <rect
+                          width="99"
+                          height="58"
+                          rx="3"
+                          fill="#f4f8f7"
+                          stroke="var(--rvs-accent, #1e6f5c)"
+                          stroke-width="1.35"
+                        />
+                        <text x="49.5" y="17" text-anchor="middle" fill="var(--rvs-accent, #1e6f5c)" font-size="10.4" font-weight="700" font-family="Consolas, monospace">
+                          CPU {{ cid }} (对称物理核)
+                        </text>
+                        <text x="49.5" y="33" text-anchor="middle" fill="#1e293b" font-size="8.9" font-weight="600">
+                          私有 L1I 48K / L1D 32K
+                        </text>
+                        <text x="49.5" y="47" text-anchor="middle" fill="#64748b" font-size="8.4" font-family="Consolas, monospace">
+                          私有 L1 iTLB / dTLB
+                        </text>
+                      </g>
 
-                    <g
-                      v-else
-                      :transform="`translate(${16 + cid * 109}, 32)`"
-                      class="topo-node"
-                      :opacity="isTopoCoreHighlighted(cid) ? 1 : 0.36"
-                      @click="selectTopoNode(`cpu${cid}` as any)"
-                    >
-                      <rect
-                        width="99"
-                        height="58"
-                        rx="2"
-                        :fill="selectedTopoNode === `cpu${cid}` ? 'var(--rvs-accent-soft)' : getInterfererForCore(cid)?.enabled ? 'var(--rvs-bg-panel)' : 'var(--rvs-bg-sub)'"
-                        :stroke="getInterfererForCore(cid)?.enabled || selectedTopoNode === `cpu${cid}` ? 'var(--rvs-accent-bright)' : 'var(--rvs-border-strong)'"
-                        :stroke-width="selectedTopoNode === `cpu${cid}` ? 2.0 : getInterfererForCore(cid)?.enabled ? 1.35 : 1"
-                        :stroke-dasharray="getInterfererForCore(cid)?.enabled ? 'none' : '3 2'"
-                      />
-                      <text
-                        x="49.5"
-                        y="17"
-                        text-anchor="middle"
-                        :fill="getInterfererForCore(cid)?.enabled ? 'var(--rvs-accent-bright)' : 'var(--rvs-text-muted)'"
-                        font-size="10.4"
-                        font-weight="700"
-                        font-family="Consolas, monospace"
-                      >
-                        CPU {{ cid }} [{{ getInterfererForCore(cid)?.enabled ? '干扰' : 'OFF' }}]
-                      </text>
-                      <text
-                        x="49.5"
-                        y="33"
-                        text-anchor="middle"
-                        :fill="getInterfererForCore(cid)?.enabled ? 'var(--rvs-text-main)' : 'var(--rvs-text-muted)'"
-                        font-size="9.2"
-                        font-weight="600"
-                      >
-                        {{
-                          getInterfererForCore(cid)?.enabled
-                            ? isInterfererRealMode(getInterfererForCore(cid))
-                              ? (getInterfererForCore(cid)?.real_prog_label || '真实程序').slice(0, 12)
-                              : primShortLabel[getInterfererForCore(cid)!.primitive] || getInterfererForCore(cid)!.primitive
-                            : '空闲'
-                        }}
-                      </text>
-                      <text x="49.5" y="47" text-anchor="middle" fill="var(--rvs-text-muted)" font-size="8.6" font-family="Consolas, monospace">
-                        {{
-                          getInterfererForCore(cid)?.enabled
-                            ? isInterfererRealMode(getInterfererForCore(cid))
-                              ? `${getInterfererForCore(cid)!.working_set_kb}K · 真实`
-                              : `${getInterfererForCore(cid)!.working_set_kb}K / +${getInterfererForCore(cid)!.stride_bytes}B`
-                            : 'IDLE'
-                        }}
-                      </text>
-                    </g>
-
-                    <template v-if="cid === victimCoreId || getInterfererForCore(cid)?.enabled">
+                      <!-- 对称核心到共享 L2 dTLB 的地址转换通路 -->
                       <path
-                        v-if="liveTopoModel.corePaths[`cpu${cid}`]?.includes('tlb')"
                         :d="`M ${65 + cid * 109} 90 L ${65 + cid * 109} 110 L ${52 + cid * 24} 110 L ${52 + cid * 24} 142`"
-                        :stroke="cid === victimCoreId ? 'var(--rvs-accent)' : 'var(--rvs-accent-bright)'"
-                        :stroke-dasharray="cid === victimCoreId ? 'none' : '3 2'"
-                        :stroke-width="coreWireWidth(cid, 'tlb')"
-                        :opacity="isTopoCoreHighlighted(cid) ? 0.85 : 0.18"
+                        :stroke="isStaticHwLayerActive('tlb') ? '#2f5568' : '#cbd5e1'"
+                        stroke-dasharray="3 2"
+                        :stroke-width="isStaticHwLayerActive('tlb') ? 1.6 : 1.0"
+                        :opacity="isStaticHwLayerActive('tlb') ? 0.9 : 0.35"
                         fill="none"
                       />
+                      <!-- 对称核心到共享 LLC 的缓存行通路 -->
                       <path
                         :d="`M ${65 + cid * 109} 90 L ${65 + cid * 109} 124 L ${215 + cid * 36} 124 L ${215 + cid * 36} 142`"
-                        :stroke="cid === victimCoreId ? 'var(--rvs-accent)' : 'var(--rvs-accent-bright)'"
-                        :stroke-width="coreWireWidth(cid, 'llc')"
-                        :opacity="isTopoCoreHighlighted(cid) ? 0.92 : 0.18"
+                        :stroke="isStaticHwLayerActive('llc') ? 'var(--rvs-accent, #1e6f5c)' : '#cbd5e1'"
+                        :stroke-width="isStaticHwLayerActive('llc') ? 1.85 : 1.0"
+                        :opacity="isStaticHwLayerActive('llc') ? 0.95 : 0.35"
                         fill="none"
                       />
                     </template>
-                  </template>
 
-                  <!-- 1. MMU / dTLB 区块 -->
-                  <g transform="translate(16, 142)" class="topo-node" :opacity="isTopoLayerHighlighted('tlb') || selectedTopoNode === 'all' ? 1 : 0.36" @click="selectTopoNode('tlb')">
-                    <rect
-                      width="136"
-                      height="44"
-                      rx="2"
-                      :fill="selectedTopoNode === 'tlb' ? '#e3edf5' : liveTopoModel.byKey.tlb.boxFill"
-                      :stroke="liveTopoModel.byKey.tlb.boxStroke"
-                      :stroke-width="liveTopoModel.byKey.tlb.strokeW"
-                      :stroke-dasharray="liveTopoModel.byKey.tlb.dash"
-                    />
-                    <text x="68" y="18" text-anchor="middle" fill="#1e293b" font-size="10.0" font-weight="700">
-                      MMU / dTLB 页表
-                    </text>
-                    <text x="68" y="34" text-anchor="middle" :fill="liveTopoModel.byKey.tlb.textColor" font-size="8.9" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
-                      {{ liveTopoModel.byKey.tlb.pct }}% · {{ liveTopoModel.byKey.tlb.levelText }}
-                    </text>
-                  </g>
-
-                  <!-- 2. Shared LLC 区块 -->
-                  <g transform="translate(162, 142)" class="topo-node" :opacity="isTopoLayerHighlighted('llc') || selectedTopoNode === 'all' ? 1 : 0.36" @click="selectTopoNode('llc')">
-                    <rect
-                      width="282"
-                      height="44"
-                      rx="2"
-                      :fill="selectedTopoNode === 'llc' ? '#e3edf5' : liveTopoModel.byKey.llc.boxFill"
-                      :stroke="liveTopoModel.byKey.llc.boxStroke"
-                      :stroke-width="liveTopoModel.byKey.llc.strokeW"
-                      :stroke-dasharray="liveTopoModel.byKey.llc.dash"
-                    />
-                    <text x="141" y="18" text-anchor="middle" fill="#1e293b" font-size="10.3" font-weight="700">
-                      Shared LLC 共享末级缓存 ({{ boardLlcKb }} KiB)
-                      <tspan v-if="liveTopoModel.byKey.llc.isFirstBottleneck" fill="#8c3727"> ★首交点</tspan>
-                    </text>
-                    <text x="141" y="34" text-anchor="middle" :fill="liveTopoModel.byKey.llc.textColor" font-size="8.9" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
-                      {{ liveTopoModel.byKey.llc.pct }}% ({{ liveTopoModel.byKey.llc.levelText }}) · {{ liveTopoModel.byKey.llc.visitors.join(',') || '空闲' }}
-                    </text>
-                  </g>
-
-                  <line
-                    x1="84"
-                    y1="186"
-                    x2="84"
-                    y2="204"
-                    :stroke="liveTopoModel.byKey.tlb.barColor"
-                    :stroke-width="0.9 + (liveTopoModel.byKey.tlb.pct / 100) * 1.9"
-                    :stroke-dasharray="liveTopoModel.byKey.tlb.pct < 15 ? '3 2' : 'none'"
-                  />
-                  <line
-                    x1="286"
-                    y1="186"
-                    x2="286"
-                    y2="204"
-                    :stroke="liveTopoModel.byKey.bus.barColor"
-                    :stroke-width="1.0 + (liveTopoModel.byKey.bus.pct / 100) * 2.1"
-                  />
-
-                  <!-- 3. 一致性总线与 MC 队列区块 -->
-                  <g transform="translate(16, 204)" class="topo-node" :opacity="isTopoLayerHighlighted('bus') || selectedTopoNode === 'all' ? 1 : 0.36" @click="selectTopoNode('bus')">
-                    <rect
-                      width="428"
-                      height="42"
-                      rx="2"
-                      :fill="selectedTopoNode === 'bus' ? '#e3edf5' : liveTopoModel.byKey.bus.boxFill"
-                      :stroke="liveTopoModel.byKey.bus.boxStroke"
-                      :stroke-width="liveTopoModel.byKey.bus.strokeW"
-                      :stroke-dasharray="liveTopoModel.byKey.bus.dash"
-                    />
-                    <text x="214" y="17" text-anchor="middle" fill="#1e293b" font-size="10.1" font-weight="700">
-                      片上缓存一致性互连总线与内存控制器队列
-                    </text>
-                    <text x="214" y="33" text-anchor="middle" :fill="liveTopoModel.byKey.bus.textColor" font-size="8.8" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
-                      {{ liveTopoModel.byKey.bus.pct }}% · {{ liveTopoModel.byKey.bus.levelText }} · {{ liveTopoModel.byKey.bus.visitors.length }}核活跃
-                    </text>
-                  </g>
-
-                  <line
-                    x1="230"
-                    y1="246"
-                    x2="230"
-                    y2="264"
-                    :stroke="liveTopoModel.byKey.dram.barColor"
-                    :stroke-width="0.9 + (liveTopoModel.byKey.dram.pct / 100) * 2.1"
-                    :stroke-dasharray="liveTopoModel.byKey.dram.pct < 15 ? '3 2' : 'none'"
-                  />
-
-                  <!-- 4. DRAM 存储体与行缓冲区块 -->
-                  <g transform="translate(16, 264)" class="topo-node" :opacity="isTopoLayerHighlighted('dram') || selectedTopoNode === 'all' ? 1 : 0.36" @click="selectTopoNode('dram')">
-                    <rect
-                      width="428"
-                      height="42"
-                      rx="2"
-                      :fill="selectedTopoNode === 'dram' ? '#e3edf5' : liveTopoModel.byKey.dram.boxFill"
-                      :stroke="liveTopoModel.byKey.dram.boxStroke"
-                      :stroke-width="liveTopoModel.byKey.dram.strokeW"
-                      :stroke-dasharray="liveTopoModel.byKey.dram.dash"
-                    />
-                    <text x="214" y="17" text-anchor="middle" fill="#1e293b" font-size="10.1" font-weight="700">
-                      DRAM 多存储体与行缓冲器
-                    </text>
-                    <text x="214" y="33" text-anchor="middle" :fill="liveTopoModel.byKey.dram.textColor" font-size="8.8" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
-                      {{ liveTopoModel.byKey.dram.pct }}% · {{ liveTopoModel.byKey.dram.levelText }} · {{ liveTopoModel.byKey.dram.visitors.length ? liveTopoModel.byKey.dram.visitors.join(',') : '片上驻留未溢出' }}
-                    </text>
-                  </g>
-                </svg>
-              </div>
-
-              <!-- 右侧紧致对齐表格：消除左右两端遥远发散 -->
-              <div class="sl-topo-side">
-                <div class="sts-subhd">
-                  <strong>四层共享存储资源使用程度与单通道压测</strong>
-                  <button v-if="selectedTopoNode !== 'all'" type="button" class="sl-link-btn muted" @click="selectedTopoNode = 'all'">还原高亮</button>
-                </div>
-
-                <table class="sl-topo-matrix">
-                  <thead>
-                    <tr>
-                      <th>共享硬件层</th>
-                      <th style="width: 186px">资源使用程度</th>
-                      <th style="width: 96px">活跃涉及核</th>
-                      <th style="width: 74px; text-align: right">压测注入</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr
-                      v-for="bar in liveTopoModel.bars"
-                      :key="bar.key"
-                      class="sl-topo-row"
-                      :class="{ active: selectedTopoNode === bar.key }"
-                      :title="bar.detail"
-                      @click="selectTopoNode(bar.key)"
+                    <!-- 1. MMU / 共享 L2 dTLB -->
+                    <g
+                      transform="translate(16, 142)"
+                      class="topo-node"
+                      :opacity="isStaticHwLayerActive('tlb') ? 1 : 0.4"
+                      @click="selectTopoNode(selectedTopoNode === 'tlb' ? 'all' : 'tlb')"
                     >
-                      <td>
-                        <strong class="stm-title">{{ bar.shortName }}</strong>
-                        <span class="stm-sub">{{ bar.title.split('(')[0].trim() }}</span>
-                      </td>
-                      <td>
-                        <div class="stm-meter-cell">
-                          <div class="smz-line stm-bar">
-                            <div class="smz-fill" :class="bar.level" :style="{ width: `${bar.pct}%` }"></div>
-                          </div>
-                          <span class="str-tier-badge" :class="bar.level">{{ bar.pct }}% {{ bar.levelText.slice(0, 2) }}</span>
-                        </div>
-                      </td>
-                      <td class="stm-cores">
-                        {{ bar.visitors.length ? bar.visitors.map((v) => v.replace('CPU ', 'C')).join(', ') : '片上命中' }}
-                      </td>
-                      <td class="stm-acts" @click.stop>
-                        <button type="button" class="sl-link-btn" @click="applyChannelStressFromTopo(bar.key, 'single_add')">单核</button>
-                        <span class="sct-dot">·</span>
-                        <button type="button" class="sl-link-btn muted" @click="applyChannelStressFromTopo(bar.key, 'all_isolate')">三核</button>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-            </div>
+                      <rect
+                        width="136"
+                        height="44"
+                        rx="3"
+                        :fill="isStaticHwLayerActive('tlb') ? '#eaf2f8' : '#f8fafc'"
+                        :stroke="isStaticHwLayerActive('tlb') ? '#2f5568' : '#cbd5e1'"
+                        :stroke-width="isStaticHwLayerActive('tlb') ? 1.8 : 1.1"
+                      />
+                      <text x="68" y="18" text-anchor="middle" fill="#1e293b" font-size="10.0" font-weight="700">
+                        MMU / 共享 L2 dTLB
+                      </text>
+                      <text x="68" y="34" text-anchor="middle" fill="#475569" font-size="8.6" font-family="Consolas, 'Microsoft YaHei', monospace">
+                        4KiB 页映射 · 页表遍历器
+                      </text>
+                    </g>
 
-            <!-- 层级 B：主从总线架构与并发事务交集树（内部同样默认单图聚焦） -->
-            <div
-              v-if="topoLayer === 'master_slave' || visiblePinnedTopoLayers.includes('master_slave')"
-              class="sl-topo-layer-block"
-              :class="{ 'is-pinned-dock': topoLayer !== 'master_slave' }"
-            >
-              <div v-if="topoLayer !== 'master_slave'" class="sl-topo-pin-banner">
-                <strong>📌 主从总线与事务树</strong>
-                <div>
-                  <button type="button" class="sl-link-btn" @click="topoLayer = 'master_slave'">设为主视图</button>
-                  <span class="sct-dot">·</span>
-                  <button type="button" class="sl-link-btn muted" @click="togglePinTopoLayer('master_slave')">✕ 取消固定</button>
+                    <!-- 2. Shared LLC 共享末级缓存 -->
+                    <g
+                      transform="translate(162, 142)"
+                      class="topo-node"
+                      :opacity="isStaticHwLayerActive('llc') ? 1 : 0.4"
+                      @click="selectTopoNode(selectedTopoNode === 'llc' ? 'all' : 'llc')"
+                    >
+                      <rect
+                        width="282"
+                        height="44"
+                        rx="3"
+                        :fill="isStaticHwLayerActive('llc') ? '#e8f4f0' : '#f8fafc'"
+                        :stroke="isStaticHwLayerActive('llc') ? 'var(--rvs-accent, #1e6f5c)' : '#cbd5e1'"
+                        :stroke-width="isStaticHwLayerActive('llc') ? 1.9 : 1.1"
+                      />
+                      <text x="141" y="18" text-anchor="middle" fill="#0f172a" font-size="10.3" font-weight="700">
+                        Shared LLC 共享末级缓存 ({{ boardLlcKb }} KiB)
+                      </text>
+                      <text x="141" y="34" text-anchor="middle" fill="#1e6f5c" font-size="8.8" font-weight="600" font-family="Consolas, 'Microsoft YaHei', monospace">
+                        全核共享 · 64B 缓存行 · 16 路组相联 · MSHR 缺失队列
+                      </text>
+                    </g>
+
+                    <line
+                      x1="84"
+                      y1="186"
+                      x2="84"
+                      y2="204"
+                      :stroke="isStaticHwLayerActive('tlb') && isStaticHwLayerActive('bus') ? '#2f5568' : '#cbd5e1'"
+                      :stroke-width="isStaticHwLayerActive('bus') ? 1.8 : 1.0"
+                    />
+                    <line
+                      x1="286"
+                      y1="186"
+                      x2="286"
+                      y2="204"
+                      :stroke="isStaticHwLayerActive('bus') ? 'var(--rvs-accent, #1e6f5c)' : '#cbd5e1'"
+                      :stroke-width="isStaticHwLayerActive('bus') ? 2.0 : 1.0"
+                    />
+
+                    <!-- 3. 一致性总线与内存控制器队列 -->
+                    <g
+                      transform="translate(16, 204)"
+                      class="topo-node"
+                      :opacity="isStaticHwLayerActive('bus') ? 1 : 0.4"
+                      @click="selectTopoNode(selectedTopoNode === 'bus' ? 'all' : 'bus')"
+                    >
+                      <rect
+                        width="428"
+                        height="42"
+                        rx="3"
+                        :fill="isStaticHwLayerActive('bus') ? '#eef3f7' : '#f8fafc'"
+                        :stroke="isStaticHwLayerActive('bus') ? '#2f5568' : '#cbd5e1'"
+                        :stroke-width="isStaticHwLayerActive('bus') ? 1.8 : 1.1"
+                      />
+                      <text x="214" y="17" text-anchor="middle" fill="#0f172a" font-size="10.1" font-weight="700">
+                        片上缓存一致性互连总线 &amp; 内存控制器队列
+                      </text>
+                      <text x="214" y="33" text-anchor="middle" fill="#475569" font-size="8.7" font-family="Consolas, 'Microsoft YaHei', monospace">
+                        MOESI 嗅探广播 (Snoop) · 脏行写回队列 (WBQ) · 读写切换仲裁 (t_WTR)
+                      </text>
+                    </g>
+
+                    <line
+                      x1="230"
+                      y1="246"
+                      x2="230"
+                      y2="264"
+                      :stroke="isStaticHwLayerActive('dram') ? '#8c5332' : '#cbd5e1'"
+                      :stroke-width="isStaticHwLayerActive('dram') ? 2.1 : 1.0"
+                    />
+
+                    <!-- 4. 片外 DRAM 多存储体与行缓冲 -->
+                    <g
+                      transform="translate(16, 264)"
+                      class="topo-node"
+                      :opacity="isStaticHwLayerActive('dram') ? 1 : 0.4"
+                      @click="selectTopoNode(selectedTopoNode === 'dram' ? 'all' : 'dram')"
+                    >
+                      <rect
+                        width="428"
+                        height="42"
+                        rx="3"
+                        :fill="isStaticHwLayerActive('dram') ? '#fbf3ee' : '#f8fafc'"
+                        :stroke="isStaticHwLayerActive('dram') ? '#9c5a3c' : '#cbd5e1'"
+                        :stroke-width="isStaticHwLayerActive('dram') ? 1.8 : 1.1"
+                      />
+                      <text x="214" y="17" text-anchor="middle" fill="#0f172a" font-size="10.1" font-weight="700">
+                        片外 DRAM 多存储体与行缓冲器 (Banks &amp; Row Buffers)
+                      </text>
+                      <text x="214" y="33" text-anchor="middle" fill="#7c4329" font-size="8.7" font-family="Consolas, 'Microsoft YaHei', monospace">
+                        每 Bank 唯一激活行 Sense-Amp (4~8KiB) · 同 Bank 跨行触发 t_RP + t_RCD
+                      </text>
+                    </g>
+                  </svg>
+                </div>
+
+                <!-- 右侧：纯静态硬件规格与共享争用机理说明表（不掺杂实测百分比与 PMU 结果） -->
+                <div class="sl-topo-side">
+                  <div class="sts-subhd">
+                    <strong>片上至片外四层共享硬件规格与跨核交汇机理</strong>
+                    <button
+                      v-if="selectedTopoNode !== 'all' || hwArchPattern !== 'all_arch'"
+                      type="button"
+                      class="sl-link-btn muted"
+                      @click="selectedTopoNode = 'all'; hwArchPattern = 'all_arch'"
+                    >
+                      显示全部层级
+                    </button>
+                  </div>
+
+                  <table class="sl-topo-matrix">
+                    <thead>
+                      <tr>
+                        <th style="width: 145px">共享存储硬件层</th>
+                        <th>微架构规格与共享范围</th>
+                        <th>触发跨核争用的访存特征</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr
+                        v-for="ly in staticHwLayerSpecs"
+                        :key="ly.key"
+                        class="sl-topo-row"
+                        :class="{ active: isStaticHwLayerActive(ly.key) }"
+                        @click="selectTopoNode(selectedTopoNode === ly.key ? 'all' : ly.key)"
+                      >
+                        <td>
+                          <strong class="stm-title">{{ ly.name }}</strong>
+                        </td>
+                        <td>
+                          <div style="font-size: 11.5px; color: #1e293b; font-weight: 600">{{ ly.spec }}</div>
+                          <div style="font-size: 10.8px; color: #64748b">{{ ly.shareScope }}</div>
+                        </td>
+                        <td style="font-size: 11.3px; color: #334155; line-height: 1.45">
+                          {{ ly.trigger }}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
               </div>
+            </div>
+
+            <div v-else class="sl-topo-layer-block">
               <PmuResourceDiagram
                 :topology="activePmuTopology"
-                title="片上主从总线架构 (SI/NSI) 与并发事务共享交集树"
+                title="片上主从互连总线架构框图 (SI / NSI 共享组件层次)"
               />
-            </div>
-
-            <!-- 层级 C：PMU 硬件性能计数器图表与对比三线表 -->
-            <div
-              v-if="topoLayer === 'pmu_table' || visiblePinnedTopoLayers.includes('pmu_table')"
-              class="sl-topo-layer-block"
-              :class="{ 'is-pinned-dock': topoLayer !== 'pmu_table' }"
-            >
-              <div v-if="topoLayer !== 'pmu_table'" class="sl-topo-pin-banner">
-                <strong>📌 PMU 性能计数器</strong>
-                <div>
-                  <button type="button" class="sl-link-btn" @click="topoLayer = 'pmu_table'">设为主视图</button>
-                  <span class="sct-dot">·</span>
-                  <button type="button" class="sl-link-btn muted" @click="togglePinTopoLayer('pmu_table')">✕ 取消固定</button>
-                </div>
-              </div>
-              <PmuCounterChartsPanel :topology="activePmuTopology" compact />
             </div>
           </div>
         </div>
@@ -10177,5 +10117,187 @@ function exportSelectedCsv() {
   .sbs-panes {
     grid-template-columns: 1fr;
   }
+}
+
+/* ==================== 无核化程序与干扰原语库 (代码/CFG) & 纯对称存储拓扑样式 ==================== */
+.code-lib-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid #dce4ec;
+}
+
+.clh-tabs {
+  display: inline-flex;
+  background: #eff4f2;
+  border: 1px solid #cbd9d3;
+  border-radius: 5px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.clh-tab {
+  border: none;
+  background: transparent;
+  padding: 5px 13px;
+  border-radius: 4px;
+  font-size: 12.2px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+}
+
+.clh-tab:hover {
+  color: #0f172a;
+}
+
+.clh-tab.active {
+  background: #ffffff;
+  color: var(--rvs-accent, #1e6f5c);
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.clh-note {
+  font-size: 11.4px;
+  color: #64748b;
+}
+
+.clh-note code {
+  background: #f1f5f9;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-family: 'Consolas', monospace;
+  color: #334155;
+}
+
+.code-lib-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.clp-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.clp-search {
+  flex: 1;
+  min-width: 240px;
+  max-width: 440px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  padding: 5px 10px;
+  font-size: 12px;
+  background: #ffffff;
+  color: #1e293b;
+}
+
+.clp-prog-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.clp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #f8fafc;
+  border: 1px solid #d5dfe8;
+  border-radius: 4px;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: #334155;
+  cursor: pointer;
+}
+
+.clp-pill:hover {
+  border-color: var(--rvs-accent, #1e6f5c);
+  background: #f2f8f6;
+}
+
+.clp-pill.active {
+  background: #e7f3ef;
+  border-color: var(--rvs-accent, #1e6f5c);
+  color: #0f3d32;
+}
+
+.clp-pill small {
+  font-size: 10.5px;
+  color: #64748b;
+  background: rgba(255, 255, 255, 0.78);
+  padding: 0 5px;
+  border-radius: 3px;
+}
+
+.clp-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  padding: 7px 11px;
+  background: #f5f9f7;
+  border-left: 3px solid var(--rvs-accent, #1e6f5c);
+  border-radius: 3px;
+  font-size: 11.8px;
+  color: #334155;
+}
+
+.clp-meta-strip code {
+  font-family: 'Consolas', monospace;
+  font-weight: 700;
+  color: #0f3d32;
+}
+
+.clp-synth-params {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 7px 11px;
+  background: #f8fafc;
+  border: 1px solid #dce4ec;
+  border-radius: 4px;
+  font-size: 11.8px;
+}
+
+.csp-lbl {
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.clp-synth-params label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #475569;
+}
+
+.clp-sel {
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  background: #ffffff;
+  padding: 3px 7px;
+  font-size: 11.6px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.hw-pattern-note {
+  padding: 7px 11px;
+  background: #f4f8f6;
+  border-left: 3px solid var(--rvs-accent, #1e6f5c);
+  border-radius: 3px;
+  font-size: 11.8px;
+  color: #334155;
+  margin-bottom: 4px;
 }
 </style>
