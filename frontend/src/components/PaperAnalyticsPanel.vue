@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import PmuResourceDiagram from './PmuResourceDiagram.vue'
 import MulticoreTimingViewer from './MulticoreTimingViewer.vue'
 import { contentionApi, type PaperAnalysisPayload } from '../api/client'
 
@@ -43,7 +42,7 @@ const paLayer = ref<PaLayerKey>(resolveLayerFromQuery(route.query.layer))
 const pinnedPaLayers = ref<PaLayerKey[]>([])
 const couplingSubTab = ref<'duty_curve' | 'single_ch' | 'synergy_eta'>('duty_curve')
 const mechSubTab = ref<'overview' | 'sweet_spot'>('overview')
-const pmuSubTab = ref<'pmu_topo' | 'hem_table'>('pmu_topo')
+const pmuSubTab = ref<'raw_counts' | 'derived_ratios'>('raw_counts')
 
 watch(
   () => route.query.layer,
@@ -65,7 +64,7 @@ function selectPaLayer(k: PaLayerKey) {
 
 const panelHeaderTitle = computed(() => {
   if (paLayer.value === 'pmu_attribution') {
-    return 'PMU 硬件性能计数器、事件速率 (HEM) 与共享存储瓶颈归因'
+    return 'PMU 硬件性能计数器（Linux perf 单核与多核并发事件计数值及算术派生比例）'
   }
   if (paLayer.value === 'channel_coupling') {
     return '多核干扰通道占空比步进响应与多通道耦合协同分析 (η)'
@@ -76,18 +75,18 @@ const panelHeaderTitle = computed(() => {
   if (paLayer.value === 'mechanisms') {
     return '多类最坏干扰搜索机制指标与减速敏感区间对比'
   }
-  return '实时任务耗时分布、实测最坏耗时 (WCET) 与截止时限分析'
+  return '单核与多核并发执行耗时分布（直方图、分位数与实测最大耗时）'
 })
 
 const availablePaLayers = computed<Array<{ key: PaLayerKey; label: string; tip: string }>>(() => {
   const list: Array<{ key: PaLayerKey; label: string; tip: string }> = [
-    { key: 'wcet_timing', label: '耗时分布与 WCET', tip: '单核 T_solo、并发 T_corun、实测 WCET_obs 上界与截止时限可调度性分析' },
+    { key: 'wcet_timing', label: '执行耗时分布', tip: '单核 T_solo 与多核并发 T_corun 实测耗时直方图、分位箱线图与实测最大耗时对比' },
   ]
   if (payload.value?.pmu_topology) {
     list.push({
       key: 'pmu_attribution',
-      label: 'PMU 性能计数与归因',
-      tip: 'Linux perf 硬件性能计数器对比、HEM 硬件事件停顿占比与共享存储争用路径',
+      label: 'PMU 性能计数',
+      tip: 'Linux perf 采集的硬件事件原始计数值（cycles / instructions / cache-misses / bus-cycles / dTLB-misses）及算术派生比例',
     })
   }
   list.push(
@@ -794,7 +793,7 @@ function onPaDutyLeave() {
             <small>95% CI: [{{ payload.slow_and_steady.p95_ci95[0] }}×, {{ payload.slow_and_steady.p95_ci95[1] }}×]</small>
           </div>
           <div class="ssk-box">
-            <span>P99 / WCET 上界</span>
+            <span>P99 / 实测最大减速比</span>
             <strong>{{ payload.slow_and_steady.slowdown_p99 }}× / {{ payload.slow_and_steady.slowdown_max }}×</strong>
             <small>P95: {{ payload.slow_and_steady.corun_p95_ms }} ms (IQR {{ payload.slow_and_steady.corun_iqr_ms }}ms)</small>
           </div>
@@ -850,73 +849,155 @@ function onPaDutyLeave() {
         </div>
       </div>
 
-      <!-- ===== 层级 4：PMU 性能计数与瓶颈归因 ===== -->
+      <!-- ===== 层级 4：纯粹 PMU 硬件性能计数（perf 原始事件计数值 + 算术派生比例） ===== -->
       <div
         v-if="(paLayer === 'pmu_attribution' || visiblePinnedPaLayers.includes('pmu_attribution')) && payload.pmu_topology"
         class="card"
       >
         <div class="pa-sub-bar">
           <div class="pas-tabs">
-            <span class="pal-prefix">PMU 视图：</span>
-            <button type="button" :class="{ active: pmuSubTab === 'pmu_topo' }" @click="pmuSubTab = 'pmu_topo'">
-              PMU 计数器与争用路径
+            <span class="pal-prefix">计数视图：</span>
+            <button
+              type="button"
+              :class="{ active: pmuSubTab === 'raw_counts' }"
+              @click="pmuSubTab = 'raw_counts'"
+            >
+              perf 原始事件计数值 ({{ payload.pmu_topology.raw_pmu_rows?.length || 0 }})
             </button>
             <button
-              v-if="payload.multicore_timing_profile?.hem_correlation?.authority_bars?.length"
               type="button"
-              :class="{ active: pmuSubTab === 'hem_table' }"
-              @click="pmuSubTab = 'hem_table'"
+              :class="{ active: pmuSubTab === 'derived_ratios' }"
+              @click="pmuSubTab = 'derived_ratios'"
             >
-              硬件事件停顿归因表 (HEM)
+              算术派生比例 (CPI / 缺失率 / MPKI)
             </button>
           </div>
-          <button
-            v-if="paLayer !== 'pmu_attribution'"
-            type="button"
-            class="pal-clear"
-            @click="togglePinPaLayer('pmu_attribution')"
-          >
-            ✕ 取消固定
-          </button>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+            <span
+              class="pmu-src-pill"
+              :class="payload.pmu_topology.pmu_mode === 'hardware_perf' ? 'ok' : 'warn'"
+            >
+              {{
+                payload.pmu_topology.pmu_mode === 'hardware_perf'
+                  ? '✓ 实板 Linux perf 硬件寄存器计数'
+                  : '未开启 perf 硬件采集（仅参考值）'
+              }}
+            </span>
+            <small v-if="payload.pmu_topology.source_run_name" style="color: #526071; font-size: 11.5px">
+              记录：{{ payload.pmu_topology.source_run_name }}
+            </small>
+            <button
+              v-if="paLayer !== 'pmu_attribution'"
+              type="button"
+              class="pal-clear"
+              @click="togglePinPaLayer('pmu_attribution')"
+            >
+              ✕ 取消固定
+            </button>
+          </div>
         </div>
 
-        <PmuResourceDiagram
-          v-if="pmuSubTab === 'pmu_topo'"
-          :topology="payload.pmu_topology"
-          initial-view="pmu_bars"
-          title="PMU 硬件性能计数器对比与共享存储争用路径"
-        />
-
-        <div v-else-if="payload.multicore_timing_profile?.hem_correlation">
-          <div class="sec-hd" style="margin-bottom: 8px">
-            <h4>
-              共享硬件资源监测通道 (HEM) 速率与停顿贡献归因 (R² = {{ payload.multicore_timing_profile.hem_correlation.regression.r_squared }})
-            </h4>
+        <!-- 子视图 1：Linux perf 原始硬件事件整数计数值表 -->
+        <div v-if="pmuSubTab === 'raw_counts'">
+          <div
+            v-if="payload.pmu_topology.raw_pmu_rows && payload.pmu_topology.raw_pmu_rows.length > 0"
+          >
+            <table class="pmu-hem-tbl">
+              <thead>
+                <tr>
+                  <th>perf 事件标识符</th>
+                  <th>计数器说明</th>
+                  <th class="num">单核 Solo 计数值</th>
+                  <th class="num">多核并发计数值</th>
+                  <th class="num">差值 (ΔCount)</th>
+                  <th class="num">相对增减 (Δ%)</th>
+                  <th style="width: 155px">Solo vs 并发计数条</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="rw in payload.pmu_topology.raw_pmu_rows" :key="rw.event_key">
+                  <td><code>{{ rw.event_key }}</code></td>
+                  <td><strong>{{ rw.label }}</strong></td>
+                  <td class="num">{{ rw.solo_count.toLocaleString() }}</td>
+                  <td class="num"><strong>{{ rw.corun_count.toLocaleString() }}</strong></td>
+                  <td class="num">
+                    {{ rw.delta_count >= 0 ? '+' : '' }}{{ rw.delta_count.toLocaleString() }}
+                  </td>
+                  <td class="num">
+                    <strong :style="{ color: rw.delta_pct > 15 ? '#8c3727' : '#1e293b' }">
+                      {{ rw.delta_pct >= 0 ? '+' : '' }}{{ rw.delta_pct }}%
+                    </strong>
+                  </td>
+                  <td>
+                    <div class="pmu-dual-mini">
+                      <div
+                        class="pdm-bar solo"
+                        :style="{
+                          width: `${Math.max(3, Math.round((rw.solo_count / Math.max(1, rw.solo_count, rw.corun_count)) * 100))}%`,
+                        }"
+                        :title="`Solo: ${rw.solo_count.toLocaleString()}`"
+                      ></div>
+                      <div
+                        class="pdm-bar corun"
+                        :style="{
+                          width: `${Math.max(3, Math.round((rw.corun_count / Math.max(1, rw.solo_count, rw.corun_count)) * 100))}%`,
+                        }"
+                        :title="`并发: ${rw.corun_count.toLocaleString()}`"
+                      ></div>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
+          <div v-else class="empty-note">
+            当前开发板历史记录尚未采集 <code>perf stat</code> 原始硬件计数值。请在多核干扰实验台顶栏勾选
+            <strong>☑ PMU</strong> 后点击「下发实测」，平台将在主计时结束后独立运行
+            <code>perf stat -e cycles,instructions,cache-references,cache-misses,bus-cycles,dTLB-load-misses</code>
+            记录真实计数值；也可点击上方「算术派生比例」查看派生指标。
+          </div>
+        </div>
+
+        <!-- 子视图 2：由原始计数值直接做除法得到的算术派生比例表 -->
+        <div v-else>
           <table class="pmu-hem-tbl">
             <thead>
               <tr>
-                <th>硬件资源监测事件通道 (HEM)</th>
-                <th class="num">单核 Solo 速率</th>
-                <th class="num">后台干扰注入速率</th>
-                <th class="num">多核并发总速率</th>
-                <th style="width: 160px">停顿归因占比</th>
-                <th>包络状态</th>
+                <th>派生计数指标与计算公式</th>
+                <th>统计含义</th>
+                <th class="num">单核 Solo</th>
+                <th class="num">多核并发</th>
+                <th class="num">相对变化 (Δ%)</th>
+                <th style="width: 155px">Solo vs 并发比例条</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="ab in payload.multicore_timing_profile.hem_correlation.authority_bars" :key="ab.channel_id">
-                <td><strong>{{ ab.channel_name }}</strong></td>
-                <td class="num">{{ ab.victim_solo_rate }} <small>{{ ab.unit }}</small></td>
-                <td class="num">{{ ab.stressor_injected_rate }} <small>{{ ab.unit }}</small></td>
-                <td class="num"><strong>{{ ab.combined_corun_rate }}</strong> <small>{{ ab.unit }}</small></td>
-                <td>
-                  <div class="sb-track" style="height: 12px; position: relative">
-                    <div class="sb-fill actual" :style="{ width: `${Math.min(100, ab.contribution_pct * 2)}%` }"></div>
-                  </div>
-                  <small style="font-family: Consolas, monospace; font-weight: 700">{{ ab.contribution_pct }}%</small>
+              <tr v-for="row in payload.pmu_topology.pmu_table" :key="row.event">
+                <td><strong>{{ row.event }}</strong></td>
+                <td>{{ row.target_component }}</td>
+                <td class="num">{{ row.solo }}</td>
+                <td class="num"><strong>{{ row.corun }}</strong></td>
+                <td class="num">
+                  <strong :style="{ color: row.delta_pct > 15 ? '#8c3727' : '#1e293b' }">
+                    {{ row.delta_pct >= 0 ? '+' : '' }}{{ row.delta_pct }}%
+                  </strong>
                 </td>
-                <td><code>{{ ab.status }}</code></td>
+                <td>
+                  <div class="pmu-dual-mini">
+                    <div
+                      class="pdm-bar solo"
+                      :style="{
+                        width: `${Math.max(3, Math.round((row.solo / Math.max(0.001, row.solo, row.corun)) * 100))}%`,
+                      }"
+                    ></div>
+                    <div
+                      class="pdm-bar corun"
+                      :style="{
+                        width: `${Math.max(3, Math.round((row.corun / Math.max(0.001, row.solo, row.corun)) * 100))}%`,
+                      }"
+                    ></div>
+                  </div>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -1242,6 +1323,13 @@ function onPaDutyLeave() {
 .sweet-legend { margin-top: 9px; font-size: 11px; color: #475569; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .hl-tip { color: #166534; font-weight: 700; }
 .empty-note { font-size: 12px; color: #64748b; padding: 14px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 2px; }
+.pmu-src-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 2px; font-size: 11px; font-weight: 700; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; }
+.pmu-src-pill.ok { background: #edf7f2; border-color: #a7d7c5; color: #1f5c48; }
+.pmu-src-pill.warn { background: #fdf6ec; border-color: #e6c99c; color: #8c581c; }
+.pmu-dual-mini { display: flex; flex-direction: column; gap: 3px; background: #f1f5f9; padding: 3px 4px; border-radius: 2px; }
+.pdm-bar { height: 5px; border-radius: 1px; }
+.pdm-bar.solo { background: #3d6b66; }
+.pdm-bar.corun { background: #2b4c7e; }
 
 @media (max-width: 1180px) {
   .fw-grid { grid-template-columns: repeat(2, 1fr); }

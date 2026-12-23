@@ -1012,8 +1012,9 @@ async def get_multi_paper_analysis(
             latest_solo_ms = float(summ.get("solo_mean_ms") or 11.73)
             latest_ovh_ms = float(summ.get("overhead_mean_ms") or 0.14)
             latest_interferers = cfg.get("interferers") or []
-        if latest_pmu_topo is None:
-            latest_pmu_topo = summ.get("pmu_topology") or compute_pmu_resource_topology(
+        run_has_hw_pmu = bool(summ.get("pmu_events") and summ["pmu_events"].get("instructions", 0) > 0)
+        if latest_pmu_topo is None or (run_has_hw_pmu and latest_pmu_topo.get("pmu_mode") != "hardware_perf"):
+            cand_topo = compute_pmu_resource_topology(
                 interferers=cfg.get("interferers") or [],
                 victim_kind=(cfg.get("victim") or {}).get("kind", "sliding_window_2d"),
                 victim_ws_kb=int((cfg.get("victim") or {}).get("working_set_kb", llc_kb)),
@@ -1021,7 +1022,11 @@ async def get_multi_paper_analysis(
                 slowdown_ratio=float(summ.get("slowdown_ratio", 1.0)),
                 pmu_solo=summ.get("pmu_solo_events"),
                 pmu_corun=summ.get("pmu_events"),
+                victim_core_id=max(0, int((cfg.get("victim") or {}).get("core_id") or 0)),
             )
+            cand_topo["source_run_id"] = r.id
+            cand_topo["source_run_name"] = r.name
+            latest_pmu_topo = cand_topo
         corun_vals = [float(pt.get("corun_ms", 0.0)) for pt in rds if pt.get("corun_ms") is not None]
         live_records.append(
             {

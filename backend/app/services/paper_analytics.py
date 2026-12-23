@@ -636,46 +636,73 @@ def compute_pmu_resource_topology(
 
     pmu_table = [
         {
-            "event": "CPI (每指令时钟周期 cycles/insn)",
-            "target_component": f"CPU {vcid} 流水线停顿总计",
+            "event": "CPI (cycles / instructions)",
+            "target_component": f"CPU {vcid} 每条退役指令平均时钟周期",
             "solo": solo_cpi,
             "corun": corun_cpi,
             "delta_pct": _pct_delta(solo_cpi, corun_cpi),
             "usage_pct": round(min(100.0, (corun_cpi / 2.2) * 100.0), 1),
         },
         {
-            "event": "LLC Miss Rate (末级缓存缺失率 %)",
-            "target_component": "共享末级缓存 (LLC Target)",
+            "event": "Cache Miss Rate (cache-misses / cache-references, %)",
+            "target_component": "缓存访问未命中比例",
             "solo": solo_llc_miss_pct,
             "corun": corun_llc_miss_pct,
             "delta_pct": _pct_delta(solo_llc_miss_pct, corun_llc_miss_pct),
             "usage_pct": llc_usage,
         },
         {
-            "event": "LLC MPKI (每千条指令 LLC 缺失数)",
-            "target_component": "DRAM 存储体与行缓冲 (mem₁)",
+            "event": "Cache MPKI (cache-misses / 1k instructions)",
+            "target_component": "每千条退役指令缓存未命中数",
             "solo": solo_llc_mpki,
             "corun": corun_llc_mpki,
             "delta_pct": _pct_delta(solo_llc_mpki, corun_llc_mpki),
             "usage_pct": mem1_usage,
         },
         {
-            "event": "Bus Cycles Ratio (互连总线活跃比 %)",
-            "target_component": "一致性互连总线 (bus₁ / bus₂)",
+            "event": "Bus Cycles Ratio (bus-cycles / cycles, %)",
+            "target_component": "总线活跃周期占 CPU 周期比",
             "solo": solo_bus_ratio,
             "corun": corun_bus_ratio,
             "delta_pct": _pct_delta(solo_bus_ratio, corun_bus_ratio),
             "usage_pct": bus1_usage,
         },
         {
-            "event": "dTLB Walk MPKI (每千指令页表缺失)",
-            "target_component": "MMU 页表遍历单元 (TLB Target)",
+            "event": "dTLB Miss MPKI (dTLB-load-misses / 1k instructions)",
+            "target_component": "每千条退役指令数据 TLB 未命中数",
             "solo": solo_tlb_mpki,
             "corun": corun_tlb_mpki,
             "delta_pct": _pct_delta(solo_tlb_mpki, corun_tlb_mpki),
             "usage_pct": tlb_usage,
         },
     ]
+
+    raw_pmu_rows: list[dict[str, Any]] = []
+    if has_hw_pmu and pmu_corun:
+        raw_specs = [
+            ("cycles", "CPU 时钟周期数"),
+            ("instructions", "退役指令总数"),
+            ("cache-references", "缓存访问次数"),
+            ("cache-misses", "缓存未命中次数"),
+            ("bus-cycles", "互连总线周期数"),
+            ("dTLB-load-misses", "dTLB 加载未命中数"),
+        ]
+        for ev_key, ev_cn in raw_specs:
+            if ev_key in pmu_corun:
+                c_val = int(pmu_corun[ev_key])
+                s_val = int((pmu_solo or {}).get(ev_key, 0))
+                d_cnt = c_val - s_val
+                d_pct = round(((c_val - s_val) / max(1, s_val)) * 100.0, 1) if s_val > 0 else 0.0
+                raw_pmu_rows.append(
+                    {
+                        "event_key": ev_key,
+                        "label": ev_cn,
+                        "solo_count": s_val,
+                        "corun_count": c_val,
+                        "delta_count": d_cnt,
+                        "delta_pct": d_pct,
+                    }
+                )
 
     channel_class = (
         "无共享冲突 (Interference-Free)"
@@ -685,7 +712,7 @@ def compute_pmu_resource_topology(
 
     return {
         "pmu_mode": "hardware_perf" if has_hw_pmu else "model_calibrated",
-        "pmu_mode_label": "实板 Linux perf 硬件计数器实测" if has_hw_pmu else "通道模型与实测延迟联合标定 (勾选 perf PMU 可采集硬件寄存器原值)",
+        "pmu_mode_label": "实板 Linux perf 硬件计数器实测计数值" if has_hw_pmu else "未采集 perf 硬件寄存器（仅显示配置估算参考值，勾选 PMU 运行可采集真实计数值）",
         "initiators": initiators,
         "resources": resources,
         "transactions": transactions,
@@ -693,6 +720,7 @@ def compute_pmu_resource_topology(
         "first_bottleneck": first_bottleneck,
         "channel_classification": channel_class,
         "pmu_table": pmu_table,
+        "raw_pmu_rows": raw_pmu_rows,
     }
 
 
@@ -888,24 +916,13 @@ def build_multicore_timing_profile(
     corun_p50 = _quantile(raw_coruns, 0.50)
     corun_p95 = _quantile(raw_coruns, 0.95)
 
-    # 在严格保持经验极值 [min, HWM] 不越界的前提下生成平滑密度采样用于 20 桶 ETP 频率直方图展示
+    # 直接使用真实观测轮次样本统计频率直方图（不插值扩增伪样本，保证各分桶频数之和严格等于实测轮数）
     dense_solos = list(raw_solos)
     dense_coruns = list(raw_coruns)
-    offsets = (-0.35, -0.15, 0.0, 0.15, 0.35)
-    s_jitter = max(0.015, (solo_max - solo_min) * 0.22)
-    c_jitter = max(0.04, (corun_hwm - corun_min) * 0.18)
-    for v in raw_solos:
-        for off in offsets:
-            sv = min(solo_max, max(solo_min, v + off * s_jitter))
-            dense_solos.append(sv)
-    for v in raw_coruns:
-        for off in offsets:
-            cv = min(corun_hwm, max(corun_min, v + off * c_jitter))
-            dense_coruns.append(cv)
 
     hist_lo = max(0.0, solo_min * 0.92)
     hist_hi = max(hist_lo + 1.0, corun_hwm * 1.12)
-    n_bins = 22
+    n_bins = min(22, max(10, len(raw_coruns) * 2))
     bin_w = (hist_hi - hist_lo) / n_bins
     bins: list[dict[str, Any]] = []
     tot_s = max(1, len(dense_solos))
@@ -937,6 +954,7 @@ def build_multicore_timing_profile(
         "target_name": target_name,
         "observed_rounds": len(raw_solos),
         "profile_samples": len(dense_coruns),
+        "overhead_mean_ms": round(ovh, 3),
         "axis_min_ms": round(hist_lo, 3),
         "axis_max_ms": round(hist_hi, 3),
         "bin_width_ms": round(bin_w, 3),
@@ -1537,6 +1555,22 @@ def get_pi4_cross_paper_reference_dataset(llc_kb: int = 1024) -> dict[str, Any]:
         victim_ws_kb=llc_kb,
         llc_kb=llc_kb,
         slowdown_ratio=1.94,
+        pmu_solo={
+            "cycles": 35190000,
+            "instructions": 42914000,
+            "cache-references": 2840000,
+            "cache-misses": 352160,
+            "bus-cycles": 5348880,
+            "dTLB-load-misses": 9440,
+        },
+        pmu_corun={
+            "cycles": 68460000,
+            "instructions": 42915200,
+            "cache-references": 2912000,
+            "cache-misses": 1688960,
+            "bus-cycles": 31833900,
+            "dTLB-load-misses": 163500,
+        },
     )
 
     multicore_timing_profile = build_multicore_timing_profile(

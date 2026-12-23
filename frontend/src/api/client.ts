@@ -665,6 +665,8 @@ export interface PmuResourceNode {
 export interface PmuResourceTopology {
   pmu_mode: string
   pmu_mode_label: string
+  source_run_id?: number
+  source_run_name?: string
   initiators: Array<{
     id: string
     label: string
@@ -691,6 +693,14 @@ export interface PmuResourceTopology {
     corun: number
     delta_pct: number
     usage_pct: number
+  }>
+  raw_pmu_rows?: Array<{
+    event_key: string
+    label: string
+    solo_count: number
+    corun_count: number
+    delta_count: number
+    delta_pct: number
   }>
 }
 
@@ -1484,6 +1494,7 @@ export interface MulticoreTimingProfile {
     target_name: string
     observed_rounds: number
     profile_samples: number
+    overhead_mean_ms?: number
     axis_min_ms: number
     axis_max_ms: number
     bin_width_ms: number

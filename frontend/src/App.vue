@@ -228,14 +228,14 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
     label: '结果与多板',
     icon: 'chart',
     to: { path: '/contention', query: { tab: 'analytics', layer: 'wcet_timing' } },
-    summary: '耗时分布与 WCET、PMU 硬件性能计数与瓶颈归因、历史数据图表与多板协同测试',
+    summary: '执行耗时分布、PMU 性能计数、历史数据图表与多板协同测试',
     match: () =>
       route.path === '/contention' &&
       ['analytics', 'workbook', 'multiboard'].includes(String(route.query.tab || '')),
     children: [
       {
         id: 'analytics',
-        label: '耗时分布与 WCET',
+        label: '执行耗时分布',
         to: { path: '/contention', query: { tab: 'analytics', layer: 'wcet_timing' } },
         match: () =>
           route.path === '/contention' &&
@@ -244,7 +244,7 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
       },
       {
         id: 'pmu_analytics',
-        label: 'PMU 性能计数与归因',
+        label: 'PMU 性能计数',
         to: { path: '/contention', query: { tab: 'analytics', layer: 'pmu_attribution' } },
         match: () =>
           route.path === '/contention' &&

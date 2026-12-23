@@ -104,7 +104,7 @@ const equivalentCommand = computed(() => {
       `./cli/lab-ctl --offline gen-c --rounds ${props.rounds} --victim ${victimFlagStr.value} ${coreFlagsStr.value} | \\\n` +
       `  ssh ${hostTarget} "cat > /dev/shm/muco_runner.c && gcc -O2 -std=c11 -pthread /dev/shm/muco_runner.c -o /dev/shm/muco_runner"\n` +
       `# 2) 绑定 CPU 0..${Math.max(1, activeMaxCore)} 执行 Solo -> Idle-BG -> Co-Run 配对计时与 Core 0 PMU 硬件事件采样\n` +
-      `ssh ${hostTarget} "taskset -c 0-${Math.max(1, activeMaxCore)} /dev/shm/muco_runner && perf stat -C 0 -x, -e cycles,instructions,cache-references,cache-misses,bus-cycles,dTLB-load-misses /dev/shm/muco_runner --pmu-corun"`
+      `ssh ${hostTarget} "taskset -c 0-${Math.max(1, activeMaxCore)} /dev/shm/muco_runner && perf stat -i -x, -e cycles,instructions,cache-references,cache-misses,bus-cycles,dTLB-load-misses /dev/shm/muco_runner --pmu-corun"`
     )
   }
   const cliInner = `run --board ${bid} --rounds ${props.rounds}${pmuFlag} --victim ${victimFlagStr.value} ${coreFlagsStr.value}`

@@ -46,16 +46,16 @@ const visualEntryCards = [
   },
   {
     key: 'analytics',
-    title: '耗时分布与 WCET',
-    tag: '实时时限与分位',
-    desc: '查看单核/并发执行时间分布、实测最坏耗时 WCET 与截止时限余量',
+    title: '执行耗时分布',
+    tag: '直方图与分位统计',
+    desc: '查看单核与多核并发执行耗时直方图、分位箱线图与实测最大耗时',
     to: { path: '/contention', query: { tab: 'analytics', layer: 'wcet_timing' } },
   },
   {
     key: 'pmu',
-    title: 'PMU 性能计数与归因',
-    tag: '硬件事件与争用瓶颈',
-    desc: '查看 Linux perf PMU 硬件性能计数器、事件速率归因与共享存储争用路径',
+    title: 'PMU 性能计数',
+    tag: '硬件事件计数值',
+    desc: '查看 Linux perf 采集的单核与多核并发硬件事件计数值及算术派生比例',
     to: { path: '/contention', query: { tab: 'analytics', layer: 'pmu_attribution' } },
   },
   {

@@ -687,7 +687,7 @@ const SUB_TAB_DISPLAY_TITLE: Record<StudioTabKey, string> = {
   batch: '批量干扰测试',
   autotune: '最坏干扰搜索与程序库',
   multiboard: '多板协同测试',
-  analytics: '耗时分布与 WCET',
+  analytics: '执行耗时分布',
   workbook: '历史数据与图表',
   cli: '板端命令行',
 }
@@ -5134,7 +5134,7 @@ function exportSelectedCsv() {
       <div v-else class="dpt-subtab-badge">
         <strong>{{
           studioTab === 'analytics' && route.query.layer === 'pmu_attribution'
-            ? 'PMU 性能计数与归因'
+            ? 'PMU 性能计数'
             : SUB_TAB_DISPLAY_TITLE[studioTab]
         }}</strong>
       </div>
@@ -5383,8 +5383,8 @@ function exportSelectedCsv() {
                   </div>
                 </div>
 
-                <div class="smbn-col" :title="`出现在第 ${rtArchSummary.wcetRound} 轮`">
-                  <span class="smbn-lbl">实测最坏 WCET</span>
+                <div class="smbn-col" :title="`出现在第 ${rtArchSummary.wcetRound} 轮（实测观测极大值）`">
+                  <span class="smbn-lbl">实测最大耗时 T<sub>max</sub></span>
                   <div class="smbn-val warn">
                     {{ rtArchSummary.wcetObs }}<small>ms</small>
                     <em class="smbn-sub warn">{{ rtArchSummary.wcetSlowdown }}×</em>
@@ -5535,7 +5535,7 @@ function exportSelectedCsv() {
                     </g>
                     <g v-if="singleRunEtpSvg.hwmInView">
                       <line :x1="singleRunEtpSvg.hwmX" :y1="singleRunEtpSvg.padT - 2" :x2="singleRunEtpSvg.hwmX" :y2="singleRunEtpSvg.padT + singleRunEtpSvg.innerH" stroke="#b8624b" stroke-width="1.6" />
-                      <text :x="singleRunEtpSvg.hwmX - 4" :y="singleRunEtpSvg.padT - 5" text-anchor="end" font-size="9" fill="#9e4736" font-weight="700" font-family="Consolas, monospace">WCET {{ singleRunEtpSvg.cHwm }}ms</text>
+                      <text :x="singleRunEtpSvg.hwmX - 4" :y="singleRunEtpSvg.padT - 5" text-anchor="end" font-size="9" fill="#9e4736" font-weight="700" font-family="Consolas, monospace">Max {{ singleRunEtpSvg.cHwm }}ms</text>
                     </g>
                     <rect
                       v-if="cursorAMs !== null && cursorBMs !== null"
@@ -5628,7 +5628,7 @@ function exportSelectedCsv() {
                     >
                       <div class="sdl-meta">
                         <span>{{ row.name }}</span>
-                        <code>WCET {{ row.hwmMs }}ms ({{ row.hwmIf }}×) · ΔT +{{ row.netMs }}ms</code>
+                        <code>Max {{ row.hwmMs }}ms ({{ row.hwmIf }}×) · ΔT +{{ row.netMs }}ms</code>
                       </div>
                       <div class="bar-track">
                         <div class="seg solo" :style="{ width: `${row.wSoloPct}%` }"></div>
@@ -5691,7 +5691,7 @@ function exportSelectedCsv() {
                   >
                     <td>
                       <strong>R{{ pt.round }}</strong>
-                      <span v-if="pt.round === rtArchSummary.wcetRound" class="sl-inline-mark warn">★WCET</span>
+                      <span v-if="pt.round === rtArchSummary.wcetRound" class="sl-inline-mark warn">★最大</span>
                       <span
                         v-else-if="selectedRun.metrics.summary?.dropped_round_numbers?.includes(pt.round)"
                         class="sl-inline-mark"
@@ -5726,7 +5726,7 @@ function exportSelectedCsv() {
                     <th>实验方案</th>
                     <th class="num">单核 T<sub>solo</sub></th>
                     <th class="num">并发均值</th>
-                    <th class="num">实测最坏 WCET</th>
+                    <th class="num">实测最大耗时</th>
                     <th class="num">净争用增幅</th>
                     <th>判定</th>
                     <th style="width: 28px"></th>

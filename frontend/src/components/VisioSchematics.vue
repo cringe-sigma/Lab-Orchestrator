@@ -221,7 +221,7 @@ const activeSavedCoreCount = computed(() => props.savedCores.filter((c) => c.ena
 
         <rect x="206" y="34" width="62" height="38" rx="5" class="vf-node-solid" />
         <text x="237" y="51" text-anchor="middle" class="vf-title-inv">综合耗时</text>
-        <text x="237" y="64" text-anchor="middle" class="vf-sub-inv">+PMU归因</text>
+        <text x="237" y="64" text-anchor="middle" class="vf-sub-inv">+PMU计数</text>
       </g>
 
       <!-- 6. 多轮循环稳态统计方案：预热 -> 多轮交替回环 (×12轮) -> P95/最坏边界 -->
@@ -520,7 +520,7 @@ const activeSavedCoreCount = computed(() => props.savedCores.filter((c) => c.ena
         <rect x="82" y="64" width="46" height="7" rx="3.5" class="vf-dot-inv" />
         <rect x="164" y="22" width="70" height="54" rx="5" class="vf-node-solid" />
         <text x="199" y="44" text-anchor="middle" class="vf-title-inv">PMU 计数</text>
-        <text x="199" y="60" text-anchor="middle" class="vf-sub-inv">瓶颈归因</text>
+        <text x="199" y="60" text-anchor="middle" class="vf-sub-inv">事件对比</text>
       </g>
 
       <g v-else-if="variant === 'multiboard'">
@@ -543,7 +543,7 @@ const activeSavedCoreCount = computed(() => props.savedCores.filter((c) => c.ena
         <path d="M 42 76 Q 58 26, 74 76" class="vf-curve-tint" />
         <path d="M 112 76 Q 146 22, 188 76" class="vf-curve-solid" />
         <line x1="196" y1="20" x2="196" y2="76" class="vf-rule-dash" />
-        <text x="196" y="16" text-anchor="middle" class="vf-loop-lbl">WCET</text>
+        <text x="196" y="16" text-anchor="middle" class="vf-loop-lbl">Max</text>
       </g>
     </template>
   </svg>

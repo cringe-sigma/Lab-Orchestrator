@@ -7,7 +7,7 @@ const props = defineProps<{
   boardTitle?: string
 }>()
 
-type PinnableTimingPane = 'etp' | 'boxplot' | 'swimlane' | 'aggregate' | 'hem'
+type PinnableTimingPane = 'etp' | 'boxplot' | 'aggregate' | 'swimlane'
 type ViewerMode = PinnableTimingPane | 'split'
 const activeSection = ref<ViewerMode>('etp')
 const splitRightTab = ref<'etp' | 'aggregate' | 'boxplot'>('etp')
@@ -17,11 +17,10 @@ const showGridLines = ref(true)
 const showRefMarkers = ref(true)
 
 const TIMING_PANE_META: Array<{ key: PinnableTimingPane; label: string; tip: string }> = [
-  { key: 'etp', label: 'WCET 耗时分布', tip: '单核隔离基线 T_solo 与多核并发争用 T_corun 耗时直方/密度/CDF 分布及双游标测距' },
-  { key: 'boxplot', label: '多场景时限箱线图', tip: '各争用场景 [Min, Q1, P50, Q3, P95, ◆WCET_obs] 分位箱线与截止时限 D_max 余量对比' },
-  { key: 'swimlane', label: '多核时序与总线轨', tip: '多核同步执行时间线泳道与共享互连总线/LLC 瞬时负载饱和度轨迹' },
-  { key: 'aggregate', label: '阶段阻塞分解', tip: '被测任务各执行阶段与共享存储通道阻塞的层级聚合冰柱图及 HWM 贡献权重' },
-  { key: 'hem', label: '硬件事件归因 (HEM)', tip: '硬件性能事件注入速率与实测最坏减速比相关性回归归因 (R²)' },
+  { key: 'etp', label: '耗时频率与累积分布', tip: '单核基线 T_solo 与多核并发 T_corun 实测耗时直方图、密度与累积分布 CDF 及双游标测距' },
+  { key: 'boxplot', label: '多场景分位箱线图', tip: '各实测场景 [Min, Q1, P50, Q3, P95, ◆Max] 分位数箱线与参考预算线对比' },
+  { key: 'aggregate', label: '三相实测耗时构成', tip: '基于三相配对实测拆分 T_max = 单核基线 T_solo + 同步开销 O_sync + 并发净增均值 ΔT_net + 尾部波动 ΔT_tail' },
+  { key: 'swimlane', label: '三相配对时间线', tip: 'Phase A 单核基线 → Phase B 空转开销校准 → Phase C 多核并发实测时长对照轨' },
 ]
 
 const pinnedPanes = ref<PinnableTimingPane[]>([])
@@ -469,145 +468,87 @@ const focusedAggId = ref<string>('root_uut')
 
 const aggregateNodes = computed<AggregateNode[]>(() => {
   const h = etp.value
-  const totalHwm = Math.max(0.1, h.corun_hwm_ms)
-  const soloCompute = Math.min(totalHwm * 0.85, h.solo_mean_ms)
-  const meanStall = Math.max(0.05, h.corun_mean_ms - soloCompute)
-  const tailSpread = Math.max(0.04, totalHwm - h.corun_mean_ms)
-
-  const auth = props.profile.hem_correlation?.authority_bars || []
-  const sumContrib = Math.max(1, auth.reduce((s, a) => s + (a.contribution_pct || 25), 0))
+  const totalMax = Math.max(0.1, h.corun_hwm_ms)
+  const soloMs = Math.min(totalMax, Math.max(0.01, h.solo_mean_ms))
+  const rawOvh = Math.max(0, Number(h.overhead_mean_ms || 0))
+  const syncOvhMs = Math.min(Math.max(0, totalMax - soloMs), rawOvh)
+  const meanNetMs = Math.max(0, Math.min(totalMax - soloMs - syncOvhMs, h.corun_mean_ms - soloMs - syncOvhMs))
+  const tailMs = Math.max(0, totalMax - soloMs - syncOvhMs - meanNetMs)
 
   const nodes: AggregateNode[] = [
     {
       id: 'root_uut',
       parentId: null,
       depth: 0,
-      name: `${h.target_name} // root_invocation()`,
-      category: '受测根任务总包络 (HWM)',
-      durMs: Number(totalHwm.toFixed(3)),
+      name: `${h.target_name} // T_max`,
+      category: `实测单轮最大总耗时 T_max (${h.observed_rounds} 轮观测极大值)`,
+      durMs: Number(totalMax.toFixed(3)),
       sharePct: 100,
-      stallPct: Number((((totalHwm - soloCompute) / totalHwm) * 100).toFixed(1)),
+      stallPct: Number((((totalMax - soloMs) / totalMax) * 100).toFixed(1)),
       startMs: 0,
       color: '#344963',
-      note: '完整单次受测调用高水位总耗时包络',
+      note: 'T_max = T_solo + O_sync + ΔT_net + ΔT_tail（全部由三相配对实测直接相减所得，无模型估算拆分）',
     },
     {
       id: 'grp_compute',
       parentId: 'root_uut',
       depth: 1,
-      name: 'compute_core_pipeline()',
-      category: '有效指令与本地缓存命中',
-      durMs: Number(soloCompute.toFixed(3)),
-      sharePct: Number(((soloCompute / totalHwm) * 100).toFixed(1)),
+      name: 'Phase A // T_solo',
+      category: '单核基线均值 (T_solo)',
+      durMs: Number(soloMs.toFixed(3)),
+      sharePct: Number(((soloMs / totalMax) * 100).toFixed(1)),
       stallPct: 0,
       startMs: 0,
       color: '#3d6b66',
-      note: '单核隔离基线计算与 L1D/寄存器窗口推进耗时',
-    },
-    {
-      id: 'grp_contention',
-      parentId: 'root_uut',
-      depth: 1,
-      name: 'shared_mem_contention_stall()',
-      category: '跨核共享存储争用阻塞 ΔT',
-      durMs: Number(meanStall.toFixed(3)),
-      sharePct: Number(((meanStall / totalHwm) * 100).toFixed(1)),
-      stallPct: 100,
-      startMs: soloCompute,
-      color: '#2b4c7e',
-      note: '由后台干扰守护引发的 LLC/DRAM/Bus/TLB 净排队停顿',
-    },
-    {
-      id: 'grp_tail',
-      parentId: 'root_uut',
-      depth: 1,
-      name: 'worst_case_tail_and_sync()',
-      category: '最坏尾部抖动与屏障开销',
-      durMs: Number(tailSpread.toFixed(3)),
-      sharePct: Number(((tailSpread / totalHwm) * 100).toFixed(1)),
-      stallPct: 100,
-      startMs: soloCompute + meanStall,
-      color: '#7f3b36',
-      note: 'HWM 相对均值的尾部脉冲展宽与同步屏障边界',
-    },
-    // Depth 2 under compute
-    {
-      id: 'leaf_alu_l1',
-      parentId: 'grp_compute',
-      depth: 2,
-      name: 'inner_window_alu_l1d()',
-      category: 'L1D 命中与算术流水',
-      durMs: Number((soloCompute * 0.62).toFixed(3)),
-      sharePct: Number((((soloCompute * 0.62) / totalHwm) * 100).toFixed(1)),
-      stallPct: 0,
-      startMs: 0,
-      color: '#487872',
-      note: '核心内私有 L1 缓存命中计算段',
-    },
-    {
-      id: 'leaf_solo_llc',
-      parentId: 'grp_compute',
-      depth: 2,
-      name: 'working_set_llc_fetch()',
-      category: '基线工作集缓存装填',
-      durMs: Number((soloCompute * 0.38).toFixed(3)),
-      sharePct: Number((((soloCompute * 0.38) / totalHwm) * 100).toFixed(1)),
-      stallPct: 0,
-      startMs: soloCompute * 0.62,
-      color: '#57857f',
-      note: '单核基线工作集常规装填耗时',
+      note: 'Phase A 后台核静默时测得的被测程序单独运行平均耗时',
     },
   ]
 
-  let cursor = soloCompute
-  const chPalette = ['#2b4c7e', '#436891', '#5c5b80', '#7a6248']
-  if (auth.length > 0) {
-    auth.forEach((ab, idx) => {
-      const ratio = (ab.contribution_pct || 25) / sumContrib
-      const dMs = meanStall * ratio
-      nodes.push({
-        id: `leaf_ch_${ab.channel_id || idx}`,
-        parentId: 'grp_contention',
-        depth: 2,
-        name: `${ab.channel_id || 'ch'}_stall()`,
-        category: ab.channel_name,
-        durMs: Number(dMs.toFixed(3)),
-        sharePct: Number(((dMs / totalHwm) * 100).toFixed(1)),
-        stallPct: 100,
-        startMs: cursor,
-        color: chPalette[idx % chPalette.length],
-        note: `注入速率 ${ab.stressor_injected_rate} ${ab.unit} (贡献占争用停顿 ${ab.contribution_pct}%)`,
-      })
-      cursor += dMs
-    })
-  } else {
+  let cursor = soloMs
+  if (syncOvhMs > 0.001) {
     nodes.push({
-      id: 'leaf_ch_llc',
-      parentId: 'grp_contention',
-      depth: 2,
-      name: 'llc_and_mc_queue_stall()',
-      category: '共享 LLC 与主存队列阻塞',
-      durMs: Number(meanStall.toFixed(3)),
-      sharePct: Number(((meanStall / totalHwm) * 100).toFixed(1)),
+      id: 'grp_sync',
+      parentId: 'root_uut',
+      depth: 1,
+      name: 'Phase B − A // O_sync',
+      category: '多线程空转同步开销 (O_sync)',
+      durMs: Number(syncOvhMs.toFixed(3)),
+      sharePct: Number(((syncOvhMs / totalMax) * 100).toFixed(1)),
       stallPct: 100,
       startMs: cursor,
-      color: '#2b4c7e',
-      note: '共享末级缓存缺失与内存控制器排队',
+      color: '#6b7c8f',
+      note: 'Phase B 后台线程驻留空转与 Phase A 单核基线之差（剥离线程唤醒与屏障同步开销）',
     })
+    cursor += syncOvhMs
   }
 
   nodes.push({
-    id: 'leaf_tail_burst',
-    parentId: 'grp_tail',
-    depth: 2,
-    name: 'mc_arbitration_tail_spike()',
-    category: '总线仲裁高水位脉冲',
-    durMs: Number(tailSpread.toFixed(3)),
-    sharePct: Number(((tailSpread / totalHwm) * 100).toFixed(1)),
+    id: 'grp_contention',
+    parentId: 'root_uut',
+    depth: 1,
+    name: 'Phase C − B // ΔT_net',
+    category: '多核并发净增延迟均值 (ΔT_net)',
+    durMs: Number(meanNetMs.toFixed(3)),
+    sharePct: Number(((meanNetMs / totalMax) * 100).toFixed(1)),
     stallPct: 100,
-    startMs: soloCompute + meanStall,
-    color: '#8c4640',
-    note: '多核突发同相重叠引发的最坏尾部延迟 (HWM - Mean)',
+    startMs: cursor,
+    color: '#2b4c7e',
+    note: 'Phase C 多核并发平均耗时扣除单核基线与同步开销后的实测净增延迟均值',
+  })
+  cursor += meanNetMs
+
+  nodes.push({
+    id: 'grp_tail',
+    parentId: 'root_uut',
+    depth: 1,
+    name: 'T_max − T_mean // ΔT_tail',
+    category: '多轮最大耗时尾部波动 (ΔT_tail)',
+    durMs: Number(tailMs.toFixed(3)),
+    sharePct: Number(((tailMs / totalMax) * 100).toFixed(1)),
+    stallPct: 100,
+    startMs: cursor,
+    color: '#7f3b36',
+    note: '实测最大单轮耗时 T_max 超出多核并发均值 T_corun_mean 的尾部样本离散增量',
   })
 
   return nodes
@@ -615,7 +556,7 @@ const aggregateNodes = computed<AggregateNode[]>(() => {
 
 const icicleSvg = computed(() => {
   const W = 640
-  const rowH = 38
+  const rowH = 42
   const padL = 10
   const padR = 10
   const padT = 10
@@ -633,7 +574,7 @@ const icicleSvg = computed(() => {
     const e = Math.min(winStart + winDur, n.startMs + n.durMs)
     const x = padL + ((s - winStart) / winDur) * innerW
     const w = Math.max(2, ((e - s) / winDur) * innerW - 1.5)
-    const y = padT + n.depth * (rowH + 4)
+    const y = padT + n.depth * (rowH + 6)
     return {
       ...n,
       x,
@@ -644,7 +585,7 @@ const icicleSvg = computed(() => {
     }
   })
 
-  return { W, H: padT + 3 * (rowH + 4) + 8, rects, root }
+  return { W, H: padT + 2 * (rowH + 6) + 8, rects, root }
 })
 
 // ===== 03. 多场景箱线图与 HWM 包络 SVG (带二维十字准星 X=ms, Y=场景分位) =====
@@ -990,193 +931,52 @@ const tlCaliperDelta = computed(() => {
   return { a: tlCursorA.value, b: tlCursorB.value, deltaMs: diff.toFixed(2) }
 })
 
-// ===== 05. HEM 事件速率 vs HWM 减速比相关性散点回归 SVG (带二维十字准星) =====
-const hemHoverX = ref<number | null>(null)
-const hemHoverSvgY = ref<number | null>(null)
-
-const hemSvg = computed(() => {
-  const hc = props.profile.hem_correlation
-  const W = 450
-  const H = 225
-  const padL = 46
-  const padR = 18
-  const padT = 18
-  const padB = 34
-  const innerW = W - padL - padR
-  const innerH = H - padT - padB
-
-  const xs = hc.points.map((p) => p.hem_rate_kev_ms)
-  const ys = hc.points.map((p) => p.hwm_if)
-  const minX = 0
-  const maxX = Math.max(135, ...xs) * 1.08
-  const minY = 0.92
-  const maxY = Math.max(2.1, ...ys) * 1.1
-
-  const xOf = (v: number) => padL + ((v - minX) / (maxX - minX)) * innerW
-  const yOf = (v: number) => padT + innerH - ((v - minY) / (maxY - minY)) * innerH
-
-  const reg = hc.regression
-  const xStart = minX + 8
-  const xEnd = Math.min(maxX * 0.96, reg.saturation_knee_kev_ms * 1.12)
-  const yStart = Math.max(minY, Math.min(maxY, reg.slope * xStart + reg.intercept))
-  const yEnd = Math.max(minY, Math.min(maxY, reg.slope * xEnd + reg.intercept))
-
-  const xTicks = [0, 0.25, 0.5, 0.75, 1.0].map((r) => {
-    const v = minX + r * (maxX - minX)
-    return { x: xOf(v), label: v.toFixed(0) }
-  })
-  const yTicks = [0, 0.33, 0.66, 1.0].map((r) => {
-    const v = minY + r * (maxY - minY)
-    return { y: yOf(v), label: `${v.toFixed(2)}×` }
-  })
-
-  const dots = hc.points.map((pt) => ({
-    ...pt,
-    cx: xOf(pt.hem_rate_kev_ms),
-    cy: yOf(pt.hwm_if),
-    color:
-      pt.channel_tag === 'SOLO'
-        ? '#3d6b66'
-        : pt.channel_tag.includes('COUPLED')
-          ? '#7f3b36'
-          : pt.active_cores >= 2
-            ? '#2b4c7e'
-            : '#876240',
-  }))
-
-  let crosshair: null | {
-    cx: number
-    cy: number
-    xLabel: string
-    yLabel: string
-    subLabel: string
-    color: string
-    boxX: number
-    boxY: number
-    boxW: number
-    boxH: number
-  } = null
-
-  if (hemHoverX.value !== null) {
-    const rawCx = xOf(hemHoverX.value)
-    const rawCy = hemHoverSvgY.value ?? padT + innerH / 2
-    let snappedDot: (typeof dots)[number] | null = null
-    let bestD = 18
-    for (const d of dots) {
-      const dist = Math.hypot(d.cx - rawCx, d.cy - rawCy)
-      if (dist < bestD) {
-        bestD = dist
-        snappedDot = d
-      }
-    }
-    const xVal = snappedDot ? snappedDot.hem_rate_kev_ms : hemHoverX.value
-    const clampedXForReg = Math.min(xEnd, Math.max(0, xVal))
-    const regYVal = Math.max(minY, Math.min(maxY, reg.slope * clampedXForReg + reg.intercept))
-    const yVal = snappedDot ? snappedDot.hwm_if : regYVal
-    const cx = xOf(xVal)
-    const cy = yOf(yVal)
-    const boxW = 166
-    const boxH = 44
-    const boxX = cx + 10 + boxW > W - padR ? Math.max(padL + 4, cx - boxW - 10) : cx + 10
-    const boxY = Math.min(padT + innerH - boxH - 4, Math.max(padT + 4, cy - boxH / 2))
-    crosshair = {
-      cx,
-      cy,
-      xLabel: `${xVal.toFixed(1)} kEv/ms`,
-      yLabel: `${yVal.toFixed(2)}×`,
-      subLabel: snappedDot ? snappedDot.label.slice(0, 18) : '回归拟合曲线 Y(X)',
-      color: snappedDot ? snappedDot.color : '#2b4c7e',
-      boxX,
-      boxY,
-      boxW,
-      boxH,
-    }
-  }
-
-  return {
-    W,
-    H,
-    padL,
-    padR,
-    padT,
-    padB,
-    innerW,
-    innerH,
-    minX,
-    maxX,
-    dots,
-    regLine: { x1: xOf(xStart), y1: yOf(yStart), x2: xOf(xEnd), y2: yOf(yEnd) },
-    kneeX: xOf(reg.saturation_knee_kev_ms),
-    xTicks,
-    yTicks,
-    crosshair,
-  }
-})
-
-function onHemMove(ev: MouseEvent) {
-  const svg = ev.currentTarget as SVGSVGElement
-  const rect = svg.getBoundingClientRect()
-  if (!rect.width || !rect.height) return
-  const vx = ((ev.clientX - rect.left) / rect.width) * hemSvg.value.W
-  const vy = ((ev.clientY - rect.top) / rect.height) * hemSvg.value.H
-  const rx = (vx - hemSvg.value.padL) / hemSvg.value.innerW
-  if (rx < 0 || rx > 1) {
-    hemHoverX.value = null
-    hemHoverSvgY.value = null
-    return
-  }
-  hemHoverX.value = hemSvg.value.minX + rx * (hemSvg.value.maxX - hemSvg.value.minX)
-  hemHoverSvgY.value = vy
-}
-
-function onHemLeave() {
-  hemHoverX.value = null
-  hemHoverSvgY.value = null
-}
-
 // 全屏放大检视弹窗
 const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(null)
 </script>
 
 <template>
   <div class="mc-viewer">
-    <!-- 顶部六格嵌入式实时性 (T_solo / WCET_obs / Deadline D_max / Slack) 与微架构遥测栏 -->
+    <!-- 顶部六格实测执行耗时统计（T_solo / T_corun / 实测最大耗时 T_max / 参考预算线） -->
     <div class="inst-telemetry-bar">
       <div class="it-cell wide">
-        <span class="it-lbl">受测实时任务与硬件平台</span>
+        <span class="it-lbl">受测程序与硬件平台</span>
         <strong class="it-val">{{ etp.target_name }}</strong>
-        <small class="it-sub">{{ boardTitle || 'ARM64 多核处理器平台' }}</small>
+        <small class="it-sub">{{ boardTitle || 'ARM64 多核处理器平台' }} · {{ etp.observed_rounds }} 轮实测样本</small>
       </div>
       <div class="it-cell">
-        <span class="it-lbl">① 单核隔离基线 (T<sub>solo</sub>)</span>
+        <span class="it-lbl">① 单核基线均值 (T<sub>solo</sub>)</span>
         <strong class="it-val">{{ etp.solo_mean_ms.toFixed(2) }} <small>ms</small></strong>
-        <small class="it-sub">无争用范围: {{ etp.solo_min_ms.toFixed(1) }}~{{ etp.solo_hwm_ms.toFixed(1) }} ms</small>
+        <small class="it-sub">实测范围: {{ etp.solo_min_ms.toFixed(1) }}~{{ etp.solo_hwm_ms.toFixed(1) }} ms</small>
       </div>
       <div class="it-cell">
-        <span class="it-lbl">② 多核并发耗时 (T<sub>corun</sub>)</span>
+        <span class="it-lbl">② 多核并发均值 (T<sub>corun</sub>)</span>
         <strong class="it-val">{{ etp.corun_mean_ms.toFixed(2) }} <small>ms</small></strong>
         <small class="it-sub">P50: {{ etp.corun_p50_ms.toFixed(1) }} ms · P95: {{ etp.corun_p95_ms.toFixed(1) }} ms</small>
       </div>
-      <div class="it-cell hwm">
-        <span class="it-lbl">③ 实测最坏耗时 (WCET<sub>obs</sub>)</span>
+      <div
+        class="it-cell hwm"
+        title="当前采样轮次内观测到的单轮最大耗时（经验观测极大值，非理论静态 WCET 上界）"
+      >
+        <span class="it-lbl">③ 实测最大耗时 (T<sub>max</sub>)</span>
         <strong class="it-val">{{ etp.corun_hwm_ms.toFixed(2) }} <small>ms</small></strong>
         <small class="it-sub">
-          最坏减速 <strong>{{ etp.hwm_slowdown_if.toFixed(2) }}×</strong> · 抖动 {{ Math.max(0, etp.corun_hwm_ms - etp.corun_min_ms).toFixed(1) }}ms
+          最大减速 <strong>{{ etp.hwm_slowdown_if.toFixed(2) }}×</strong> · 极差 {{ Math.max(0, etp.corun_hwm_ms - etp.corun_min_ms).toFixed(1) }}ms
         </small>
       </div>
       <div class="it-cell">
-        <span class="it-lbl">④ 实时截止时限设定 (D<sub>max</sub>)</span>
+        <span class="it-lbl">④ 参考预算标线 (D<sub>ref</sub>)</span>
         <div class="b-slider-row">
           <input type="range" min="1.2" max="3.8" step="0.05" v-model.number="budgetMult" />
           <strong>{{ budgetMs.toFixed(1) }}ms</strong>
         </div>
-        <small class="it-sub">控制周期预算: {{ budgetMult.toFixed(2) }}× T<sub>solo</sub></small>
+        <small class="it-sub">对比阈值: {{ budgetMult.toFixed(2) }}× T<sub>solo</sub></small>
       </div>
       <div class="it-cell verdict" :class="budgetPassed ? 'pass' : 'fail'">
-        <span class="it-lbl">⑤ 时限可调度性判定 (Slack)</span>
-        <strong class="it-val">{{ budgetPassed ? 'DEADLINE MET' : 'DEADLINE MISS' }}</strong>
+        <span class="it-lbl">⑤ 实测样本超限比对</span>
+        <strong class="it-val">{{ budgetPassed ? '未超参考线' : '超出参考线' }}</strong>
         <small class="it-sub">
-          余量 {{ safetySlackMs >= 0 ? `+${safetySlackMs.toFixed(2)}` : safetySlackMs.toFixed(2) }} ms ({{ safetySlackPct }}%)
+          差值 {{ safetySlackMs >= 0 ? `+${safetySlackMs.toFixed(2)}` : safetySlackMs.toFixed(2) }} ms ({{ safetySlackPct }}%)
         </small>
       </div>
     </div>
@@ -1232,7 +1032,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
           {{ isPanePinned(activeSection) ? '📌 已固定对照' : '⊕ 固定当前图' }}
         </button>
         <label class="vn-chk"><input type="checkbox" v-model="showGridLines" /> 网格线</label>
-        <label class="vn-chk" title="显示或隐藏 T_solo 基线、实测 WCET_obs 上界与 D_max 实时截止时限标线"><input type="checkbox" v-model="showRefMarkers" /> 时限标线</label>
+        <label class="vn-chk" title="显示或隐藏 T_solo 基线、实测最大耗时 T_max 与参考预算标线"><input type="checkbox" v-model="showRefMarkers" /> 参考标线</label>
       </div>
     </div>
 
@@ -1243,19 +1043,19 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
       <!-- 左窗格：实测实验场景对比表 -->
       <div class="docked-pane left-table-pane">
         <div class="dock-titlebar">
-          <span class="dt-title">微架构争用场景与实测 WCET 对比表</span>
-          <span class="dt-hint rvs-info-dot" data-hover-tip="勾选左侧复选框可在右图同时叠绘多条分布曲线，对比不同共享存储通道对实时任务 WCET 的右移影响。">操作提示</span>
+          <span class="dt-title">多场景实测耗时分位与最大耗时对比表</span>
+          <span class="dt-hint rvs-info-dot" data-hover-tip="勾选左侧复选框可在右图同时叠绘多条经验耗时分布曲线，对比不同并发配置下的耗时偏移。">操作提示</span>
         </div>
         <div class="dock-table-scroll">
           <table class="rvs-data-tbl">
             <thead>
               <tr>
                 <th class="w-chk">叠绘</th>
-                <th>争用场景 / 微架构通道</th>
+                <th>测试场景 / 并发配置</th>
                 <th class="num">并发均值 (ms)</th>
-                <th class="num">WCET<sub>obs</sub> (ms)</th>
-                <th class="num">净阻塞 ΔT%</th>
-                <th class="num">最坏减速</th>
+                <th class="num">实测最大 (ms)</th>
+                <th class="num">净延迟 ΔT%</th>
+                <th class="num">最大减速</th>
               </tr>
             </thead>
             <tbody>
@@ -1393,9 +1193,9 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
           </div>
 
           <div class="etp-plain-legend">
-            <span><i class="epl-dot solo"></i><strong>绿色</strong> = 单核隔离基线分布 (T<sub>solo</sub>)</span>
-            <span><i class="epl-dot corun"></i><strong>蓝色</strong> = 多核共享存储争用耗时分布 (T<sub>corun</sub>)</span>
-            <span><i class="epl-line max"></i><strong>红实线</strong> = 实测 WCET<sub>obs</sub> ({{ etp.corun_hwm_ms.toFixed(2) }}ms) · <strong>蓝虚线</strong> = 截止时限 D<sub>max</sub> ({{ budgetMs.toFixed(1) }}ms)</span>
+            <span><i class="epl-dot solo"></i><strong>绿色</strong> = 单核基线分布 (T<sub>solo</sub>)</span>
+            <span><i class="epl-dot corun"></i><strong>蓝色</strong> = 多核并发耗时分布 (T<sub>corun</sub>)</span>
+            <span><i class="epl-line max"></i><strong>红实线</strong> = 实测最大耗时 T<sub>max</sub> ({{ etp.corun_hwm_ms.toFixed(2) }}ms) · <strong>蓝虚线</strong> = 参考预算 D<sub>ref</sub> ({{ budgetMs.toFixed(1) }}ms)</span>
           </div>
 
           <svg
@@ -1444,14 +1244,14 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
               <path :d="ov.path" fill="none" :stroke="ov.color" stroke-width="1.7" stroke-dasharray="4 2" />
             </g>
 
-            <!-- T_solo 基线、实测最坏耗时 WCET_obs 与实时截止时限 D_max 参考线 -->
+            <!-- T_solo 基线、实测最大耗时 T_max 与参考预算 D_ref 参考线 -->
             <template v-if="showRefMarkers">
               <line :x1="etpSvg.soloMeanX" :y1="etpSvg.padT" :x2="etpSvg.soloMeanX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#3d6b66" stroke-width="1.3" stroke-dasharray="3 2" />
               <text :x="etpSvg.soloMeanX + 3" :y="etpSvg.padT + 11" font-size="9.0" font-weight="700" fill="#2d5450" font-family="Consolas, monospace">T_solo {{ etp.solo_mean_ms.toFixed(1) }}ms</text>
               <line :x1="etpSvg.hwmX" :y1="etpSvg.padT - 2" :x2="etpSvg.hwmX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#7f2d2a" stroke-width="1.9" />
-              <text :x="etpSvg.hwmX - 3" :y="etpSvg.padT - 5" text-anchor="end" font-size="9.1" font-weight="700" fill="#7f2d2a" font-family="Consolas, monospace">WCET {{ etp.corun_hwm_ms.toFixed(2) }}ms</text>
+              <text :x="etpSvg.hwmX - 3" :y="etpSvg.padT - 5" text-anchor="end" font-size="9.1" font-weight="700" fill="#7f2d2a" font-family="Consolas, monospace">Max {{ etp.corun_hwm_ms.toFixed(2) }}ms</text>
               <line :x1="etpSvg.budgetX" :y1="etpSvg.padT - 2" :x2="etpSvg.budgetX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.6" stroke-dasharray="5 3" />
-              <text :x="Math.min(etpSvg.W - etpSvg.padR - 2, etpSvg.budgetX + 3)" :y="etpSvg.padT + 22" :text-anchor="etpSvg.budgetX > etpSvg.W - 110 ? 'end' : 'start'" font-size="8.9" font-weight="700" fill="#2b4c7e" font-family="Consolas, monospace">D_max {{ budgetMs.toFixed(1) }}ms</text>
+              <text :x="Math.min(etpSvg.W - etpSvg.padR - 2, etpSvg.budgetX + 3)" :y="etpSvg.padT + 22" :text-anchor="etpSvg.budgetX > etpSvg.W - 110 ? 'end' : 'start'" font-size="8.9" font-weight="700" fill="#2b4c7e" font-family="Consolas, monospace">D_ref {{ budgetMs.toFixed(1) }}ms</text>
             </template>
 
             <!-- A/B 双游标测距带 -->
@@ -1620,7 +1420,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
     >
       <div class="inst-pane" v-if="activeSection === 'etp'">
         <div class="dock-titlebar">
-          <span class="dt-title">WCET 执行时间分布 (ETP) 与双游标测距</span>
+          <span class="dt-title">执行耗时分布（直方图 / 平滑密度 / 累积 CDF）与双游标测距</span>
           <div class="dt-btns">
             <button type="button" class="btn-dock-tool" :class="{ on: isPanePinned('etp') }" @click="togglePinPane('etp')">
               {{ isPanePinned('etp') ? '📌 已固定' : '⊕ 固定对照' }}
@@ -1665,9 +1465,9 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
           </div>
 
           <div class="etp-plain-legend">
-            <span><i class="epl-dot solo"></i><strong>绿色</strong> = 单核隔离基线 (T<sub>solo</sub>)</span>
-            <span><i class="epl-dot corun"></i><strong>蓝色</strong> = 多核共享存储争用耗时 (T<sub>corun</sub>)</span>
-            <span><i class="epl-line max"></i><strong>红实线</strong> = 实测 WCET<sub>obs</sub> ({{ etp.corun_hwm_ms.toFixed(2) }}ms) · <strong>蓝虚线</strong> = 截止时限 D<sub>max</sub> ({{ budgetMs.toFixed(1) }}ms)</span>
+            <span><i class="epl-dot solo"></i><strong>绿色</strong> = 单核基线 (T<sub>solo</sub>)</span>
+            <span><i class="epl-dot corun"></i><strong>蓝色</strong> = 多核并发耗时 (T<sub>corun</sub>)</span>
+            <span><i class="epl-line max"></i><strong>红实线</strong> = 实测最大耗时 T<sub>max</sub> ({{ etp.corun_hwm_ms.toFixed(2) }}ms) · <strong>蓝虚线</strong> = 参考预算 D<sub>ref</sub> ({{ budgetMs.toFixed(1) }}ms)</span>
           </div>
 
           <svg
@@ -1710,9 +1510,9 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
               <line :x1="etpSvg.soloMeanX" :y1="etpSvg.padT" :x2="etpSvg.soloMeanX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#3d6b66" stroke-width="1.3" stroke-dasharray="3 2" />
               <text :x="etpSvg.soloMeanX + 3" :y="etpSvg.padT + 11" font-size="9.0" font-weight="700" fill="#2d5450" font-family="Consolas, monospace">T_solo {{ etp.solo_mean_ms.toFixed(1) }}ms</text>
               <line :x1="etpSvg.hwmX" :y1="etpSvg.padT - 2" :x2="etpSvg.hwmX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#7f2d2a" stroke-width="1.9" />
-              <text :x="etpSvg.hwmX - 3" :y="etpSvg.padT - 5" text-anchor="end" font-size="9.2" fill="#7f2d2a" font-weight="700" font-family="Consolas, monospace">WCET {{ etp.corun_hwm_ms.toFixed(2) }}ms</text>
+              <text :x="etpSvg.hwmX - 3" :y="etpSvg.padT - 5" text-anchor="end" font-size="9.2" fill="#7f2d2a" font-weight="700" font-family="Consolas, monospace">Max {{ etp.corun_hwm_ms.toFixed(2) }}ms</text>
               <line :x1="etpSvg.budgetX" :y1="etpSvg.padT - 2" :x2="etpSvg.budgetX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.7" stroke-dasharray="5 3" />
-              <text :x="Math.min(etpSvg.W - etpSvg.padR - 2, etpSvg.budgetX + 3)" :y="etpSvg.padT + 22" :text-anchor="etpSvg.budgetX > etpSvg.W - 110 ? 'end' : 'start'" font-size="8.9" font-weight="700" fill="#2b4c7e" font-family="Consolas, monospace">D_max {{ budgetMs.toFixed(1) }}ms</text>
+              <text :x="Math.min(etpSvg.W - etpSvg.padR - 2, etpSvg.budgetX + 3)" :y="etpSvg.padT + 22" :text-anchor="etpSvg.budgetX > etpSvg.W - 110 ? 'end' : 'start'" font-size="8.9" font-weight="700" fill="#2b4c7e" font-family="Consolas, monospace">D_ref {{ budgetMs.toFixed(1) }}ms</text>
             </template>
             <rect
               v-if="etpSvg.cursorAX !== null && etpSvg.cursorBX !== null"
@@ -1743,7 +1543,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
 
       <div class="inst-pane" v-if="activeSection === 'boxplot'">
         <div class="dock-titlebar">
-          <span class="dt-title">多场景时限箱线分布 ([Min, Q1, P50, Q3, P95, ◆WCET<sub>obs</sub>])</span>
+          <span class="dt-title">多场景实测耗时分位箱线图 ([Min, Q1, P50, Q3, P95, ◆Max])</span>
           <div class="dt-btns">
             <button type="button" class="btn-dock-tool" :class="{ on: isPanePinned('boxplot') }" @click="togglePinPane('boxplot')">
               {{ isPanePinned('boxplot') ? '📌 已固定' : '⊕ 固定对照' }}
@@ -1786,12 +1586,12 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
       </div>
     </div>
 
-    <!-- 独立模块 02: Aggregate Profile 层级冰柱图 + 同步明细表 -->
+    <!-- 独立模块 02: 三相配对实测耗时构成图 + 实测明细表 -->
     <div v-if="activeSection === 'aggregate'" class="inst-pane">
       <div class="dock-titlebar">
-        <span class="dt-title">层级耗时聚合冰柱图与贡献明细</span>
+        <span class="dt-title">三相配对实测耗时构成 (T_solo + O_sync + ΔT_net + ΔT_tail = T_max)</span>
         <button v-if="focusedAggId !== 'root_uut'" type="button" class="btn-dock-tool" @click="focusedAggId = 'root_uut'">
-          ↺ 还原根调用全景
+          ↺ 还原总耗时全景
         </button>
       </div>
       <div class="pane-body agg-split">
@@ -1805,10 +1605,10 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
         <table class="rvs-data-tbl">
           <thead>
             <tr>
-              <th>调用层级 / 通道阻塞节点</th>
-              <th>归属类别</th>
-              <th class="num">耗时 (ms)</th>
-              <th style="width: 130px">HWM 贡献权重</th>
+              <th>实测阶段项</th>
+              <th>物理含义</th>
+              <th class="num">实测时长 (ms)</th>
+              <th style="width: 130px">占 T_max 比例</th>
             </tr>
           </thead>
           <tbody>
@@ -1828,11 +1628,11 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
       </div>
     </div>
 
-    <!-- MODULE 03: 多核同步驻留泳道与共享总线负载时序轨 -->
+    <!-- MODULE 03: 三相配对各核实测时间线 -->
     <div class="inst-pane" v-if="activeSection === 'swimlane'">
       <div class="dock-titlebar">
         <span class="dt-title">
-          多核同步执行时间线与总线负载 (峰值负载 {{ profile.core_swimlanes.peak_bus_load_pct }}%)
+          三相配对执行时间线 (Phase A 单核基线 → Phase B 空转校准 → Phase C 多核并发)
         </span>
         <div class="dt-btns">
           <button type="button" class="btn-dock-tool" :class="{ on: tlZoomFactor === 1 }" @click="focusTimelinePhase('all')">1× 全窗口</button>
@@ -1956,84 +1756,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
       </div>
     </div>
 
-    <!-- HEM 硬件事件速率与 HWM 减速比相关性归因 -->
-    <div class="inst-pane" v-if="activeSection === 'hem'">
-      <div class="dock-titlebar">
-        <span class="dt-title">
-          HEM 硬件事件速率与 WCET 归因 (R² = {{ profile.hem_correlation.regression.r_squared }})
-        </span>
-        <button type="button" class="btn-dock-tool" :class="{ on: isPanePinned('hem') }" @click="togglePinPane('hem')">
-          {{ isPanePinned('hem') ? '📌 已固定' : '⊕ 固定对照' }}
-        </button>
-      </div>
-      <div class="pane-body hem-split">
-        <svg
-          :viewBox="`0 0 ${hemSvg.W} ${hemSvg.H}`"
-          class="blueprint-svg interactive-svg"
-          @mousemove="onHemMove"
-          @mouseleave="onHemLeave"
-        >
-          <rect :x="hemSvg.padL" :y="hemSvg.padT" :width="hemSvg.innerW" :height="hemSvg.innerH" fill="#f9fbfd" stroke="#c5ceda" />
-          <g v-for="(yt, idx) in hemSvg.yTicks" :key="'hy-' + idx">
-            <line :x1="hemSvg.padL" :y1="yt.y" :x2="hemSvg.W - hemSvg.padR" :y2="yt.y" stroke="#e3e8f0" />
-            <text :x="hemSvg.padL - 5" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" fill="#526071" font-family="Consolas, monospace">{{ yt.label }}</text>
-          </g>
-          <g v-for="(xt, idx) in hemSvg.xTicks" :key="'hx-' + idx">
-            <line :x1="xt.x" :y1="hemSvg.padT" :x2="xt.x" :y2="hemSvg.padT + hemSvg.innerH" stroke="#eaeff5" />
-            <text :x="xt.x" :y="hemSvg.H - 9" text-anchor="middle" font-size="9.5" fill="#374151" font-family="Consolas, monospace">{{ xt.label }} kEv/ms</text>
-          </g>
-          <line :x1="hemSvg.kneeX" :y1="hemSvg.padT" :x2="hemSvg.kneeX" :y2="hemSvg.padT + hemSvg.innerH" stroke="#876240" stroke-width="1.3" stroke-dasharray="4 3" />
-          <text :x="hemSvg.kneeX - 4" :y="hemSvg.padT + 12" text-anchor="end" font-size="8.8" fill="#876240" font-weight="700" font-family="Consolas, monospace">SATURATION KNEE</text>
-          <line :x1="hemSvg.regLine.x1" :y1="hemSvg.regLine.y1" :x2="hemSvg.regLine.x2" :y2="hemSvg.regLine.y2" stroke="#2b4c7e" stroke-width="1.8" stroke-dasharray="5 3" />
-          <g v-for="(d, di) in hemSvg.dots" :key="di">
-            <circle :cx="d.cx" :cy="d.cy" r="4.5" :fill="d.color" stroke="#ffffff" stroke-width="1.1">
-              <title>{{ d.label }} | HEM={{ d.hem_rate_kev_ms }} kEv/ms -> HWM={{ d.hwm_if }}×</title>
-            </circle>
-          </g>
-          <g v-if="hemSvg.crosshair" style="pointer-events: none">
-            <line :x1="hemSvg.crosshair.cx" :y1="hemSvg.padT" :x2="hemSvg.crosshair.cx" :y2="hemSvg.padT + hemSvg.innerH" stroke="#334155" stroke-width="1.1" stroke-dasharray="3 2" />
-            <line :x1="hemSvg.padL" :y1="hemSvg.crosshair.cy" :x2="hemSvg.W - hemSvg.padR" :y2="hemSvg.crosshair.cy" :stroke="hemSvg.crosshair.color" stroke-width="1.1" stroke-dasharray="3 2" />
-            <circle :cx="hemSvg.crosshair.cx" :cy="hemSvg.crosshair.cy" r="5" fill="none" :stroke="hemSvg.crosshair.color" stroke-width="1.6" />
-            <rect :x="hemSvg.crosshair.boxX" :y="hemSvg.crosshair.boxY" :width="hemSvg.crosshair.boxW" :height="hemSvg.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
-            <text :x="hemSvg.crosshair.boxX + 7" :y="hemSvg.crosshair.boxY + 13" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, monospace">X = {{ hemSvg.crosshair.xLabel }}</text>
-            <text :x="hemSvg.crosshair.boxX + 7" :y="hemSvg.crosshair.boxY + 26.5" font-size="9.2" font-weight="700" :fill="hemSvg.crosshair.color" font-family="Consolas, 'Microsoft YaHei', monospace">减速比 Y = {{ hemSvg.crosshair.yLabel }}</text>
-            <text :x="hemSvg.crosshair.boxX + 7" :y="hemSvg.crosshair.boxY + 38.5" font-size="8.4" fill="#475569" font-family="Consolas, 'Microsoft YaHei', monospace">{{ hemSvg.crosshair.subLabel }}</text>
-          </g>
-        </svg>
-
-        <div class="hem-auth-table-wrap">
-          <table class="rvs-data-tbl">
-            <thead>
-              <tr>
-                <th>共享硬件资源监测通道 (HEM)</th>
-                <th class="num">Solo 需求</th>
-                <th class="num">干扰注入速率</th>
-                <th class="num">并发总速率</th>
-                <th style="width: 118px">停顿归因占比</th>
-                <th>包络核验</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="ab in profile.hem_correlation.authority_bars" :key="ab.channel_id">
-                <td><strong>{{ ab.channel_name }}</strong></td>
-                <td class="num">{{ ab.victim_solo_rate }} <small>{{ ab.unit }}</small></td>
-                <td class="num hwm-txt">{{ ab.stressor_injected_rate }} <small>{{ ab.unit }}</small></td>
-                <td class="num"><strong>{{ ab.combined_corun_rate }}</strong> <small>{{ ab.unit }}</small></td>
-                <td>
-                  <div class="cell-meter">
-                    <div class="cm-fill" :style="{ width: `${Math.min(100, ab.contribution_pct * 2)}%` }"></div>
-                    <span>{{ ab.contribution_pct }}%</span>
-                  </div>
-                </td>
-                <td><span class="bnd-tag" :class="{ ok: ab.status === 'BOUNDED' }">{{ ab.status }}</span></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <!-- ===== 用户按需固定的时序/微架构对照图表区 ===== -->
+    <!-- ===== 用户按需固定的时序对照图表区 ===== -->
     <div v-if="visiblePinnedPanes.length > 0" class="mc-pinned-tray">
       <div class="mcp-head">
         <span class="mcp-title">📌 已固定对照图表 ({{ visiblePinnedPanes.length }})</span>
@@ -2112,19 +1835,12 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
               <path :d="swimlaneSvg.busLine" fill="none" stroke="#2b4c7e" stroke-width="1.9" />
             </svg>
 
-            <svg v-else-if="pk === 'aggregate'" :viewBox="`0 0 ${icicleSvg.W} ${icicleSvg.H}`" class="blueprint-svg">
+            <svg v-else :viewBox="`0 0 ${icicleSvg.W} ${icicleSvg.H}`" class="blueprint-svg">
               <g v-for="rc in icicleSvg.rects" :key="'pa-' + rc.id">
                 <rect :x="rc.x" :y="rc.y" :width="rc.w" :height="rc.h" :fill="rc.color" stroke="#f7f9fb" stroke-width="1.2" rx="1.5" />
                 <text v-if="rc.w > 54" :x="rc.x + 6" :y="rc.y + 15" font-size="9.4" font-weight="700" fill="#ffffff" font-family="Consolas, 'Microsoft YaHei', monospace">{{ rc.category.slice(0, Math.floor(rc.w / 8)) }}</text>
                 <text v-if="rc.w > 64" :x="rc.x + 6" :y="rc.y + 29" font-size="8.6" fill="#e2e8f0" font-family="Consolas, monospace">{{ rc.durMs }}ms ({{ rc.sharePct }}%)</text>
               </g>
-            </svg>
-
-            <svg v-else :viewBox="`0 0 ${hemSvg.W} ${hemSvg.H}`" class="blueprint-svg">
-              <rect :x="hemSvg.padL" :y="hemSvg.padT" :width="hemSvg.innerW" :height="hemSvg.innerH" fill="#f9fbfd" stroke="#c5ceda" />
-              <line :x1="hemSvg.kneeX" :y1="hemSvg.padT" :x2="hemSvg.kneeX" :y2="hemSvg.padT + hemSvg.innerH" stroke="#876240" stroke-width="1.3" stroke-dasharray="4 3" />
-              <line :x1="hemSvg.regLine.x1" :y1="hemSvg.regLine.y1" :x2="hemSvg.regLine.x2" :y2="hemSvg.regLine.y2" stroke="#2b4c7e" stroke-width="1.8" stroke-dasharray="5 3" />
-              <circle v-for="(d, di) in hemSvg.dots" :key="'ph-' + di" :cx="d.cx" :cy="d.cy" r="4.2" :fill="d.color" stroke="#ffffff" stroke-width="1" />
             </svg>
           </div>
         </div>

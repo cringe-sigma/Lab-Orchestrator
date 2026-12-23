@@ -1316,6 +1316,14 @@ static double read_chip_temp_c(void) {{
 static void *worker_entry(void *arg) {{
     worker_ctx_t *w = (worker_ctx_t *)arg;
     pin_current_thread(w->core_id);
+    size_t alloc_sz = ((w->buf_len + 4095ULL) / 4096ULL) * 4096ULL;
+    w->buf = (uint8_t *)aligned_alloc(4096, alloc_sz);
+    if (!w->buf) {{
+        fprintf(stderr, "无法分配 Core %d 干扰缓冲区\\n", w->core_id);
+        __atomic_fetch_add(&g_ready_workers, 1, __ATOMIC_SEQ_CST);
+        return NULL;
+    }}
+    memset(w->buf, (int)(0xA5 + w->core_id), alloc_sz);
     __atomic_fetch_add(&g_ready_workers, 1, __ATOMIC_SEQ_CST);
 
     while (1) {{
@@ -1370,19 +1378,15 @@ int main(int argc, char **argv) {{
 {worker_init_entries}
 
     for (int i = 0; i < {num_workers}; ++i) {{
-        size_t alloc_sz = ((workers[i].buf_len + 4095ULL) / 4096ULL) * 4096ULL;
-        workers[i].buf = (uint8_t *)aligned_alloc(4096, alloc_sz);
-        if (!workers[i].buf) {{
-            fprintf(stderr, "无法分配 Core %d 干扰缓冲区\\n", workers[i].core_id);
-            return 2;
-        }}
-        memset(workers[i].buf, 0xA5 + i, alloc_sz);
         pthread_create(&workers[i].tid, NULL, worker_entry, &workers[i]);
     }}
 
     while (g_ready_workers < {num_workers}) {{
         struct timespec ts = {{0, 1000000}};
         nanosleep(&ts, NULL);
+    }}
+    for (int i = 0; i < {num_workers}; ++i) {{
+        if (!workers[i].buf) return 2;
     }}
 
     /* 预热 Core 0 被测缓冲区页映射，消除首次缺页异常干扰 */
@@ -1674,15 +1678,14 @@ async def launch_contention_measurement(
                 )
                 await bg_db.commit()
 
-                # 2. 先执行纯时基配对测量，再可选执行独立 Solo vs Co-Run PMU 硬件计数器采样（确保计时零探针开销）
+                # 2. 先执行纯时基配对测量，再可选执行独立 Solo vs Co-Run PMU 硬件计数器采样（-i 仅统计被测主线程，不继承干扰子线程且免受外部进程污染）
                 if spec.collect_pmu:
-                    pmu_vcid = max(0, int(getattr(spec.victim, "core_id", 0)))
                     pmu_ev_list = "cycles,instructions,cache-references,cache-misses,bus-cycles,dTLB-load-misses"
                     exec_cmd = (
                         f"{shlex.quote(work_dir)}/runner 2>&1; RC=$?; "
                         f"if [ $RC -eq 0 ] && command -v perf >/dev/null 2>&1; then "
-                        f"perf stat -C {pmu_vcid} -x, -e {pmu_ev_list} {shlex.quote(work_dir)}/runner --pmu-solo 2> {shlex.quote(work_dir)}/pmu_solo.csv || true; "
-                        f"perf stat -C {pmu_vcid} -x, -e {pmu_ev_list} {shlex.quote(work_dir)}/runner --pmu-corun 2> {shlex.quote(work_dir)}/pmu_corun.csv || true; "
+                        f"perf stat -i -x, -e {pmu_ev_list} {shlex.quote(work_dir)}/runner --pmu-solo 2> {shlex.quote(work_dir)}/pmu_solo.csv || true; "
+                        f"perf stat -i -x, -e {pmu_ev_list} {shlex.quote(work_dir)}/runner --pmu-corun 2> {shlex.quote(work_dir)}/pmu_corun.csv || true; "
                         f"echo '__PMU_SOLO_START__'; cat {shlex.quote(work_dir)}/pmu_solo.csv 2>/dev/null || true; echo '__PMU_SOLO_END__'; "
                         f"echo '__PMU_CORUN_START__'; cat {shlex.quote(work_dir)}/pmu_corun.csv 2>/dev/null || true; echo '__PMU_CORUN_END__'; "
                         f"fi; "
