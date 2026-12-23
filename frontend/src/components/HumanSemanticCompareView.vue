@@ -16,6 +16,8 @@ const props = defineProps<{
 
 const hoveredCLine = ref<number | null>(null)
 const selectedCLine = ref<number | null>(null)
+const abLayer = ref<'datapath' | 'ribbon'>('datapath')
+const pinBothAbLayers = ref<boolean>(false)
 
 const cfgA = computed(() => parseAsmToCfg(props.sideA.target_code))
 const cfgB = computed(() => parseAsmToCfg(props.sideB.target_code))
@@ -194,11 +196,36 @@ const activeInspectedRow = computed(() => {
         <span class="vc-lbl">{{ b.label }}</span>
         <strong class="vc-val">{{ b.val }}</strong>
       </div>
-      <span class="vab-hint">悬停任意图块查看微架构释义 · 点击底部 C 语句固定检视指令</span>
+      <div class="vab-layer-tabs">
+        <button
+          type="button"
+          :class="{ active: abLayer === 'datapath' }"
+          @click="abLayer = 'datapath'"
+        >
+          热点循环通路对比
+        </button>
+        <button
+          v-if="ribbonScene.items.length"
+          type="button"
+          :class="{ active: abLayer === 'ribbon' }"
+          @click="abLayer = 'ribbon'"
+        >
+          C↔汇编指令映射流
+        </button>
+        <button
+          v-if="ribbonScene.items.length"
+          type="button"
+          class="vab-pin-btn"
+          :class="{ on: pinBothAbLayers }"
+          @click="pinBothAbLayers = !pinBothAbLayers"
+        >
+          {{ pinBothAbLayers ? '📌 已固定同屏对照' : '⊕ 固定同屏对照' }}
+        </button>
+      </div>
     </div>
 
-    <!-- 2. 核心可视化区：左 A 微架构数据通路图 | 中 五维指令蝴蝶条形图 | 右 B 微架构数据通路图 -->
-    <div class="vab-diagrams-grid">
+    <!-- 2. 层级 A：热点循环数据通路与指令镜像对比 (默认单层级展示) -->
+    <div v-if="abLayer === 'datapath' || pinBothAbLayers" class="vab-diagrams-grid">
       <!-- 方案 A 微架构通路 SVG -->
       <div class="vab-dp-col">
         <div class="vdp-head">
@@ -446,8 +473,8 @@ const activeInspectedRow = computed(() => {
       </div>
     </div>
 
-    <!-- 3. Godbolt 风格 C 源码 ↔ A 指令簇 ↔ B 指令簇 SVG 贝塞尔连线流图 (极简符号胶囊，无冗余中文句子) -->
-    <div v-if="ribbonScene.items.length" class="vab-ribbon-block">
+    <!-- 3. 层级 B：C 源码 ↔ A 指令簇 ↔ B 指令簇 SVG 贝塞尔连线流图 (按需切换或固定对照) -->
+    <div v-if="ribbonScene.items.length && (abLayer === 'ribbon' || pinBothAbLayers)" class="vab-ribbon-block">
       <div class="vrb-head">
         <strong>C 源码语句 ↔ 方案 A / 方案 B 编译指令映射流图 (DWARF .loc)</strong>
         <div class="vrb-legend">
@@ -682,6 +709,33 @@ const activeInspectedRow = computed(() => {
   font-weight: 700;
 }
 
+.vab-layer-tabs {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.vab-layer-tabs button {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  padding: 3px 9px;
+  border-radius: 3px;
+  font-size: 11.2px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.vab-layer-tabs button.active {
+  background: var(--rvs-accent, #2f5568);
+  border-color: var(--rvs-accent, #2f5568);
+  color: #ffffff;
+}
+.vab-pin-btn.on {
+  background: #eaf3f0 !important;
+  border-color: var(--rvs-accent, #2f5568) !important;
+  color: var(--rvs-accent, #2f5568) !important;
+}
 .vab-hint {
   margin-left: auto;
   font-size: 11px;

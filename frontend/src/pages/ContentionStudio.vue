@@ -2258,7 +2258,23 @@ function isTopoLayerHighlighted(layer: HwLayerKey): boolean {
 
 const pmuTopoSource = ref<'live' | 'run'>('live')
 const activeTopoPreset = ref<'hetero' | 'llc' | 'tlb' | 'bus' | 'dram' | 'custom'>('custom')
-const topoSubTab = ref<'pmu_table' | 'master_slave'>('pmu_table')
+type TopoLayerKey = 'soc_layers' | 'master_slave' | 'pmu_table'
+const topoLayer = ref<TopoLayerKey>('soc_layers')
+const pinnedTopoLayers = ref<TopoLayerKey[]>([])
+
+function isTopoLayerPinned(k: TopoLayerKey): boolean {
+  return pinnedTopoLayers.value.includes(k)
+}
+
+function togglePinTopoLayer(k: TopoLayerKey) {
+  const idx = pinnedTopoLayers.value.indexOf(k)
+  if (idx >= 0) pinnedTopoLayers.value.splice(idx, 1)
+  else pinnedTopoLayers.value.push(k)
+}
+
+const visiblePinnedTopoLayers = computed(() =>
+  pinnedTopoLayers.value.filter((k) => k !== topoLayer.value),
+)
 
 function coreWireWidth(cid: number, layer: HwLayerKey): number {
   const w = liveTopoModel.value.coreWeights[cid]?.[layer] ?? 0
@@ -6023,9 +6039,95 @@ function exportSelectedCsv() {
           </div>
         </div>
 
-        <!-- ===== 舞台视图 3：交互式多核共享存储层次拓扑与 PMU 路径（高内聚对齐排版：消除重复双拓扑散落） ===== -->
+        <!-- ===== 舞台视图 3：交互式多核共享存储层次拓扑与 PMU 路径（单图分层聚焦 + 按需固定对照） ===== -->
         <div v-else-if="stageView === 'topology'" class="sl-padded-stage">
           <div class="sl-topo-container">
+            <!-- 一级拓扑视图层级栏：默认仅展开片上四层存储拓扑单图，可按需切换或固定主从总线树/PMU计数器表 -->
+            <div class="sl-topo-tierbar">
+              <div class="stt-tier-tabs">
+                <span class="stt-lbl">拓扑层级</span>
+                <div class="stt-chip" :class="{ active: topoLayer === 'soc_layers', pinned: isTopoLayerPinned('soc_layers') }">
+                  <button
+                    type="button"
+                    class="stt-chip-btn"
+                    :class="{ active: topoLayer === 'soc_layers' }"
+                    title="交互式四核与 dTLB / Shared LLC / 互连总线 / DRAM 四层共享资源使用度拓扑"
+                    @click="topoLayer = 'soc_layers'"
+                  >
+                    片上四层存储拓扑
+                  </button>
+                  <button
+                    type="button"
+                    class="stt-chip-pin"
+                    :class="{ on: isTopoLayerPinned('soc_layers') }"
+                    :title="isTopoLayerPinned('soc_layers') ? '取消固定' : '固定到下方对照'"
+                    @click.stop="togglePinTopoLayer('soc_layers')"
+                  >
+                    {{ isTopoLayerPinned('soc_layers') ? '📌' : '⊕' }}
+                  </button>
+                </div>
+
+                <div class="stt-chip" :class="{ active: topoLayer === 'master_slave', pinned: isTopoLayerPinned('master_slave') }">
+                  <button
+                    type="button"
+                    class="stt-chip-btn"
+                    :class="{ active: topoLayer === 'master_slave' }"
+                    title="主从总线架构框图 (SI/NSI) 与并发访存事务共享交集树"
+                    @click="topoLayer = 'master_slave'"
+                  >
+                    主从总线与事务树 ({{ activePmuTopology.contended_components.length }}项交集)
+                  </button>
+                  <button
+                    type="button"
+                    class="stt-chip-pin"
+                    :class="{ on: isTopoLayerPinned('master_slave') }"
+                    :title="isTopoLayerPinned('master_slave') ? '取消固定' : '固定到下方对照'"
+                    @click.stop="togglePinTopoLayer('master_slave')"
+                  >
+                    {{ isTopoLayerPinned('master_slave') ? '📌' : '⊕' }}
+                  </button>
+                </div>
+
+                <div class="stt-chip" :class="{ active: topoLayer === 'pmu_table', pinned: isTopoLayerPinned('pmu_table') }">
+                  <button
+                    type="button"
+                    class="stt-chip-btn"
+                    :class="{ active: topoLayer === 'pmu_table' }"
+                    title="PMU 硬件性能计数器单核 Solo 基线与多核并发使用程度三线表"
+                    @click="topoLayer = 'pmu_table'"
+                  >
+                    PMU 性能计数器表
+                  </button>
+                  <button
+                    type="button"
+                    class="stt-chip-pin"
+                    :class="{ on: isTopoLayerPinned('pmu_table') }"
+                    :title="isTopoLayerPinned('pmu_table') ? '取消固定' : '固定到下方对照'"
+                    @click.stop="togglePinTopoLayer('pmu_table')"
+                  >
+                    {{ isTopoLayerPinned('pmu_table') ? '📌' : '⊕' }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="stt-tier-meta">
+                <span class="stbd-meta">
+                  {{ activePmuTopology.channel_classification }}
+                  <template v-if="activePmuTopology.first_bottleneck && activePmuTopology.first_bottleneck !== 'none'">
+                    · 首交点 <code>{{ activePmuTopology.first_bottleneck }}</code>
+                  </template>
+                </span>
+                <button
+                  v-if="pinnedTopoLayers.length > 0"
+                  type="button"
+                  class="stt-pill"
+                  @click="pinnedTopoLayers = []"
+                >
+                  清空固定 ({{ pinnedTopoLayers.length }})
+                </button>
+              </div>
+            </div>
+
             <div class="sl-topo-toolbar">
               <div class="stt-left">
                 <span class="stt-lbl">典型对比</span>
@@ -6098,8 +6200,17 @@ function exportSelectedCsv() {
               </div>
             </div>
 
-            <!-- 上半区：左片上拓扑图 + 右紧致列对齐使用度矩阵表（进度条与百分比紧邻对齐） -->
-            <div class="sl-topo-grid">
+            <!-- 层级 A：片上四层拓扑图 + 右紧致列对齐使用度矩阵表 -->
+            <div v-if="topoLayer === 'soc_layers' || visiblePinnedTopoLayers.includes('soc_layers')" class="sl-topo-layer-block">
+              <div v-if="topoLayer !== 'soc_layers'" class="sl-topo-pin-banner">
+                <strong>📌 片上四层存储拓扑</strong>
+                <div>
+                  <button type="button" class="sl-link-btn" @click="topoLayer = 'soc_layers'">设为主视图</button>
+                  <span class="sct-dot">·</span>
+                  <button type="button" class="sl-link-btn muted" @click="togglePinTopoLayer('soc_layers')">✕ 取消固定</button>
+                </div>
+              </div>
+              <div class="sl-topo-grid">
               <div class="sl-topo-svg-col">
                 <svg viewBox="0 0 460 316" class="soc-svg interactive-topo-svg">
                   <rect x="4" y="4" width="452" height="308" rx="2" fill="var(--rvs-bg-panel, #fbfcfd)" stroke="var(--rvs-border, #dce4ec)" stroke-width="1" @click.self="selectedTopoNode = 'all'" />
@@ -6365,35 +6476,43 @@ function exportSelectedCsv() {
                 </table>
               </div>
             </div>
+            </div>
 
-            <!-- 下半区：单视图聚焦切换（默认整洁 PMU 三线对比表，按需切换主从事务路径图，不再同屏堆叠两张拓扑框图） -->
-            <div class="sl-topo-bottom-dock">
-              <div class="stbd-head">
-                <div class="stbd-tabs">
-                  <button
-                    type="button"
-                    :class="{ active: topoSubTab === 'pmu_table' }"
-                    @click="topoSubTab = 'pmu_table'"
-                  >
-                    PMU 硬件计数器 Solo vs 并发对比表
-                  </button>
-                  <button
-                    type="button"
-                    :class="{ active: topoSubTab === 'master_slave' }"
-                    @click="topoSubTab = 'master_slave'"
-                  >
-                    主从总线架构与事务争用树 ({{ activePmuTopology.contended_components.length }}项交集)
-                  </button>
+            <!-- 层级 B：主从总线架构与并发事务交集树（内部同样默认单图聚焦） -->
+            <div
+              v-if="topoLayer === 'master_slave' || visiblePinnedTopoLayers.includes('master_slave')"
+              class="sl-topo-layer-block"
+              :class="{ 'is-pinned-dock': topoLayer !== 'master_slave' }"
+            >
+              <div v-if="topoLayer !== 'master_slave'" class="sl-topo-pin-banner">
+                <strong>📌 主从总线与事务树</strong>
+                <div>
+                  <button type="button" class="sl-link-btn" @click="topoLayer = 'master_slave'">设为主视图</button>
+                  <span class="sct-dot">·</span>
+                  <button type="button" class="sl-link-btn muted" @click="togglePinTopoLayer('master_slave')">✕ 取消固定</button>
                 </div>
-                <span class="stbd-meta">
-                  {{ activePmuTopology.channel_classification }}
-                  <template v-if="activePmuTopology.first_bottleneck && activePmuTopology.first_bottleneck !== 'none'">
-                    · 首交点 <code>{{ activePmuTopology.first_bottleneck }}</code>
-                  </template>
-                </span>
               </div>
+              <PmuResourceDiagram
+                :topology="activePmuTopology"
+                title="片上主从总线架构 (SI/NSI) 与并发事务共享交集树"
+              />
+            </div>
 
-              <table v-if="topoSubTab === 'pmu_table'" class="sl-clean-table pmu-summary-tbl">
+            <!-- 层级 C：PMU 硬件性能计数器 Solo vs 并发对比三线表 -->
+            <div
+              v-if="topoLayer === 'pmu_table' || visiblePinnedTopoLayers.includes('pmu_table')"
+              class="sl-topo-layer-block"
+              :class="{ 'is-pinned-dock': topoLayer !== 'pmu_table' }"
+            >
+              <div v-if="topoLayer !== 'pmu_table'" class="sl-topo-pin-banner">
+                <strong>📌 PMU 性能计数器表</strong>
+                <div>
+                  <button type="button" class="sl-link-btn" @click="topoLayer = 'pmu_table'">设为主视图</button>
+                  <span class="sct-dot">·</span>
+                  <button type="button" class="sl-link-btn muted" @click="togglePinTopoLayer('pmu_table')">✕ 取消固定</button>
+                </div>
+              </div>
+              <table class="sl-clean-table pmu-summary-tbl">
                 <thead>
                   <tr>
                     <th>性能计数器指标 (PMU Event)</th>
@@ -6430,12 +6549,6 @@ function exportSelectedCsv() {
                   </tr>
                 </tbody>
               </table>
-
-              <PmuResourceDiagram
-                v-else
-                :topology="activePmuTopology"
-                title="片上主从总线架构 (SI/NSI) 与并发事务共享交集树"
-              />
             </div>
           </div>
         </div>
@@ -9547,6 +9660,74 @@ function exportSelectedCsv() {
 .str-tier-badge.t4 { color: #875d21; }
 .str-tier-badge.t5 { color: #8c3727; }
 
+.sl-topo-tierbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  background: #f8fafc;
+  border: 1px solid #dce4ec;
+  border-radius: 3px;
+}
+.stt-tier-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.stt-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  background: #ffffff;
+  overflow: hidden;
+}
+.stt-chip.active { border-color: var(--rvs-accent); }
+.stt-chip-btn {
+  background: transparent;
+  border: none;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #1e293b;
+  cursor: pointer;
+}
+.stt-chip-btn:hover { background: #f1f5f9; }
+.stt-chip-btn.active { background: var(--rvs-accent); color: #ffffff; }
+.stt-chip-pin {
+  background: #f8fafc;
+  border: none;
+  border-left: 1px solid #e2e8f0;
+  padding: 2px 6px;
+  font-size: 10px;
+  color: #64748b;
+  cursor: pointer;
+}
+.stt-chip-pin:hover { color: var(--rvs-accent); background: #ffffff; }
+.stt-chip-pin.on { background: #eaf3f0; color: var(--rvs-accent); font-weight: 700; }
+.stt-tier-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sl-topo-layer-block.is-pinned-dock {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #e2e8f0;
+}
+.sl-topo-pin-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: #1e293b;
+}
 .sl-topo-bottom-dock {
   margin-top: 22px;
   padding-top: 16px;

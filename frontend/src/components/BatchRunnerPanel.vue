@@ -158,7 +158,19 @@ const matrixMetric = ref<'if_trim' | 'hwm' | 'p95' | 'net_delay'>('if_trim')
 const tableFilter = ref('')
 const showRawLog = ref(false)
 const builderCollapsed = ref(false)
-const batchResultTab = ref<'matrix' | 'boxplot' | 'charts' | 'table'>('matrix')
+type BatchTabKey = 'matrix' | 'boxplot' | 'charts' | 'table'
+const batchResultTab = ref<BatchTabKey>('matrix')
+const pinnedBatchTabs = ref<BatchTabKey[]>([])
+
+function isBatchTabPinned(k: BatchTabKey): boolean {
+  return pinnedBatchTabs.value.includes(k)
+}
+
+function togglePinBatchTab(k: BatchTabKey) {
+  const idx = pinnedBatchTabs.value.indexOf(k)
+  if (idx >= 0) pinnedBatchTabs.value.splice(idx, 1)
+  else pinnedBatchTabs.value.push(k)
+}
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -2023,25 +2035,51 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 批次结果分层标签栏（替代原先四块巨型面板纵向堆叠） -->
+        <!-- 批次结果分层标签栏（单视图聚焦 + 支持按需固定多个关联视图同屏对照） -->
         <div class="batch-view-tabs card" v-if="matrixProgs.length > 0">
           <span class="bvt-lbl">结果视图：</span>
-          <button type="button" :class="{ active: batchResultTab === 'matrix' }" @click="batchResultTab = 'matrix'">
-            二维响应矩阵 ({{ matrixProgs.length }}×{{ matrixConfigs.length }})
-          </button>
-          <button type="button" :class="{ active: batchResultTab === 'boxplot' }" @click="batchResultTab = 'boxplot'">
-            时限余量箱线图
-          </button>
-          <button type="button" :class="{ active: batchResultTab === 'charts' }" @click="batchResultTab = 'charts'">
-            参数影响与十类图表
-          </button>
-          <button type="button" :class="{ active: batchResultTab === 'table' }" @click="batchResultTab = 'table'">
-            全量明细与导出 ({{ activeBatchJob.result.flat_rows?.length || 0 }})
+          <div
+            v-for="tb in [
+              { key: 'matrix' as BatchTabKey, label: `二维响应矩阵 (${matrixProgs.length}×${matrixConfigs.length})` },
+              { key: 'boxplot' as BatchTabKey, label: '时限余量箱线图' },
+              { key: 'charts' as BatchTabKey, label: '参数影响与十类图表' },
+              { key: 'table' as BatchTabKey, label: `全量明细与导出 (${activeBatchJob.result.flat_rows?.length || 0})` },
+            ]"
+            :key="tb.key"
+            style="display: inline-flex; border: 1px solid #cbd5e1; border-radius: 3px; overflow: hidden; background: #f8fafc"
+          >
+            <button
+              type="button"
+              :class="{ active: batchResultTab === tb.key }"
+              style="border: none; border-radius: 0"
+              @click="batchResultTab = tb.key"
+            >
+              {{ tb.label }}
+            </button>
+            <button
+              type="button"
+              :title="isBatchTabPinned(tb.key) ? '取消固定对照' : '固定到下方同屏对照'"
+              :style="isBatchTabPinned(tb.key) ? 'background: #eaf3f0; color: var(--rvs-accent); border: none; border-left: 1px solid #dbe3ec; padding: 2px 6px; font-size: 10.5px; font-weight: 700; cursor: pointer' : 'background: #ffffff; color: #64748b; border: none; border-left: 1px solid #dbe3ec; padding: 2px 6px; font-size: 10.5px; cursor: pointer'"
+              @click.stop="togglePinBatchTab(tb.key)"
+            >
+              {{ isBatchTabPinned(tb.key) ? '📌' : '⊕' }}
+            </button>
+          </div>
+          <button
+            v-if="pinnedBatchTabs.length > 0"
+            type="button"
+            style="margin-left: auto"
+            @click="pinnedBatchTabs = []"
+          >
+            清空固定 ({{ pinnedBatchTabs.length }})
           </button>
         </div>
 
         <!-- 视图 1: M × N 二维争用结果矩阵 -->
-        <div class="card" v-if="batchResultTab === 'matrix' && matrixProgs.length > 0 && matrixConfigs.length > 0">
+        <div
+          class="card"
+          v-if="(batchResultTab === 'matrix' || isBatchTabPinned('matrix')) && matrixProgs.length > 0 && matrixConfigs.length > 0"
+        >
           <div class="mat-head">
             <div style="display: flex; align-items: center; gap: 8px">
               <h3>被测程序 × 干扰配置 减速比矩阵</h3>
@@ -2121,7 +2159,7 @@ onUnmounted(() => {
         </div>
 
         <!-- 视图 2: 选中受测程序的跨干扰配置箱线分布 (Boxplot) 与 HWM 时限余量视图 -->
-        <div class="card" v-if="batchResultTab === 'boxplot' && batchBoxplotSvg">
+        <div class="card" v-if="(batchResultTab === 'boxplot' || isBatchTabPinned('boxplot')) && batchBoxplotSvg">
           <div class="mat-head">
             <div>
               <h3>受测程序跨干扰配置箱线剖面与 HWM 时限余量图</h3>
@@ -2259,14 +2297,14 @@ onUnmounted(() => {
 
         <!-- 视图 3: 批次实测数据多类型科研图表展示画廊 -->
         <MultiChartGallery
-          v-if="batchResultTab === 'charts' && batchLedgerRows.length > 0"
+          v-if="(batchResultTab === 'charts' || isBatchTabPinned('charts')) && batchLedgerRows.length > 0"
           :rows="batchLedgerRows"
           initial-chart="param_impact"
           title="批次实验参数影响剖析与十类科研图表台"
         />
 
         <!-- 视图 4: 扁平化全量 M×N 计时与观测高水位 HWM 明细表 -->
-        <div class="card" v-if="batchResultTab === 'table' && (activeBatchJob.result?.flat_rows?.length || 0) > 0">
+        <div class="card" v-if="(batchResultTab === 'table' || isBatchTabPinned('table')) && (activeBatchJob.result?.flat_rows?.length || 0) > 0">
           <div class="mat-head">
             <div>
               <h3>全批次配对数据明细（共 {{ activeBatchJob.result.flat_rows?.length }} 组）</h3>

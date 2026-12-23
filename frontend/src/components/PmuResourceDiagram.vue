@@ -7,7 +7,33 @@ const props = defineProps<{
   title?: string
 }>()
 
-const rightView = ref<'pmu_bars' | 'tx_tree'>('tx_tree')
+type PmuViewKey = 'arch' | 'tx_tree' | 'pmu_bars'
+const activePmuView = ref<PmuViewKey>('arch')
+const pinnedPmuViews = ref<PmuViewKey[]>([])
+
+const PMU_VIEW_TABS: Array<{ key: PmuViewKey; label: string; tip: string }> = [
+  { key: 'arch', label: '主从总线架构图', tip: '四核 CPU 与 DMA 经一致性总线、Shared LLC、内存控制器队列访问 DRAM 的五级负载框图' },
+  { key: 'tx_tree', label: '并发事务交集树', tip: '各并发发起端访存事务路径与共享硬件瓶颈交集树' },
+  { key: 'pmu_bars', label: 'PMU 计数器对比', tip: '各硬件性能事件在单核 Solo 与多核并发下的使用程度对比' },
+]
+
+function isPmuPinned(k: PmuViewKey): boolean {
+  return pinnedPmuViews.value.includes(k)
+}
+
+function togglePinPmu(k: PmuViewKey) {
+  const idx = pinnedPmuViews.value.indexOf(k)
+  if (idx >= 0) pinnedPmuViews.value.splice(idx, 1)
+  else pinnedPmuViews.value.push(k)
+}
+
+const visiblePinnedPmuViews = computed(() =>
+  pinnedPmuViews.value.filter((k) => k !== activePmuView.value),
+)
+
+function pmuViewLabel(k: PmuViewKey): string {
+  return PMU_VIEW_TABS.find((t) => t.key === k)?.label || k
+}
 
 interface TierVisual {
   levelLabel: string
@@ -214,20 +240,61 @@ const treeLayout = computed(() => {
       </div>
 
       <div class="sub-tabs">
-        <button :class="{ active: rightView === 'tx_tree' }" @click="rightView = 'tx_tree'">
-          并发事务路径树
-        </button>
-        <button :class="{ active: rightView === 'pmu_bars' }" @click="rightView = 'pmu_bars'">
-          PMU 计数器 Solo vs 并发对比
+        <div
+          v-for="tb in PMU_VIEW_TABS"
+          :key="tb.key"
+          class="pt-tab-chip"
+          :class="{ active: activePmuView === tb.key, pinned: isPmuPinned(tb.key) }"
+        >
+          <button
+            type="button"
+            class="pt-tab-btn"
+            :class="{ active: activePmuView === tb.key }"
+            :title="tb.tip"
+            @click="activePmuView = tb.key"
+          >
+            {{ tb.label }}
+          </button>
+          <button
+            type="button"
+            class="pt-pin-btn"
+            :class="{ on: isPmuPinned(tb.key) }"
+            :title="isPmuPinned(tb.key) ? `取消固定「${tb.label}」` : `固定「${tb.label}」并排对照`"
+            @click.stop="togglePinPmu(tb.key)"
+          >
+            {{ isPmuPinned(tb.key) ? '📌' : '⊕' }}
+          </button>
+        </div>
+        <button
+          v-if="pinnedPmuViews.length > 0"
+          type="button"
+          class="pt-clr-btn"
+          @click="pinnedPmuViews = []"
+        >
+          清空固定
         </button>
       </div>
     </div>
 
-    <div class="pt-grid">
-      <!-- ===== 左图：主从总线架构与各组件差异化 PMU 使用程度框图 ===== -->
-      <div class="arch-box">
+    <div class="pt-grid" :class="{ single: visiblePinnedPmuViews.length === 0 }">
+      <!-- 主视图与已固定对照视图按需渲染（默认仅显示 1 张清晰架构图） -->
+      <div
+        v-for="vk in [activePmuView, ...visiblePinnedPmuViews]"
+        :key="'pmu-pane-' + vk"
+        class="pt-view-pane"
+        :class="{ 'is-pinned': vk !== activePmuView }"
+      >
+        <div v-if="vk !== activePmuView" class="pt-pin-head">
+          <strong>📌 {{ pmuViewLabel(vk) }}</strong>
+          <div style="display: inline-flex; gap: 6px">
+            <button type="button" class="pt-clr-btn" @click="activePmuView = vk">设为主图</button>
+            <button type="button" class="pt-clr-btn" @click="togglePinPmu(vk)">✕ 取消</button>
+          </div>
+        </div>
 
-        <svg viewBox="0 0 568 362" class="arch-svg">
+        <!-- 视图 A：主从总线架构与各组件差异化 PMU 使用程度框图 -->
+        <div v-if="vk === 'arch'" class="arch-box">
+          <svg viewBox="0 0 568 362" class="arch-svg" :style="visiblePinnedPmuViews.length === 0 ? 'max-width: 780px; margin: 0 auto' : ''">
           <defs>
             <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
               <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
@@ -508,13 +575,11 @@ const treeLayout = computed(() => {
             </text>
           </g>
         </svg>
-      </div>
+        </div>
 
-      <!-- ===== 右侧：并发事务截断交集树 + PMU 硬件计数器 Solo vs Co-Run 程度对比 ===== -->
-      <div class="right-col">
-        <!-- 视图 1：分支事务图 & 各组件使用程度五级着色 -->
-        <div v-if="rightView === 'tx_tree'" class="tx-panel">
-          <svg :viewBox="`0 0 ${treeLayout.W} ${treeLayout.H}`" class="tree-svg">
+        <!-- 视图 B：并发事务截断交集树 -->
+        <div v-else-if="vk === 'tx_tree'" class="tx-panel">
+          <svg :viewBox="`0 0 ${treeLayout.W} ${treeLayout.H}`" class="tree-svg" :style="visiblePinnedPmuViews.length === 0 ? 'max-width: 700px; margin: 0 auto' : ''">
             <line
               v-for="(ed, ei) in treeLayout.edges"
               :key="ei"
@@ -636,15 +701,68 @@ const treeLayout = computed(() => {
 .bn-tag { color: #8c3727; background: #faf1ef; padding: 1.5px 7px; border-radius: 2px; font-size: 10.5px; font-weight: 600; }
 .bn-tag code { font-family: 'Consolas', monospace; font-weight: 700; }
 
-.pt-grid { display: grid; grid-template-columns: 1.12fr 0.88fr; gap: 24px; align-items: start; }
+.pt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; align-items: start; }
+.pt-grid.single { grid-template-columns: 1fr; }
+.pt-view-pane.is-pinned {
+  border-left: 1px solid #e6ecf2;
+  padding-left: 18px;
+}
+.pt-pin-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed #dce4ec;
+  font-size: 12px;
+  color: #1e293b;
+}
 .arch-box { border: none; padding: 0; background: transparent; }
-.right-col { border: none; border-left: 1px solid #edf2f7; padding: 0 0 0 22px; background: transparent; }
 .arch-svg, .tree-svg { width: 100%; height: auto; display: block; }
 
-.sub-tabs { display: inline-flex; gap: 14px; }
-.sub-tabs button { background: none; border: none; border-bottom: 2px solid transparent; padding: 3px 2px 5px; font-size: 12px; font-weight: 600; color: #64748b; cursor: pointer; }
-.sub-tabs button:hover { color: #1e293b; }
-.sub-tabs button.active { color: #1e293b; border-bottom-color: var(--rvs-accent); font-weight: 700; }
+.sub-tabs { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pt-tab-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  background: #f8fafc;
+  overflow: hidden;
+}
+.pt-tab-chip.active { border-color: var(--rvs-accent); }
+.pt-tab-btn {
+  background: transparent;
+  border: none;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #334155;
+  cursor: pointer;
+}
+.pt-tab-btn:hover { background: #ffffff; color: #0f172a; }
+.pt-tab-btn.active { background: var(--rvs-accent); color: #ffffff; }
+.pt-pin-btn {
+  background: rgba(255, 255, 255, 0.65);
+  border: none;
+  border-left: 1px solid #dbe3ec;
+  padding: 2px 6px;
+  font-size: 10px;
+  color: #64748b;
+  cursor: pointer;
+}
+.pt-pin-btn:hover { color: var(--rvs-accent); background: #ffffff; }
+.pt-pin-btn.on { background: #eaf3f0; color: var(--rvs-accent); font-weight: 700; }
+.pt-clr-btn {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #475569;
+  padding: 3px 8px;
+  border-radius: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pt-clr-btn:hover { background: #eef2f6; color: #0f172a; }
 
 .tx-expr-box { margin-top: 6px; background: #f8fafc; border-radius: 3px; padding: 8px 10px; font-size: 11.2px; color: #334155; display: flex; flex-direction: column; gap: 4px; }
 .te-row code { font-family: 'Consolas', monospace; color: #1e293b; background: #fff; padding: 1px 5px; border-radius: 2px; border: 1px solid #e5ebf1; word-break: break-all; }

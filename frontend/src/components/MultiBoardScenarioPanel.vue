@@ -32,6 +32,19 @@ const running = ref(false)
 const errorMsg = ref('')
 const runResult = ref<MultiBoardRunResponse | null>(null)
 const showDatasetsDrawer = ref(false)
+type MbViewLayer = 'topology' | 'gantt' | 'table'
+const mbViewLayer = ref<MbViewLayer>('topology')
+const pinnedMbLayers = ref<MbViewLayer[]>([])
+
+function isMbLayerPinned(k: MbViewLayer): boolean {
+  return pinnedMbLayers.value.includes(k)
+}
+
+function togglePinMbLayer(k: MbViewLayer) {
+  const idx = pinnedMbLayers.value.indexOf(k)
+  if (idx >= 0) pinnedMbLayers.value.splice(idx, 1)
+  else pinnedMbLayers.value.push(k)
+}
 
 const onlineBoards = computed(() =>
   (props.boards || []).filter((b) => b.status === 'online' || b.status === 'busy'),
@@ -170,21 +183,21 @@ interface DagEdgeArrow {
 const dagScene = computed(() => {
   const list = stages.value
   const isForkJoin = currentScenarioTpl.value?.topology_kind === 'fork_join' && list.length >= 3
-  const W = 960
+  const W = 1040
   const H = isForkJoin ? 258 : 196
-  const nodeW = isForkJoin ? 258 : 232
+  const nodeW = isForkJoin ? 260 : 252
   const nodeH = isForkJoin ? 104 : 138
 
   const coords: Array<{ x: number; y: number }> = isForkJoin
     ? [
         { x: 48, y: 16 },
         { x: 48, y: 138 },
-        { x: 560, y: 76 },
+        { x: 600, y: 76 },
       ]
     : [
-        { x: 16, y: 30 },
-        { x: 364, y: 30 },
-        { x: 712, y: 30 },
+        { x: 12, y: 30 },
+        { x: 394, y: 30 },
+        { x: 776, y: 30 },
       ]
 
   const nodes: DagNodeBox[] = list.slice(0, 3).map((st, idx) => {
@@ -439,10 +452,59 @@ watch(
       </div>
     </div>
 
+    <!-- 多板协同分层视图切换条（默认仅聚焦因果链节点拓扑单图，按需切换或固定时序甘特图与阶段汇总表） -->
+    <div class="mb-layer-bar">
+      <span class="mbl-lbl">视图层级：</span>
+      <div
+        v-for="tb in [
+          { key: 'topology' as MbViewLayer, label: '节点拓扑与配板', show: true },
+          { key: 'gantt' as MbViewLayer, label: '端到端时序甘特图', show: Boolean(ganttScene && runResult) },
+          { key: 'table' as MbViewLayer, label: '阶段时限汇总表', show: Boolean(runResult?.stages?.length) },
+        ].filter((x) => x.show)"
+        :key="tb.key"
+        class="mbl-chip"
+        :class="{ active: mbViewLayer === tb.key, pinned: isMbLayerPinned(tb.key) }"
+      >
+        <button
+          type="button"
+          class="mbl-btn"
+          :class="{ active: mbViewLayer === tb.key }"
+          @click="mbViewLayer = tb.key"
+        >
+          {{ tb.label }}
+        </button>
+        <button
+          type="button"
+          class="mbl-pin"
+          :class="{ on: isMbLayerPinned(tb.key) }"
+          :title="isMbLayerPinned(tb.key) ? '取消固定对照' : '固定到下方同屏对照'"
+          @click.stop="togglePinMbLayer(tb.key)"
+        >
+          {{ isMbLayerPinned(tb.key) ? '📌' : '⊕' }}
+        </button>
+      </div>
+      <button
+        v-if="pinnedMbLayers.length > 0"
+        type="button"
+        class="mbl-clr"
+        @click="pinnedMbLayers = []"
+      >
+        清空固定 ({{ pinnedMbLayers.length }})
+      </button>
+    </div>
+
     <!-- 3. 图示一：交互式多板架构与跨域因果链 DAG 拓扑图 (点击任意节点即可在下方单行调参) -->
-    <div class="mb-diagram-zone">
+    <div v-if="mbViewLayer === 'topology' || isMbLayerPinned('topology')" class="mb-diagram-zone">
       <div class="mbd-head">
-        <strong>多板节点映射与因果链拓扑图（点击节点可切换绑定开发板与干扰程序）</strong>
+        <strong>{{ mbViewLayer !== 'topology' ? '📌 ' : '' }}多板节点映射与因果链拓扑图（点击节点可切换绑定开发板与干扰程序）</strong>
+        <button
+          v-if="mbViewLayer !== 'topology'"
+          type="button"
+          class="mbl-clr"
+          @click="togglePinMbLayer('topology')"
+        >
+          ✕ 取消固定
+        </button>
       </div>
 
       <svg :viewBox="`0 0 ${dagScene.W} ${dagScene.H}`" class="mb-dag-svg">
@@ -639,15 +701,26 @@ watch(
       </div>
     </div>
 
-    <!-- 4. 图示二：端到端因果链双轨时序甘特瀑布图与截止期红线 -->
-    <div v-if="ganttScene && runResult" class="mb-diagram-zone">
+    <!-- 4. 图示二：端到端因果链双轨时序甘特瀑布图与截止期红线（按需切换或固定对照） -->
+    <div
+      v-if="ganttScene && runResult && (mbViewLayer === 'gantt' || isMbLayerPinned('gantt'))"
+      class="mb-diagram-zone"
+    >
       <div class="mbd-head">
-        <strong>端到端因果链时序甘特图（单核理想链路 vs 多核争用链路）</strong>
+        <strong>{{ mbViewLayer !== 'gantt' ? '📌 ' : '' }}端到端因果链时序甘特图（单核理想链路 vs 多核争用链路）</strong>
         <div class="mb-gantt-legend">
           <span><i class="g-sw solo" />单核计算耗时</span>
           <span><i class="g-sw net" />多核共享存储争用延时 (+ΔT)</span>
           <span><i class="g-sw hwm" />最坏抖动上界</span>
           <span><i class="g-sw dl" />端到端截止期 D<sub>E2E</sub></span>
+          <button
+            v-if="mbViewLayer !== 'gantt'"
+            type="button"
+            class="mbl-clr"
+            @click="togglePinMbLayer('gantt')"
+          >
+            ✕ 取消固定
+          </button>
         </div>
       </div>
 
@@ -763,8 +836,18 @@ watch(
       </svg>
     </div>
 
-    <!-- 5. 紧凑三线表：各节点实板/孪生指标汇总 -->
-    <div v-if="runResult?.stages?.length" class="mb-table-zone">
+    <!-- 5. 紧凑三线表：各节点实板/孪生指标汇总（按需切换或固定对照） -->
+    <div
+      v-if="runResult?.stages?.length && (mbViewLayer === 'table' || isMbLayerPinned('table'))"
+      class="mb-table-zone"
+    >
+      <div
+        v-if="mbViewLayer !== 'table'"
+        style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 12px; color: #1e293b"
+      >
+        <strong>📌 阶段时限与争用延时汇总表</strong>
+        <button type="button" class="mbl-clr" @click="togglePinMbLayer('table')">✕ 取消固定</button>
+      </div>
       <table class="mb-clean-table">
         <thead>
           <tr>
@@ -816,6 +899,64 @@ watch(
   padding: 14px 22px 24px;
   background: #ffffff;
   color: #1e293b;
+}
+
+.mb-layer-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  background: #f8fafc;
+  border: 1px solid #dce4ec;
+  border-radius: 3px;
+}
+.mbl-lbl {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #475569;
+}
+.mbl-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  background: #ffffff;
+  overflow: hidden;
+}
+.mbl-chip.active { border-color: var(--rvs-accent, #2f5568); }
+.mbl-btn {
+  background: transparent;
+  border: none;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #1e293b;
+  cursor: pointer;
+}
+.mbl-btn:hover { background: #f1f5f9; }
+.mbl-btn.active { background: var(--rvs-accent, #2f5568); color: #ffffff; }
+.mbl-pin {
+  background: #f8fafc;
+  border: none;
+  border-left: 1px solid #e2e8f0;
+  padding: 2px 6px;
+  font-size: 10px;
+  color: #64748b;
+  cursor: pointer;
+}
+.mbl-pin:hover { color: var(--rvs-accent, #2f5568); background: #ffffff; }
+.mbl-pin.on { background: #eaf3f0; color: var(--rvs-accent, #2f5568); font-weight: 700; }
+.mbl-clr {
+  margin-left: auto;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #475569;
+  padding: 3px 8px;
+  border-radius: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 .mb-topbar {

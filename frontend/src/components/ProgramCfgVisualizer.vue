@@ -42,7 +42,8 @@ const props = withDefaults(
   },
 )
 
-const viewTab = ref<'corun_cfg' | 'cr_timeline'>('corun_cfg')
+const viewTab = ref<'single_cfg' | 'corun_cfg' | 'cr_timeline'>('single_cfg')
+const pinCrTable = ref<boolean>(false)
 const kappa = ref<number>(16)
 const selectedCoPrim = ref<string>(props.coRunnerPrimitive || 'row_buffer')
 const hoveredOmega = ref<string | null>(null)
@@ -508,17 +509,34 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
         <div class="pcfg-mode-tabs">
           <button
             type="button"
+            :class="{ active: viewTab === 'single_cfg' }"
+            @click="viewTab = 'single_cfg'"
+          >
+            当前核控制流图
+          </button>
+          <button
+            type="button"
             :class="{ active: viewTab === 'corun_cfg' }"
             @click="viewTab = 'corun_cfg'"
           >
-            被测与干扰程序对照
+            跨核争用双图对照
           </button>
           <button
             type="button"
             :class="{ active: viewTab === 'cr_timeline' }"
             @click="viewTab = 'cr_timeline'"
           >
-            缓存冲突位置分布
+            缓存冲突引用表
+          </button>
+          <button
+            v-if="viewTab !== 'cr_timeline'"
+            type="button"
+            class="pcfg-pin-btn"
+            :class="{ on: pinCrTable }"
+            title="在下方固定或收起缓存冲突位置与复用龄引用表"
+            @click="pinCrTable = !pinCrTable"
+          >
+            {{ pinCrTable ? '📌 已固定引用表' : '⊕ 固定引用表' }}
           </button>
         </div>
       </div>
@@ -543,8 +561,8 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
       </span>
     </div>
 
-    <!-- 视图一：类论文 Fig. 1 & Fig. 4(a) 的 τ 与 τ' 并列控制流与无序区域图 -->
-    <div v-if="viewTab === 'corun_cfg'" class="pcfg-dual-stage">
+    <!-- 视图一：默认单图聚焦当前核 CFG，按需切换「跨核争用双图对照」 -->
+    <div v-if="viewTab === 'single_cfg' || viewTab === 'corun_cfg'" class="pcfg-dual-stage" :class="{ single: viewTab === 'single_cfg' }">
       <!-- 左栏: τ 受测程序 CFG -->
       <div class="pcfg-pane">
         <div class="pcfg-pane-hd">
@@ -725,8 +743,8 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
         </div>
       </div>
 
-      <!-- 中间跨核 Shared LLC 争用耦合指示桥 -->
-      <div class="pcfg-bridge">
+      <!-- 中间跨核 Shared LLC 争用耦合指示桥 (仅双图对照层级展开) -->
+      <div v-if="viewTab === 'corun_cfg'" class="pcfg-bridge">
         <div class="bridge-box">
           <span class="bb-tag">共享末级缓存 ({{ llcKb }}K)</span>
           <strong>{{ kappa }}路组相联替换</strong>
@@ -737,8 +755,8 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
         </div>
       </div>
 
-      <!-- 右栏: 并发干扰程序 CFG -->
-      <div class="pcfg-pane prime">
+      <!-- 右栏: 并发干扰程序 CFG (仅双图对照层级展开) -->
+      <div v-if="viewTab === 'corun_cfg'" class="pcfg-pane prime">
         <div class="pcfg-pane-hd">
           <span class="math-sym prime">干扰</span>
           <strong>{{ rightScene.title }}</strong>
@@ -890,8 +908,12 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
       </div>
     </div>
 
-    <!-- 视图二：类论文 Fig. 3 的争用域序列 C_s 与访存引用 r^k = (ω^k, δ^k, age^k) 构造表 -->
-    <div v-else class="pcfg-cr-panel">
+    <!-- 视图二：争用域序列 C_s 与访存引用 r^k = (ω^k, δ^k, age^k) 构造表（支持独立查看或固定在下方对照） -->
+    <div v-if="viewTab === 'cr_timeline' || pinCrTable" class="pcfg-cr-panel" :style="pinCrTable && viewTab !== 'cr_timeline' ? 'margin-top: 10px; border-top: 2px solid var(--rvs-accent)' : ''">
+      <div v-if="pinCrTable && viewTab !== 'cr_timeline'" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 11.5px; color: #1e293b">
+        <strong>📌 缓存冲突引用与驱逐阈值对照表</strong>
+        <button type="button" class="pcfg-pin-btn" @click="pinCrTable = false">✕ 取消固定</button>
+      </div>
       <div class="cr-seq-row">
         <div
           v-for="(u, idx) in tauCfg.outmostUrs"
@@ -1126,6 +1148,23 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
   grid-template-columns: 1.25fr 116px 0.92fr;
   gap: 8px;
   align-items: stretch;
+}
+.pcfg-dual-stage.single {
+  grid-template-columns: 1fr;
+}
+.pcfg-pin-btn {
+  border: 1px solid #cbd5e1 !important;
+  background: #f8fafc !important;
+  border-radius: 3px;
+  padding: 2px 8px !important;
+  font-size: 11px !important;
+  color: #475569 !important;
+}
+.pcfg-pin-btn.on {
+  background: #eaf3f0 !important;
+  border-color: var(--rvs-accent) !important;
+  color: var(--rvs-accent) !important;
+  font-weight: 700;
 }
 @media (max-width: 1024px) {
   .pcfg-dual-stage {

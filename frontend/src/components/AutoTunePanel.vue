@@ -91,6 +91,19 @@ const modalVisTab = ref<'gcc_opt' | 'cfg'>('gcc_opt')
 const expandedSuiteSig = ref<string>('')
 const expandedSuiteCoreId = ref<number>(1)
 const benchPickerCollapsed = ref(false)
+type TuneResultTab = 'top_suite' | 'convergence' | 'heatmap'
+const tuneResultTab = ref<TuneResultTab>('top_suite')
+const pinnedTuneTabs = ref<TuneResultTab[]>([])
+
+function isTuneTabPinned(k: TuneResultTab): boolean {
+  return pinnedTuneTabs.value.includes(k)
+}
+
+function togglePinTuneTab(k: TuneResultTab) {
+  const idx = pinnedTuneTabs.value.indexOf(k)
+  if (idx >= 0) pinnedTuneTabs.value.splice(idx, 1)
+  else pinnedTuneTabs.value.push(k)
+}
 
 const inspectedLibProg = computed(
   () => library.value.find((p) => p.key === inspectedLibProgKey.value) || null,
@@ -1545,132 +1558,198 @@ function exportSuiteJson() {
         </div>
       </div>
 
-      <!-- 双可视化视图：左 = 演化收敛轨迹图；右 = C程序库 × Top-K 减速热力矩阵 -->
-      <div class="vis-grid" v-if="convergenceSvg">
-        <!-- 左图：调参演化收敛曲线 -->
-        <div class="card">
-          <div class="v-head">
-            <h4>干扰配置搜索收敛曲线（跨程序几何平均减速比）</h4>
-          </div>
-          <div class="dot-legend">
-            <span><i style="background:#386b5e"></i>多通道异构</span>
-            <span><i style="background:#2f5568"></i>缓存写入</span>
-            <span><i style="background:#4b768c"></i>内存带宽</span>
-            <span><i style="background:#b8624b"></i>DRAM跨行</span>
-            <span><i style="background:#675c87"></i>TLB跨页</span>
-            <span><b class="env-line"></b>最优包络线</span>
-          </div>
-
-          <svg
-            :viewBox="`0 0 ${convergenceSvg.W} ${convergenceSvg.H}`"
-            class="conv-svg"
-            style="cursor: crosshair"
-            @mousemove="onConvMove"
-            @mouseleave="onConvLeave"
+      <!-- 搜索结果分层切换栏（默认仅聚焦单视图，避免收敛图、热力矩阵与套件列表一次性堆叠） -->
+      <div
+        v-if="convergenceSvg || activeJob.result?.top_suite?.length"
+        class="card"
+        style="padding: 7px 11px; margin-bottom: 10px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap"
+      >
+        <span style="font-size: 11.5px; font-weight: 700; color: #475569">结果视图：</span>
+        <div
+          v-for="tb in [
+            { key: 'top_suite' as TuneResultTab, label: `优选干扰配置集 (Top-${activeJob.result?.top_suite?.length || 0})`, show: Boolean(activeJob.result?.top_suite?.length) },
+            { key: 'convergence' as TuneResultTab, label: '搜索收敛曲线', show: Boolean(convergenceSvg) },
+            { key: 'heatmap' as TuneResultTab, label: '程序×配置减速矩阵', show: Boolean(activeJob.result?.top_suite?.length) },
+          ].filter((x) => x.show)"
+          :key="tb.key"
+          style="display: inline-flex; border: 1px solid #cbd5e1; border-radius: 3px; overflow: hidden; background: #f8fafc"
+        >
+          <button
+            type="button"
+            :style="tuneResultTab === tb.key ? 'background: var(--rvs-accent); color: #fff; border: none; padding: 4px 10px; font-size: 12px; font-weight: 700; cursor: pointer' : 'background: transparent; color: #1e293b; border: none; padding: 4px 10px; font-size: 12px; font-weight: 700; cursor: pointer'"
+            @click="tuneResultTab = tb.key"
           >
-            <g v-for="(tk, i) in convergenceSvg.yTicks" :key="i">
-              <line
-                :x1="convergenceSvg.padL"
-                :y1="tk.y"
-                :x2="convergenceSvg.W - convergenceSvg.padR"
-                :y2="tk.y"
-                stroke="#e2e8f0"
-              />
-              <text :x="convergenceSvg.padL - 6" :y="tk.y + 4" text-anchor="end" fill="#64748b" font-size="10" font-family="Consolas, monospace">
-                {{ tk.label }}
-              </text>
-            </g>
+            {{ tb.label }}
+          </button>
+          <button
+            type="button"
+            :title="isTuneTabPinned(tb.key) ? '取消固定对照' : '固定到下方同屏对照'"
+            :style="isTuneTabPinned(tb.key) ? 'background: #eaf3f0; color: var(--rvs-accent); border: none; border-left: 1px solid #dbe3ec; padding: 2px 6px; font-size: 10.5px; font-weight: 700; cursor: pointer' : 'background: #fff; color: #64748b; border: none; border-left: 1px solid #dbe3ec; padding: 2px 6px; font-size: 10.5px; cursor: pointer'"
+            @click.stop="togglePinTuneTab(tb.key)"
+          >
+            {{ isTuneTabPinned(tb.key) ? '📌' : '⊕' }}
+          </button>
+        </div>
+        <button
+          v-if="pinnedTuneTabs.length > 0"
+          type="button"
+          class="btn-xs"
+          style="margin-left: auto"
+          @click="pinnedTuneTabs = []"
+        >
+          清空固定 ({{ pinnedTuneTabs.length }})
+        </button>
+      </div>
 
-            <g v-if="convergenceSvg.splitX">
-              <line
-                :x1="convergenceSvg.splitX"
-                :y1="convergenceSvg.padT"
-                :x2="convergenceSvg.splitX"
-                :y2="convergenceSvg.H - convergenceSvg.padB"
-                stroke="#94a3b8"
-                stroke-dasharray="4 3"
-              />
-              <text :x="convergenceSvg.splitX + 5" :y="convergenceSvg.padT + 11" fill="#64748b" font-size="9.5">
-                第二阶段: 单参数敏感度采样 →
-              </text>
-            </g>
-
-            <path :d="convergenceSvg.bestPath" fill="none" stroke="#0f172a" stroke-width="2.1" />
-
-            <g v-for="d in convergenceSvg.dots" :key="d.eval_index">
-              <circle :cx="d.cx" :cy="d.cy" r="4.2" :fill="d.color" stroke="#fff" stroke-width="1.1">
-                <title>#{{ d.eval_index }} ({{ d.stage }}): {{ d.geo_slowdown }}× | {{ d.label }}</title>
-              </circle>
-            </g>
-
-            <g v-if="convergenceSvg.crosshair" style="pointer-events: none">
-              <line :x1="convergenceSvg.crosshair.cx" :y1="convergenceSvg.padT" :x2="convergenceSvg.crosshair.cx" :y2="convergenceSvg.H - convergenceSvg.padB" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
-              <line :x1="convergenceSvg.padL" :y1="convergenceSvg.crosshair.cy" :x2="convergenceSvg.W - convergenceSvg.padR" :y2="convergenceSvg.crosshair.cy" :stroke="convergenceSvg.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
-              <g v-for="pt in convergenceSvg.crosshair.points" :key="'cv-pt-' + pt.id">
-                <circle :cx="convergenceSvg.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 4.2 : 3" :fill="pt.color" stroke="#ffffff" stroke-width="1" />
-              </g>
-              <rect :x="convergenceSvg.crosshair.boxX" :y="convergenceSvg.crosshair.boxY" :width="convergenceSvg.crosshair.boxW" :height="convergenceSvg.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
-              <text :x="convergenceSvg.crosshair.boxX + 6" :y="convergenceSvg.crosshair.boxY + 13" font-size="8.9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ convergenceSvg.crosshair.xHeader }}</text>
-              <g v-for="(pt, pi) in convergenceSvg.crosshair.points" :key="'cv-r-' + pt.id">
-                <rect :x="convergenceSvg.crosshair.boxX + 6" :y="convergenceSvg.crosshair.boxY + 18.5 + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
-                <text :x="convergenceSvg.crosshair.boxX + 15" :y="convergenceSvg.crosshair.boxY + 24.5 + pi * 13.5" font-size="8.7" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
-              </g>
-            </g>
-
-            <text
-              :x="convergenceSvg.W / 2"
-              :y="convergenceSvg.H - 6"
-              text-anchor="middle"
-              fill="#64748b"
-              font-size="10"
-              font-family="Consolas, 'Microsoft YaHei', sans-serif"
-            >
-              评估序号 (1 .. {{ convergenceSvg.totalB }})
-            </text>
-          </svg>
+      <!-- 视图 A：调参演化收敛曲线（按需切换或固定对照） -->
+      <div
+        class="card"
+        v-if="convergenceSvg && (tuneResultTab === 'convergence' || isTuneTabPinned('convergence'))"
+      >
+        <div class="v-head">
+          <h4>{{ tuneResultTab !== 'convergence' ? '📌 ' : '' }}干扰配置搜索收敛曲线（跨程序几何平均减速比）</h4>
+          <button
+            v-if="tuneResultTab !== 'convergence'"
+            type="button"
+            class="btn-xs"
+            @click="togglePinTuneTab('convergence')"
+          >
+            ✕ 取消固定
+          </button>
+        </div>
+        <div class="dot-legend">
+          <span><i style="background:#386b5e"></i>多通道异构</span>
+          <span><i style="background:#2f5568"></i>缓存写入</span>
+          <span><i style="background:#4b768c"></i>内存带宽</span>
+          <span><i style="background:#b8624b"></i>DRAM跨行</span>
+          <span><i style="background:#675c87"></i>TLB跨页</span>
+          <span><b class="env-line"></b>最优包络线</span>
         </div>
 
-        <!-- 右图：所选 C 程序库 × Top-K 优选配置减速热力矩阵 -->
-        <div class="card" v-if="activeJob.result?.top_suite?.length">
-          <div class="v-head">
-            <h4>被测 C 程序 × Top-{{ activeJob.result.top_suite.length }} 配置减速比矩阵</h4>
+        <svg
+          :viewBox="`0 0 ${convergenceSvg.W} ${convergenceSvg.H}`"
+          class="conv-svg"
+          style="cursor: crosshair; max-height: 290px"
+          @mousemove="onConvMove"
+          @mouseleave="onConvLeave"
+        >
+          <g v-for="(tk, i) in convergenceSvg.yTicks" :key="i">
+            <line
+              :x1="convergenceSvg.padL"
+              :y1="tk.y"
+              :x2="convergenceSvg.W - convergenceSvg.padR"
+              :y2="tk.y"
+              stroke="#e2e8f0"
+            />
+            <text :x="convergenceSvg.padL - 6" :y="tk.y + 4" text-anchor="end" fill="#64748b" font-size="10" font-family="Consolas, monospace">
+              {{ tk.label }}
+            </text>
+          </g>
+
+          <g v-if="convergenceSvg.splitX">
+            <line
+              :x1="convergenceSvg.splitX"
+              :y1="convergenceSvg.padT"
+              :x2="convergenceSvg.splitX"
+              :y2="convergenceSvg.H - convergenceSvg.padB"
+              stroke="#94a3b8"
+              stroke-dasharray="4 3"
+            />
+            <text :x="convergenceSvg.splitX + 5" :y="convergenceSvg.padT + 11" fill="#64748b" font-size="9.5">
+              第二阶段: 单参数敏感度采样 →
+            </text>
+          </g>
+
+          <path :d="convergenceSvg.bestPath" fill="none" stroke="#0f172a" stroke-width="2.1" />
+
+          <g v-for="d in convergenceSvg.dots" :key="d.eval_index">
+            <circle :cx="d.cx" :cy="d.cy" r="4.2" :fill="d.color" stroke="#fff" stroke-width="1.1">
+              <title>#{{ d.eval_index }} ({{ d.stage }}): {{ d.geo_slowdown }}× | {{ d.label }}</title>
+            </circle>
+          </g>
+
+          <g v-if="convergenceSvg.crosshair" style="pointer-events: none">
+            <line :x1="convergenceSvg.crosshair.cx" :y1="convergenceSvg.padT" :x2="convergenceSvg.crosshair.cx" :y2="convergenceSvg.H - convergenceSvg.padB" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
+            <line :x1="convergenceSvg.padL" :y1="convergenceSvg.crosshair.cy" :x2="convergenceSvg.W - convergenceSvg.padR" :y2="convergenceSvg.crosshair.cy" :stroke="convergenceSvg.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
+            <g v-for="pt in convergenceSvg.crosshair.points" :key="'cv-pt-' + pt.id">
+              <circle :cx="convergenceSvg.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 4.2 : 3" :fill="pt.color" stroke="#ffffff" stroke-width="1" />
+            </g>
+            <rect :x="convergenceSvg.crosshair.boxX" :y="convergenceSvg.crosshair.boxY" :width="convergenceSvg.crosshair.boxW" :height="convergenceSvg.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
+            <text :x="convergenceSvg.crosshair.boxX + 6" :y="convergenceSvg.crosshair.boxY + 13" font-size="8.9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ convergenceSvg.crosshair.xHeader }}</text>
+            <g v-for="(pt, pi) in convergenceSvg.crosshair.points" :key="'cv-r-' + pt.id">
+              <rect :x="convergenceSvg.crosshair.boxX + 6" :y="convergenceSvg.crosshair.boxY + 18.5 + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
+              <text :x="convergenceSvg.crosshair.boxX + 15" :y="convergenceSvg.crosshair.boxY + 24.5 + pi * 13.5" font-size="8.7" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
+            </g>
+          </g>
+
+          <text
+            :x="convergenceSvg.W / 2"
+            :y="convergenceSvg.H - 6"
+            text-anchor="middle"
+            fill="#64748b"
+            font-size="10"
+            font-family="Consolas, 'Microsoft YaHei', sans-serif"
+          >
+            评估序号 (1 .. {{ convergenceSvg.totalB }})
+          </text>
+        </svg>
+      </div>
+
+      <!-- 视图 B：所选 C 程序库 × Top-K 优选配置减速热力矩阵（按需切换或固定对照） -->
+      <div
+        class="card"
+        v-if="activeJob.result?.top_suite?.length && (tuneResultTab === 'heatmap' || isTuneTabPinned('heatmap'))"
+      >
+        <div class="v-head">
+          <h4>{{ tuneResultTab !== 'heatmap' ? '📌 ' : '' }}被测 C 程序 × Top-{{ activeJob.result.top_suite.length }} 配置减速比矩阵</h4>
+          <div style="display: inline-flex; gap: 6px">
             <button class="btn-xs" @click="exportSuiteJson">导出套件 JSON</button>
+            <button
+              v-if="tuneResultTab !== 'heatmap'"
+              type="button"
+              class="btn-xs"
+              @click="togglePinTuneTab('heatmap')"
+            >
+              ✕ 取消固定
+            </button>
           </div>
-          <div class="heatmap-scroll">
-            <table class="hm-table">
-              <thead>
-                <tr>
-                  <th>受测 C 程序 (Solo 基线)</th>
-                  <th v-for="(_, ci) in activeJob.result.top_suite" :key="ci">
-                    #{{ ci + 1 }}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(prog, pi) in activeJob.result.programs" :key="prog.key">
-                  <td class="prog-cell">
-                    <strong>{{ prog.name.split(' ')[0] }}</strong>
-                    <small v-if="prog.solo_ms">{{ prog.solo_ms }} ms</small>
-                  </td>
-                  <td
-                    v-for="(cfg, ci) in activeJob.result.top_suite"
-                    :key="ci"
-                    class="hm-val"
-                    :style="heatCellStyle(cfg.per_program?.[pi]?.slowdown || 1)"
-                    :title="`${prog.name}\n配置 #${ci + 1}: ${cfg.label}\nCo-run: ${cfg.per_program?.[pi]?.corun_ms}ms (净延迟 +${cfg.per_program?.[pi]?.net_delay_ms}ms)`"
-                  >
-                    {{ cfg.per_program?.[pi]?.slowdown?.toFixed(2) }}×
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p class="hm-hint">注：悬停任意单元格可检视该程序在此干扰配置下的共运行耗时与净争用延迟 ΔT。</p>
+        </div>
+        <div class="heatmap-scroll">
+          <table class="hm-table">
+            <thead>
+              <tr>
+                <th>受测 C 程序 (Solo 基线)</th>
+                <th v-for="(_, ci) in activeJob.result.top_suite" :key="ci">
+                  #{{ ci + 1 }}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(prog, pi) in activeJob.result.programs" :key="prog.key">
+                <td class="prog-cell">
+                  <strong>{{ prog.name.split(' ')[0] }}</strong>
+                  <small v-if="prog.solo_ms">{{ prog.solo_ms }} ms</small>
+                </td>
+                <td
+                  v-for="(cfg, ci) in activeJob.result.top_suite"
+                  :key="ci"
+                  class="hm-val"
+                  :style="heatCellStyle(cfg.per_program?.[pi]?.slowdown || 1)"
+                  :title="`${prog.name}\n配置 #${ci + 1}: ${cfg.label}\nCo-run: ${cfg.per_program?.[pi]?.corun_ms}ms (净延迟 +${cfg.per_program?.[pi]?.net_delay_ms}ms)`"
+                >
+                  {{ cfg.per_program?.[pi]?.slowdown?.toFixed(2) }}×
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
 
-      <!-- Top-K 优选配置明细列表（支持一键回填到单次精测台或整套送入批量台批跑） -->
-      <div class="card" v-if="activeJob.result?.top_suite?.length">
+      <!-- 视图 C：Top-K 优选配置明细列表（默认主视图，支持一键回填到单次精测台或整套送入批量台批跑） -->
+      <div
+        class="card"
+        v-if="activeJob.result?.top_suite?.length && (tuneResultTab === 'top_suite' || isTuneTabPinned('top_suite'))"
+      >
         <div class="v-head">
           <h4>自动调参优选 Top-{{ activeJob.result.top_suite.length }} 多核干扰配置集</h4>
           <div style="display: flex; gap: 6px; flex-wrap: wrap">

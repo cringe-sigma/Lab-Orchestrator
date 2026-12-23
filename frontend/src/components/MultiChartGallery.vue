@@ -43,6 +43,17 @@ watch(
 )
 const layoutMode = ref<'split' | 'canvas'>('canvas')
 const empParamFocus = ref<'ranking' | 'stride' | 'ws' | 'duty' | 'cores' | 'mode' | 'quad'>('ranking')
+const pinnedGalleryCharts = ref<ChartKind[]>([])
+
+function isGalleryChartPinned(k: ChartKind): boolean {
+  return pinnedGalleryCharts.value.includes(k)
+}
+
+function togglePinGalleryChart(k: ChartKind) {
+  const idx = pinnedGalleryCharts.value.indexOf(k)
+  if (idx >= 0) pinnedGalleryCharts.value.splice(idx, 1)
+  else pinnedGalleryCharts.value.push(k)
+}
 const metricKey = ref<MetricKey>('hwm_if')
 const groupDim = ref<GroupDimKey>('dominant_channel')
 const lineXMode = ref<LineXAxisKey>('stride_bytes')
@@ -1392,18 +1403,74 @@ const paramImpactData = computed(() => {
     (k) => `${k}C`,
   )
 
-  const ranked = [fStride, fWs, fCores, fDuty, fMode].sort((a, b) => b.span - a.span)
-  const maxSpan = Math.max(0.01, ...ranked.map((f) => f.span))
+  const quantileEmp = (sorted: number[], q: number) => {
+    if (!sorted.length) return 0
+    if (sorted.length === 1) return sorted[0]
+    const pos = (sorted.length - 1) * q
+    const b = Math.floor(pos)
+    const r = pos - b
+    return sorted[b] + r * (sorted[Math.min(sorted.length - 1, b + 1)] - sorted[b])
+  }
+
+  const ranked = [fStride, fWs, fCores, fDuty, fMode]
+    .map((f) => {
+      const bMeans = f.pts.map((p) => p.meanV).sort((a, b) => a - b)
+      const bPeaks = f.pts.map((p) => p.peakV)
+      const minV = quantileEmp(bMeans, 0)
+      const q1V = quantileEmp(bMeans, 0.25)
+      const medV = quantileEmp(bMeans, 0.5)
+      const q3V = quantileEmp(bMeans, 0.75)
+      const maxV = bPeaks.length ? Math.max(...bPeaks) : minV
+      return { ...f, minV, q1V, medV, q3V, maxV }
+    })
+    .sort((a, b) => b.maxV - a.maxV || b.span - a.span)
+
+  const bpW = 740
+  const bpH = 228
+  const bpPadL = 166
+  const bpPadR = 176
+  const bpPadT = 22
+  const bpPadB = 30
+  const bpInnerW = bpW - bpPadL - bpPadR
+  const bpInnerH = bpH - bpPadT - bpPadB
+  const bpLo = metricMeta[metricKey.value].unit === '×' ? Math.min(1.0, ...ranked.map((r) => r.minV)) : 0
+  const bpHi = Math.max(bpLo + 0.4, ...ranked.map((r) => r.maxV * 1.08))
+  const bpXOf = (v: number) => bpPadL + ((Math.max(bpLo, Math.min(bpHi, v)) - bpLo) / Math.max(0.05, bpHi - bpLo)) * bpInnerW
+  const bpSlot = bpInnerH / Math.max(1, ranked.length)
 
   return {
-    ranked: ranked.map((f) => ({
-      ...f,
-      pct: Math.round((f.span / maxSpan) * 100),
-      spanText:
-        f.bucketCount >= 2
-          ? `Δ = ${fmtMetric(f.span)}`
-          : '单档样本',
-    })),
+    overviewBoxplot: {
+      W: bpW,
+      H: bpH,
+      padL: bpPadL,
+      padR: bpPadR,
+      padT: bpPadT,
+      padB: bpPadB,
+      innerW: bpInnerW,
+      innerH: bpInnerH,
+      baseX: bpXOf(bpLo),
+      xTicks: [0, 0.25, 0.5, 0.75, 1].map((t) => {
+        const v = bpLo + t * (bpHi - bpLo)
+        return { x: bpXOf(v), label: fmtMetric(v) }
+      }),
+      rows: ranked.map((r, i) => {
+        const cy = bpPadT + i * bpSlot + bpSlot / 2
+        return {
+          ...r,
+          rank: i + 1,
+          shortTitle: r.title.replace(/^\[[A-Z]\]\s*/, '').split(/\s+/)[0],
+          cy,
+          xMin: bpXOf(r.minV),
+          xQ1: bpXOf(r.q1V),
+          xMed: bpXOf(r.medV),
+          xQ3: bpXOf(r.q3V),
+          xMax: bpXOf(r.maxV),
+          dotXs: r.pts.map((p) => bpXOf(p.meanV)),
+          summaryText: `P50 ${fmtMetric(r.medV)} · 上界 ${fmtMetric(r.maxV)}`,
+        }
+      }),
+    },
+    ranked,
     allPanels: [fStride, fWs, fDuty, fCores, fMode],
     panels: [fStride, fWs, fDuty, fCores.bucketCount >= fMode.bucketCount ? fCores : fMode],
   }
@@ -1541,6 +1608,17 @@ function exportCurrentChart(format: 'svg' | 'png') {
             <span>{{ ct.label }}</span>
           </button>
         </div>
+
+        <button
+          v-if="activeChart !== 'quad_overview'"
+          type="button"
+          class="ct-btn"
+          style="margin-left: auto"
+          :class="{ active: isGalleryChartPinned(activeChart) }"
+          @click="togglePinGalleryChart(activeChart)"
+        >
+          {{ isGalleryChartPinned(activeChart) ? '📌 已固定对照' : '⊕ 固定当前图' }}
+        </button>
       </div>
 
       <!-- 动态度量指标、分组轴与显示图层开关 -->
@@ -1859,31 +1937,85 @@ function exportCurrentChart(format: 'svg' | 'png') {
 
         <div v-if="empParamFocus === 'ranking'" class="quad-card" style="padding: 12px 14px">
           <div class="qc-head">
-            <strong>实测五维参数对「{{ metricMeta[metricKey].label }}」的影响敏感度排行</strong>
+            <strong>实测五维参数干扰分布箱线总览（{{ metricMeta[metricKey].label }} · 点击任一参数进入单维图）</strong>
           </div>
-          <div class="pit-rows">
-            <div
-              v-for="(f, fi) in paramImpactData.ranked"
-              :key="f.key"
-              class="pit-row"
-              style="cursor: pointer"
-              @click="empParamFocus = f.key as any"
-            >
-              <span class="pit-name"><b>#{{ fi + 1 }}</b> {{ f.title.replace(/^\[[A-Z]\]\s*/, '') }} ({{ f.bucketCount }}档)</span>
-              <div class="pit-track">
-                <div class="pit-fill" :style="{ width: `${f.bucketCount >= 2 ? Math.max(6, f.pct) : 4}%` }"></div>
-                <span class="pit-span">{{ f.spanText }}</span>
-              </div>
-              <span class="pit-best">峰值: <strong>{{ f.bestLabel }}</strong></span>
-              <button
-                type="button"
-                class="btn-zoom"
-                @click.stop="empParamFocus = f.key as any"
+          <svg :viewBox="`0 0 ${paramImpactData.overviewBoxplot.W} ${paramImpactData.overviewBoxplot.H}`" class="chart-svg">
+            <rect
+              :x="paramImpactData.overviewBoxplot.padL"
+              :y="paramImpactData.overviewBoxplot.padT"
+              :width="paramImpactData.overviewBoxplot.innerW"
+              :height="paramImpactData.overviewBoxplot.innerH"
+              fill="#fbfdff"
+              stroke="#cbd5e1"
+            />
+            <g v-for="(xt, xi) in paramImpactData.overviewBoxplot.xTicks" :key="'epx-' + xi">
+              <line
+                :x1="xt.x"
+                :y1="paramImpactData.overviewBoxplot.padT"
+                :x2="xt.x"
+                :y2="paramImpactData.overviewBoxplot.H - paramImpactData.overviewBoxplot.padB"
+                stroke="#e2e8f0"
+              />
+              <text
+                :x="xt.x"
+                :y="paramImpactData.overviewBoxplot.H - 10"
+                text-anchor="middle"
+                font-size="9.5"
+                fill="#475569"
+                font-family="Consolas, monospace"
               >
-                单参图 ▸
-              </button>
-            </div>
-          </div>
+                {{ xt.label }}
+              </text>
+            </g>
+            <g
+              v-for="row in paramImpactData.overviewBoxplot.rows"
+              :key="'epr-' + row.key"
+              style="cursor: pointer"
+              @click="empParamFocus = row.key as any"
+            >
+              <text
+                :x="paramImpactData.overviewBoxplot.padL - 10"
+                :y="row.cy + 4"
+                text-anchor="end"
+                font-size="10.5"
+                font-weight="700"
+                fill="#1e293b"
+                font-family="Consolas, 'Microsoft YaHei', sans-serif"
+              >
+                #{{ row.rank }} {{ row.shortTitle }} ({{ row.bucketCount }}档)
+              </text>
+              <line :x1="row.xMin" :y1="row.cy" :x2="row.xMax" :y2="row.cy" stroke="#475569" stroke-width="1.3" />
+              <line :x1="row.xMin" :y1="row.cy - 5" :x2="row.xMin" :y2="row.cy + 5" stroke="#475569" stroke-width="1.3" />
+              <rect
+                :x="row.xQ1"
+                :y="row.cy - 7"
+                :width="Math.max(4, row.xQ3 - row.xQ1)"
+                height="14"
+                rx="2"
+                fill="#e6f0ec"
+                stroke="#1f6f54"
+                stroke-width="1.4"
+              />
+              <line :x1="row.xMed" :y1="row.cy - 7" :x2="row.xMed" :y2="row.cy + 7" stroke="#0f172a" stroke-width="2.1" />
+              <circle v-for="(dx, di) in row.dotXs" :key="di" :cx="dx" :cy="row.cy" r="2.6" fill="#2b4c7e" opacity="0.7" />
+              <polygon
+                :points="`${row.xMax},${row.cy - 5} ${row.xMax + 5},${row.cy} ${row.xMax},${row.cy + 5} ${row.xMax - 5},${row.cy}`"
+                fill="#8b3a3a"
+                stroke="#0f172a"
+                stroke-width="0.9"
+              />
+              <text
+                :x="paramImpactData.overviewBoxplot.W - paramImpactData.overviewBoxplot.padR + 10"
+                :y="row.cy + 4"
+                font-size="9.5"
+                font-weight="700"
+                fill="#1e293b"
+                font-family="Consolas, 'Microsoft YaHei', monospace"
+              >
+                {{ row.summaryText }}
+              </text>
+            </g>
+          </svg>
         </div>
 
         <div
@@ -2335,12 +2467,100 @@ function exportCurrentChart(format: 'svg' | 'png') {
           </svg>
         </template>
       </div>
+
+      <!-- 按需固定对照区：用户自选多张实测图表并排对照 -->
+      <div
+        v-if="pinnedGalleryCharts.filter((k) => k !== activeChart).length > 0"
+        class="mcg-pinned-tray"
+      >
+        <div class="mpt-head">
+          <strong>📌 已固定对照图表 ({{ pinnedGalleryCharts.filter((k) => k !== activeChart).length }})</strong>
+          <button type="button" class="btn-zoom" @click="pinnedGalleryCharts = []">清空固定</button>
+        </div>
+        <div class="quad-grid">
+          <div
+            v-for="pk in pinnedGalleryCharts.filter((k) => k !== activeChart)"
+            :key="'mcg-pin-' + pk"
+            class="quad-card"
+          >
+            <div class="qc-head">
+              <strong>📌 {{ chartGroups.flatMap((g) => g.items).find((it) => it.key === pk)?.label || pk }}</strong>
+              <div style="display: inline-flex; gap: 6px">
+                <button type="button" class="btn-zoom" @click="activeChart = pk">设为主图</button>
+                <button type="button" class="btn-zoom" @click="togglePinGalleryChart(pk)">✕ 取消</button>
+              </div>
+            </div>
+            <svg v-if="pk === 'grouped_bar' && groupedBarData" :viewBox="`0 0 ${groupedBarData.W} ${groupedBarData.H}`" class="chart-svg">
+              <rect :x="groupedBarData.padL" :y="groupedBarData.padT" :width="groupedBarData.innerW" :height="groupedBarData.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+              <g v-for="cl in groupedBarData.positioned" :key="cl.progName">
+                <text :x="cl.labelX" :y="groupedBarData.H - 12" text-anchor="middle" font-size="9" fill="#1e293b" font-weight="600">{{ cl.shortProg }}</text>
+                <template v-for="(b, bi) in cl.rects" :key="bi">
+                  <rect v-if="b" :x="b.x" :y="b.y" :width="b.w" :height="b.h" :fill="b.color" opacity="0.88" />
+                </template>
+              </g>
+            </svg>
+            <svg v-else-if="pk === 'scaling_line' && scalingLineData" :viewBox="`0 0 ${scalingLineData.W} ${scalingLineData.H}`" class="chart-svg">
+              <rect :x="scalingLineData.padL" :y="scalingLineData.padT" :width="scalingLineData.innerW" :height="scalingLineData.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+              <g v-for="(xt, i) in scalingLineData.xTicks" :key="i">
+                <text :x="xt.x" :y="scalingLineData.H - 10" text-anchor="middle" font-size="9" fill="#1e293b">{{ xt.label }}</text>
+              </g>
+              <path v-for="s in scalingLineData.mappedSeries" :key="s.progName" :d="s.path" fill="none" :stroke="s.color" stroke-width="2" />
+            </svg>
+            <svg v-else-if="pk === 'boxplot_strip' && boxplotStripData" :viewBox="`0 0 ${boxplotStripData.W} ${boxplotStripData.H}`" class="chart-svg">
+              <rect :x="boxplotStripData.padL" :y="boxplotStripData.padT" :width="boxplotStripData.innerW" :height="boxplotStripData.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+              <g v-for="g in boxplotStripData.groups" :key="g.key">
+                <line :x1="g.cx" :y1="g.yMax" :x2="g.cx" :y2="g.yMin" stroke="#475569" stroke-width="1.3" />
+                <rect :x="g.cx - g.boxW / 2" :y="g.yQ3" :width="g.boxW" :height="Math.max(3, g.yQ1 - g.yQ3)" :fill="g.color" fill-opacity="0.2" :stroke="g.color" />
+                <line :x1="g.cx - g.boxW / 2" :y1="g.yMed" :x2="g.cx + g.boxW / 2" :y2="g.yMed" :stroke="g.color" stroke-width="2" />
+                <text :x="g.cx" :y="boxplotStripData.H - 12" text-anchor="middle" font-size="9" fill="#1e293b">{{ g.key }}</text>
+              </g>
+            </svg>
+            <svg v-else-if="pk === 'ecdf_multi' && ecdfMultiData" :viewBox="`0 0 ${ecdfMultiData.W} ${ecdfMultiData.H}`" class="chart-svg">
+              <rect :x="ecdfMultiData.padL" :y="ecdfMultiData.padT" :width="ecdfMultiData.innerW" :height="ecdfMultiData.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+              <path v-for="cv in ecdfMultiData.curves" :key="cv.label" :d="cv.path" fill="none" :stroke="cv.color" stroke-width="2" />
+            </svg>
+            <svg v-else-if="pk === 'radar_spider' && radarSvgData" :viewBox="`0 0 ${radarSvgData.W} ${radarSvgData.H}`" class="chart-svg">
+              <polygon v-for="(rg, ri) in radarSvgData.rings" :key="ri" :points="rg.points" fill="none" stroke="#cbd5e1" stroke-width="0.9" />
+              <g v-for="pg in radarSvgData.polygons" :key="pg.progName">
+                <polygon :points="pg.points" :fill="pg.color" fill-opacity="0.13" :stroke="pg.color" stroke-width="1.8" />
+              </g>
+            </svg>
+            <svg v-else-if="pk === 'param_impact' && paramImpactData" :viewBox="`0 0 ${paramImpactData.overviewBoxplot.W} ${paramImpactData.overviewBoxplot.H}`" class="chart-svg">
+              <rect :x="paramImpactData.overviewBoxplot.padL" :y="paramImpactData.overviewBoxplot.padT" :width="paramImpactData.overviewBoxplot.innerW" :height="paramImpactData.overviewBoxplot.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+              <g v-for="row in paramImpactData.overviewBoxplot.rows" :key="row.key">
+                <text :x="paramImpactData.overviewBoxplot.padL - 8" :y="row.cy + 3.5" text-anchor="end" font-size="9.5" fill="#1e293b">{{ row.shortTitle }}</text>
+                <line :x1="row.xMin" :y1="row.cy" :x2="row.xMax" :y2="row.cy" stroke="#475569" stroke-width="1.2" />
+                <rect :x="row.xQ1" :y="row.cy - 6" :width="Math.max(4, row.xQ3 - row.xQ1)" height="12" fill="#e6f0ec" stroke="#1f6f54" />
+                <line :x1="row.xMed" :y1="row.cy - 6" :x2="row.xMed" :y2="row.cy + 6" stroke="#0f172a" stroke-width="2" />
+              </g>
+            </svg>
+            <div v-else style="padding: 16px; text-align: center; font-size: 11.5px; color: #475569">
+              已固定该视图，点击「设为主图」打开完整高清交互画布
+            </div>
+          </div>
+        </div>
+      </div>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.mcg-pinned-tray {
+  margin-top: 10px;
+  padding: 10px;
+  background: #f2f6fa;
+  border: 1px dashed var(--rvs-accent, #1f6f54);
+  border-radius: 4px;
+}
+.mpt-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--rvs-accent, #1f6f54);
+}
 .mcg-fs-backdrop {
   position: fixed;
   inset: 0;

@@ -21,6 +21,55 @@ const copyToast = ref('')
 const showExportDrawer = ref(false)
 const exportTab = ref<'latex' | 'markdown'>('latex')
 
+type PaLayerKey = 'wcet_timing' | 'channel_coupling' | 'steady_ecdf' | 'pmu_attribution' | 'mechanisms'
+const paLayer = ref<PaLayerKey>('wcet_timing')
+const pinnedPaLayers = ref<PaLayerKey[]>([])
+const couplingSubTab = ref<'duty_curve' | 'single_ch' | 'synergy_eta'>('duty_curve')
+const mechSubTab = ref<'overview' | 'sweet_spot'>('overview')
+
+const availablePaLayers = computed<Array<{ key: PaLayerKey; label: string; tip: string }>>(() => {
+  const list: Array<{ key: PaLayerKey; label: string; tip: string }> = [
+    { key: 'wcet_timing', label: '实时 WCET 与时序', tip: '单核 T_solo、并发 T_corun、实测 WCET_obs 上界与截止时限可调度性分析' },
+    { key: 'channel_coupling', label: '通道耦合与占空比', tip: '占空比步进响应曲线、单通道同构饱和增益与多通道耦合协同系数 η_synergy' },
+    { key: 'steady_ecdf', label: '稳态置信区间 ECDF', tip: 'Solo vs Co-Run 经验累积分布曲线与非参数 Bootstrap 95% 置信区间稳态检验' },
+  ]
+  if (payload.value?.pmu_topology) {
+    list.push({
+      key: 'pmu_attribution',
+      label: '共享资源 PMU 归因',
+      tip: '四核并发访问下 LLC / DRAM / 总线 / dTLB 共享资源使用程度与首交瓶颈路径',
+    })
+  }
+  if (payload.value && payload.value.source !== 'live_board') {
+    list.push({
+      key: 'mechanisms',
+      label: '调参机制对比',
+      tip: '多类最坏干扰搜索机制综合指标对比与减速强度敏感区间分析',
+    })
+  }
+  return list
+})
+
+function isPaLayerPinned(k: PaLayerKey): boolean {
+  return pinnedPaLayers.value.includes(k)
+}
+
+function togglePinPaLayer(k: PaLayerKey) {
+  const idx = pinnedPaLayers.value.indexOf(k)
+  if (idx >= 0) pinnedPaLayers.value.splice(idx, 1)
+  else pinnedPaLayers.value.push(k)
+}
+
+const visiblePinnedPaLayers = computed(() =>
+  pinnedPaLayers.value.filter(
+    (k) => k !== paLayer.value && availablePaLayers.value.some((a) => a.key === k),
+  ),
+)
+
+function paLayerLabel(k: PaLayerKey): string {
+  return availablePaLayers.value.find((a) => a.key === k)?.label || k
+}
+
 async function loadAnalysis() {
   loading.value = true
   errMsg.value = ''
@@ -437,364 +486,427 @@ function onPaDutyLeave() {
       </div>
 
       <template v-else>
-      <!-- ===== 0-A. 主界面：表图联动多核耗时分布工作台 ===== -->
+      <!-- 一级分层切换栏（避免多块大型图表纵向堆叠，支持按需固定对照模块） -->
+      <div class="pa-layer-bar">
+        <span class="pal-prefix">分析层级：</span>
+        <div
+          v-for="ly in availablePaLayers"
+          :key="ly.key"
+          class="pal-chip"
+          :class="{ active: paLayer === ly.key, pinned: isPaLayerPinned(ly.key) }"
+        >
+          <button
+            type="button"
+            class="pal-btn"
+            :class="{ active: paLayer === ly.key }"
+            :title="ly.tip"
+            @click="paLayer = ly.key"
+          >
+            {{ ly.label }}
+          </button>
+          <button
+            type="button"
+            class="pal-pin"
+            :class="{ on: isPaLayerPinned(ly.key) }"
+            :title="isPaLayerPinned(ly.key) ? `取消固定「${ly.label}」` : `固定「${ly.label}」到下方对照`"
+            @click.stop="togglePinPaLayer(ly.key)"
+          >
+            {{ isPaLayerPinned(ly.key) ? '📌' : '⊕' }}
+          </button>
+        </div>
+        <button
+          v-if="pinnedPaLayers.length > 0"
+          type="button"
+          class="pal-clear"
+          @click="pinnedPaLayers = []"
+        >
+          清空固定 ({{ pinnedPaLayers.length }})
+        </button>
+      </div>
+
+      <!-- ===== 层级 1：实时 WCET 与时序分布（单图聚焦） ===== -->
       <MulticoreTimingViewer
-        v-if="payload.multicore_timing_profile"
+        v-if="(paLayer === 'wcet_timing' || isPaLayerPinned('wcet_timing')) && payload.multicore_timing_profile"
         :profile="payload.multicore_timing_profile"
         :board-title="payload.board_title"
       />
 
-      <!-- ===== 以下深度归因与机制对比模块默认折叠减负，按需点开查看 ===== -->
-      <div class="pa-folds-stack">
-        <!-- 折叠 1: PMU 共享资源占用与争用通道拓扑图 -->
-        <details v-if="payload.pmu_topology" class="rvs-fold">
-          <summary>
-            <span class="rvs-fold-title">
-              {{
-                payload.pmu_topology.pmu_mode === 'hardware_perf'
-                  ? '实板 Linux perf 硬件性能计数器与共享资源争用路径'
-                  : '共享资源争用路径模型估算图（本次未采集硬件 perf 寄存器，仅按访存配置估算）'
-              }}
-            </span>
-            <span class="rvs-fold-meta">点击展开四核 → LLC / DRAM / TLB 争用路径</span>
-          </summary>
-          <div class="rvs-fold-body">
-            <PmuResourceDiagram
-              :topology="payload.pmu_topology"
-              title="共享存储资源占用与争用通道路径图"
-            />
+      <!-- ===== 层级 2：通道耦合与占空比（二级单图切换） ===== -->
+      <div
+        v-if="paLayer === 'channel_coupling' || visiblePinnedPaLayers.includes('channel_coupling')"
+        class="card"
+      >
+        <div class="pa-sub-bar">
+          <div class="pas-tabs">
+            <span class="pal-prefix">子视图：</span>
+            <button
+              v-if="dutyCurveSvg"
+              type="button"
+              :class="{ active: couplingSubTab === 'duty_curve' }"
+              @click="couplingSubTab = 'duty_curve'"
+            >
+              占空比步进响应曲线
+            </button>
+            <button
+              type="button"
+              :class="{ active: couplingSubTab === 'single_ch' }"
+              @click="couplingSubTab = 'single_ch'"
+            >
+              单通道同构饱和增益 ({{ payload.tim_coupling.single_channels.length }})
+            </button>
+            <button
+              type="button"
+              :class="{ active: couplingSubTab === 'synergy_eta' }"
+              @click="couplingSubTab = 'synergy_eta'"
+            >
+              多通道耦合协同 η ({{ payload.tim_coupling.combined_synergy.length }})
+            </button>
           </div>
-        </details>
+          <button
+            v-if="paLayer !== 'channel_coupling'"
+            type="button"
+            class="pal-clear"
+            @click="togglePinPaLayer('channel_coupling')"
+          >
+            ✕ 取消固定
+          </button>
+        </div>
 
-        <!-- 折叠 2: 单通道隔离表征 vs 多通道混合耦合协同系数 η_synergy -->
-        <details class="rvs-fold">
-          <summary>
-            <span class="rvs-fold-title">单通道隔离表征与多通道耦合协同分析 (η<sub>synergy</sub> &amp; 占空比曲线)</span>
-            <span class="rvs-fold-meta">
-              单通道 {{ payload.tim_coupling.single_channels.length }} 项 · 异构耦合 {{ payload.tim_coupling.combined_synergy.length }} 组
-            </span>
-          </summary>
-          <div class="rvs-fold-body">
-            <div class="two-col">
-              <!-- 左：单通道 1核 vs 多核同构饱和增益 -->
-              <div class="card" style="margin-bottom: 0">
-                <div class="sec-hd">
-                  <div style="display: flex; align-items: center; gap: 8px">
-                    <h4>单通道隔离强度与同构多核饱和增益</h4>
-                    <span class="rvs-info-dot" data-hover-tip="对比单核单位施压与多核同构施压的净干扰增幅 ΔT%，识别各独立通道的饱和余量。">说明</span>
-                  </div>
-                </div>
+        <!-- 子图 A: 占空比步进响应曲线 (单图聚焦) -->
+        <div v-if="couplingSubTab === 'duty_curve' && dutyCurveSvg" class="duty-box" style="margin-top: 4px; padding-top: 0; border-top: none">
+          <div class="duty-title">
+            占空比步进响应曲线 (0% → 100%)
+            <span class="mini-lg"><i class="dot hetero"></i>三通道异构</span>
+            <span class="mini-lg"><i class="dot mem"></i>纯内存写流</span>
+            <span class="mini-lg"><i class="dot cache"></i>纯缓存写</span>
+          </div>
+          <svg
+            :viewBox="`0 0 ${dutyCurveSvg.W} ${dutyCurveSvg.H}`"
+            class="pa-svg"
+            style="cursor: crosshair; max-height: 290px"
+            @mousemove="onPaDutyMove"
+            @mouseleave="onPaDutyLeave"
+          >
+            <path :d="dutyCurveSvg.cachePath" fill="none" stroke="#876240" stroke-width="2" stroke-dasharray="4 3" />
+            <path :d="dutyCurveSvg.memPath" fill="none" stroke="#2b4c7e" stroke-width="2.2" />
+            <path :d="dutyCurveSvg.heteroPath" fill="none" stroke="#3d6b66" stroke-width="2.5" />
+            <g v-for="nd in dutyCurveSvg.nodes" :key="nd.duty_pct">
+              <circle :cx="nd.cx" :cy="nd.yHetero" r="3.8" fill="#3d6b66" />
+              <circle :cx="nd.cx" :cy="nd.yMem" r="3.3" fill="#2b4c7e" />
+              <text :x="nd.cx" :y="dutyCurveSvg.H - 8" text-anchor="middle" font-size="10.5" fill="#475569">
+                {{ nd.duty_pct }}%
+              </text>
+            </g>
+            <g v-if="dutyCurveSvg.crosshair" style="pointer-events: none">
+              <line :x1="dutyCurveSvg.crosshair.cx" :y1="dutyCurveSvg.padT" :x2="dutyCurveSvg.crosshair.cx" :y2="dutyCurveSvg.H - dutyCurveSvg.padB" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
+              <line :x1="dutyCurveSvg.padL" :y1="dutyCurveSvg.crosshair.cy" :x2="dutyCurveSvg.W - dutyCurveSvg.padR" :y2="dutyCurveSvg.crosshair.cy" :stroke="dutyCurveSvg.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
+              <g v-for="pt in dutyCurveSvg.crosshair.points" :key="'dc-pt-' + pt.id">
+                <circle :cx="dutyCurveSvg.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 4 : 3" :fill="pt.color" stroke="#ffffff" stroke-width="1" />
+              </g>
+              <rect :x="dutyCurveSvg.crosshair.boxX" :y="dutyCurveSvg.crosshair.boxY" :width="dutyCurveSvg.crosshair.boxW" :height="dutyCurveSvg.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
+              <text :x="dutyCurveSvg.crosshair.boxX + 7" :y="dutyCurveSvg.crosshair.boxY + 13" font-size="9.2" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">占空比 X = {{ dutyCurveSvg.crosshair.xLabel }}</text>
+              <g v-for="(pt, pi) in dutyCurveSvg.crosshair.points" :key="'dc-row-' + pt.id">
+                <rect :x="dutyCurveSvg.crosshair.boxX + 7" :y="dutyCurveSvg.crosshair.boxY + 19 + pi * 14" width="6.5" height="6.5" rx="1" :fill="pt.color" />
+                <text :x="dutyCurveSvg.crosshair.boxX + 17" :y="dutyCurveSvg.crosshair.boxY + 25.5 + pi * 14" font-size="8.9" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
+              </g>
+            </g>
+          </svg>
+        </div>
 
-                <div class="single-ch-list">
-                  <div v-for="sc in payload.tim_coupling.single_channels" :key="sc.channel" class="sch-item">
-                    <div class="sch-top">
-                      <strong>{{ sc.channel_label }}</strong>
-                      <span class="sch-meta">
-                        <template v-if="sc.one_core_slowdown">1核: {{ sc.one_core_slowdown }}× → </template>
-                        多核峰值: <em>{{ sc.multi_core_slowdown }}× (+{{ sc.multi_core_net_pct }}%)</em>
-                        <span v-if="sc.saturation_gain_ratio" class="gain-pill">
-                          {{ sc.saturation_gain_ratio }}×
-                        </span>
-                      </span>
-                    </div>
-                    <div class="dual-bars">
-                      <div
-                        v-if="sc.one_core_net_pct !== null"
-                        class="db-bar one"
-                        :style="{ width: `${Math.min(100, (sc.one_core_net_pct / maxSinglePct) * 100)}%` }"
-                      >
-                        1C: +{{ sc.one_core_net_pct }}%
-                      </div>
-                      <div
-                        class="db-bar multi"
-                        :style="{ width: `${Math.min(100, (sc.multi_core_net_pct / maxSinglePct) * 100)}%` }"
-                      >
-                        多核: +{{ sc.multi_core_net_pct }}%
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="dutyCurveSvg" class="duty-box">
-                  <div class="duty-title">
-                    占空比步进响应曲线 (0% → 100%)
-                    <span class="mini-lg"><i class="dot hetero"></i>三通道异构</span>
-                    <span class="mini-lg"><i class="dot mem"></i>纯内存写流</span>
-                    <span class="mini-lg"><i class="dot cache"></i>纯缓存写</span>
-                  </div>
-                  <svg
-                    :viewBox="`0 0 ${dutyCurveSvg.W} ${dutyCurveSvg.H}`"
-                    class="pa-svg"
-                    style="cursor: crosshair"
-                    @mousemove="onPaDutyMove"
-                    @mouseleave="onPaDutyLeave"
-                  >
-                    <path :d="dutyCurveSvg.cachePath" fill="none" stroke="#876240" stroke-width="2" stroke-dasharray="4 3" />
-                    <path :d="dutyCurveSvg.memPath" fill="none" stroke="#2b4c7e" stroke-width="2.2" />
-                    <path :d="dutyCurveSvg.heteroPath" fill="none" stroke="#3d6b66" stroke-width="2.5" />
-                    <g v-for="nd in dutyCurveSvg.nodes" :key="nd.duty_pct">
-                      <circle :cx="nd.cx" :cy="nd.yHetero" r="3.8" fill="#3d6b66" />
-                      <circle :cx="nd.cx" :cy="nd.yMem" r="3.3" fill="#2b4c7e" />
-                      <text :x="nd.cx" :y="dutyCurveSvg.H - 8" text-anchor="middle" font-size="10.5" fill="#475569">
-                        {{ nd.duty_pct }}%
-                      </text>
-                    </g>
-                    <g v-if="dutyCurveSvg.crosshair" style="pointer-events: none">
-                      <line :x1="dutyCurveSvg.crosshair.cx" :y1="dutyCurveSvg.padT" :x2="dutyCurveSvg.crosshair.cx" :y2="dutyCurveSvg.H - dutyCurveSvg.padB" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
-                      <line :x1="dutyCurveSvg.padL" :y1="dutyCurveSvg.crosshair.cy" :x2="dutyCurveSvg.W - dutyCurveSvg.padR" :y2="dutyCurveSvg.crosshair.cy" :stroke="dutyCurveSvg.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
-                      <g v-for="pt in dutyCurveSvg.crosshair.points" :key="'dc-pt-' + pt.id">
-                        <circle :cx="dutyCurveSvg.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 4 : 3" :fill="pt.color" stroke="#ffffff" stroke-width="1" />
-                      </g>
-                      <rect :x="dutyCurveSvg.crosshair.boxX" :y="dutyCurveSvg.crosshair.boxY" :width="dutyCurveSvg.crosshair.boxW" :height="dutyCurveSvg.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
-                      <text :x="dutyCurveSvg.crosshair.boxX + 7" :y="dutyCurveSvg.crosshair.boxY + 13" font-size="9.2" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">占空比 X = {{ dutyCurveSvg.crosshair.xLabel }}</text>
-                      <g v-for="(pt, pi) in dutyCurveSvg.crosshair.points" :key="'dc-row-' + pt.id">
-                        <rect :x="dutyCurveSvg.crosshair.boxX + 7" :y="dutyCurveSvg.crosshair.boxY + 19 + pi * 14" width="6.5" height="6.5" rx="1" :fill="pt.color" />
-                        <text :x="dutyCurveSvg.crosshair.boxX + 17" :y="dutyCurveSvg.crosshair.boxY + 25.5 + pi * 14" font-size="8.9" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
-                      </g>
-                    </g>
-                  </svg>
-                </div>
+        <!-- 子图 B: 单通道 1核 vs 多核同构饱和增益 -->
+        <div v-else-if="couplingSubTab === 'single_ch'">
+          <div class="sec-hd" style="margin-bottom: 8px">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <h4>单通道隔离强度与同构多核饱和增益</h4>
+              <span class="rvs-info-dot" data-hover-tip="对比单核单位施压与多核同构施压的净干扰增幅 ΔT%，识别各独立通道的饱和余量。">说明</span>
+            </div>
+          </div>
+          <div class="single-ch-list">
+            <div v-for="sc in payload.tim_coupling.single_channels" :key="sc.channel" class="sch-item">
+              <div class="sch-top">
+                <strong>{{ sc.channel_label }}</strong>
+                <span class="sch-meta">
+                  <template v-if="sc.one_core_slowdown">1核: {{ sc.one_core_slowdown }}× → </template>
+                  多核峰值: <em>{{ sc.multi_core_slowdown }}× (+{{ sc.multi_core_net_pct }}%)</em>
+                  <span v-if="sc.saturation_gain_ratio" class="gain-pill">
+                    {{ sc.saturation_gain_ratio }}×
+                  </span>
+                </span>
               </div>
-
-              <!-- 右：多通道混合耦合协同系数 η_synergy -->
-              <div class="card" style="margin-bottom: 0">
-                <div class="sec-hd">
-                  <div style="display: flex; align-items: center; gap: 8px">
-                    <h4>多通道耦合协同系数 η<sub>synergy</sub></h4>
-                    <span class="rvs-info-dot" data-hover-tip="η = ΔT_comb / ΣΔT_single。区分超线性跨层联动恶化 (η > 1.08) 与总线队列打满导致的亚线性饱和掩蔽 (η < 0.85)。">公式</span>
-                  </div>
+              <div class="dual-bars">
+                <div
+                  v-if="sc.one_core_net_pct !== null"
+                  class="db-bar one"
+                  :style="{ width: `${Math.min(100, (sc.one_core_net_pct / maxSinglePct) * 100)}%` }"
+                >
+                  1C: +{{ sc.one_core_net_pct }}%
                 </div>
-
-                <div v-if="payload.tim_coupling.combined_synergy.length === 0" class="empty-note">
-                  当前实测记录均为单通道同构运行；运行异构组合或「多通道耦合矩阵扫描」后自动解耦 η<sub>synergy</sub>。
-                </div>
-                <div v-else class="syn-list">
-                  <div v-for="(sr, idx) in payload.tim_coupling.combined_synergy" :key="idx" class="syn-card">
-                    <div class="syn-head">
-                      <strong>{{ sr.label }}</strong>
-                      <span class="eta-badge" :class="sr.regime">
-                        η = {{ sr.synergy_eta }} · {{ sr.regime_label }}
-                      </span>
-                    </div>
-                    <div class="syn-sub">
-                      并发减速 <strong>{{ sr.actual_slowdown }}×</strong> (P95: {{ sr.p95_slowdown }}×) ·
-                      {{ sr.channel_names.join(' + ') }}
-                    </div>
-                    <div class="syn-bars">
-                      <div class="sb-row">
-                        <span>线性叠加预期</span>
-                        <div class="sb-track">
-                          <div
-                            class="sb-fill expected"
-                            :style="{ width: `${Math.min(100, (sr.expected_linear_pct / maxSynergyPct) * 100)}%` }"
-                          ></div>
-                        </div>
-                        <code>+{{ sr.expected_linear_pct }}%</code>
-                      </div>
-                      <div class="sb-row">
-                        <span>实测多通道 ΔT</span>
-                        <div class="sb-track">
-                          <div
-                            class="sb-fill actual"
-                            :class="sr.regime"
-                            :style="{ width: `${Math.min(100, (sr.actual_net_pct / maxSynergyPct) * 100)}%` }"
-                          ></div>
-                        </div>
-                        <code>+{{ sr.actual_net_pct }}%</code>
-                      </div>
-                    </div>
-                  </div>
+                <div
+                  class="db-bar multi"
+                  :style="{ width: `${Math.min(100, (sc.multi_core_net_pct / maxSinglePct) * 100)}%` }"
+                >
+                  多核: +{{ sc.multi_core_net_pct }}%
                 </div>
               </div>
             </div>
           </div>
-        </details>
+        </div>
 
-        <!-- 折叠 3: 分位数置信区间与经验累积分布 (ECDF) -->
-        <details class="rvs-fold">
-          <summary>
-            <span class="rvs-fold-title">分位数 95% 置信区间与稳态收敛检验 (ECDF &amp; Bootstrap)</span>
-            <span class="rvs-fold-meta">
-              P50 {{ payload.slow_and_steady.slowdown_p50 }}× · P95 {{ payload.slow_and_steady.slowdown_p95 }}× · CI波动 ±{{ payload.slow_and_steady.p95_ci_var_pct }}%
-            </span>
-          </summary>
-          <div class="rvs-fold-body">
-            <div class="two-col">
-              <div class="card" v-if="ecdfSvg" style="margin-bottom: 0">
-                <div class="sec-hd">
-                  <h4>Solo vs Co-Run 经验累积分布曲线 (ECDF)</h4>
-                </div>
-                <div class="ecdf-legend">
-                  <span><i class="ln green"></i> Solo 单核隔离</span>
-                  <span><i class="ln amber"></i> Co-Run 多核争用</span>
-                  <span><i class="ln dash"></i> P50 / P95 分位线</span>
-                </div>
-                <svg
-                  :viewBox="`0 0 ${ecdfSvg.W} ${ecdfSvg.H}`"
-                  class="pa-svg"
-                  style="cursor: crosshair"
-                  @mousemove="onPaEcdfMove"
-                  @mouseleave="onPaEcdfLeave"
-                >
-                  <g v-for="(yt, yi) in ecdfSvg.yTicks" :key="yi">
-                    <line :x1="ecdfSvg.padL" :y1="yt.y" :x2="ecdfSvg.W - ecdfSvg.padR" :y2="yt.y" stroke="#e2e8f0" stroke-width="1" />
-                    <text :x="ecdfSvg.padL - 6" :y="yt.y + 4" text-anchor="end" font-size="10" fill="#64748b">{{ yt.label }}</text>
-                  </g>
-                  <line :x1="ecdfSvg.p50X" :y1="ecdfSvg.padT" :x2="ecdfSvg.p50X" :y2="ecdfSvg.H - ecdfSvg.padB" stroke="#94a3b8" stroke-dasharray="4 3" />
-                  <line :x1="ecdfSvg.p95X" :y1="ecdfSvg.padT" :x2="ecdfSvg.p95X" :y2="ecdfSvg.H - ecdfSvg.padB" stroke="#876240" stroke-dasharray="4 3" />
-                  <path :d="ecdfSvg.soloPath" fill="none" stroke="#3d6b66" stroke-width="2.2" />
-                  <path :d="ecdfSvg.corunPath" fill="none" stroke="#2b4c7e" stroke-width="2.4" />
-                  <g v-for="(xt, xi) in ecdfSvg.xTicks" :key="xi">
-                    <text :x="xt.x" :y="ecdfSvg.H - 9" text-anchor="middle" font-size="10.5" fill="#475569">{{ xt.label }} ms</text>
-                  </g>
-                  <g v-if="ecdfSvg.crosshair" style="pointer-events: none">
-                    <line :x1="ecdfSvg.crosshair.cx" :y1="ecdfSvg.padT" :x2="ecdfSvg.crosshair.cx" :y2="ecdfSvg.H - ecdfSvg.padB" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
-                    <line :x1="ecdfSvg.padL" :y1="ecdfSvg.crosshair.cy" :x2="ecdfSvg.W - ecdfSvg.padR" :y2="ecdfSvg.crosshair.cy" :stroke="ecdfSvg.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
-                    <g v-for="pt in ecdfSvg.crosshair.points" :key="'pe-pt-' + pt.id">
-                      <circle :cx="ecdfSvg.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 4 : 3" :fill="pt.color" stroke="#ffffff" stroke-width="1" />
-                    </g>
-                    <rect :x="ecdfSvg.crosshair.xPillX" :y="ecdfSvg.H - ecdfSvg.padB + 2" width="78" height="14" rx="2" fill="#1e293b" />
-                    <text :x="ecdfSvg.crosshair.xPillX + 39" :y="ecdfSvg.H - ecdfSvg.padB + 12" text-anchor="middle" font-size="8.6" font-weight="700" fill="#f8fafc" font-family="Consolas, monospace">X={{ ecdfSvg.crosshair.xLabel }}</text>
-                    <rect x="2" :y="ecdfSvg.crosshair.yPillY" :width="ecdfSvg.padL - 5" height="14" rx="2" :fill="ecdfSvg.crosshair.color" />
-                    <text :x="2 + (ecdfSvg.padL - 5) / 2" :y="ecdfSvg.crosshair.yPillY + 10" text-anchor="middle" font-size="8.4" font-weight="700" fill="#ffffff" font-family="Consolas, monospace">{{ ecdfSvg.crosshair.yShort }}</text>
-                    <rect :x="ecdfSvg.crosshair.boxX" :y="ecdfSvg.crosshair.boxY" :width="ecdfSvg.crosshair.boxW" :height="ecdfSvg.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
-                    <text :x="ecdfSvg.crosshair.boxX + 7" :y="ecdfSvg.crosshair.boxY + 13" font-size="9.2" font-weight="700" fill="#0f172a" font-family="Consolas, monospace">X = {{ ecdfSvg.crosshair.xLabel }}</text>
-                    <g v-for="(pt, pi) in ecdfSvg.crosshair.points" :key="'pe-row-' + pt.id">
-                      <rect :x="ecdfSvg.crosshair.boxX + 7" :y="ecdfSvg.crosshair.boxY + 19 + pi * 14" width="6.5" height="6.5" rx="1" :fill="pt.color" />
-                      <text :x="ecdfSvg.crosshair.boxX + 17" :y="ecdfSvg.crosshair.boxY + 25.5 + pi * 14" font-size="9" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
-                    </g>
-                  </g>
-                </svg>
+        <!-- 子图 C: 多通道混合耦合协同系数 η_synergy -->
+        <div v-else>
+          <div class="sec-hd" style="margin-bottom: 8px">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <h4>多通道耦合协同系数 η<sub>synergy</sub></h4>
+              <span class="rvs-info-dot" data-hover-tip="η = ΔT_comb / ΣΔT_single。区分超线性跨层联动恶化 (η > 1.08) 与总线队列打满导致的亚线性饱和掩蔽 (η < 0.85)。">公式</span>
+            </div>
+          </div>
+          <div v-if="payload.tim_coupling.combined_synergy.length === 0" class="empty-note">
+            当前实测记录均为单通道同构运行；运行异构组合或「多通道耦合矩阵扫描」后自动解耦 η<sub>synergy</sub>。
+          </div>
+          <div v-else class="syn-list">
+            <div v-for="(sr, idx) in payload.tim_coupling.combined_synergy" :key="idx" class="syn-card">
+              <div class="syn-head">
+                <strong>{{ sr.label }}</strong>
+                <span class="eta-badge" :class="sr.regime">
+                  η = {{ sr.synergy_eta }} · {{ sr.regime_label }}
+                </span>
               </div>
-
-              <div class="card" style="margin-bottom: 0">
-                <div class="sec-hd">
-                  <div style="display: flex; align-items: center; gap: 8px">
-                    <h4>非参数 95% 置信区间与稳态检验</h4>
-                    <span class="rvs-info-dot" data-hover-tip="基于 Bootstrap 秩次统计量评估置信区间相对半宽波动率 CI_var，校验样本是否满足 ≤ 5% 稳态判据。">判据</span>
+              <div class="syn-sub">
+                并发减速 <strong>{{ sr.actual_slowdown }}×</strong> (P95: {{ sr.p95_slowdown }}×) ·
+                {{ sr.channel_names.join(' + ') }}
+              </div>
+              <div class="syn-bars">
+                <div class="sb-row">
+                  <span>线性叠加预期</span>
+                  <div class="sb-track">
+                    <div
+                      class="sb-fill expected"
+                      :style="{ width: `${Math.min(100, (sr.expected_linear_pct / maxSynergyPct) * 100)}%` }"
+                    ></div>
                   </div>
+                  <code>+{{ sr.expected_linear_pct }}%</code>
                 </div>
-
-                <div class="ss-kpis">
-                  <div class="ssk-box">
-                    <span>中位数减速比 (P50)</span>
-                    <strong>{{ payload.slow_and_steady.slowdown_p50 }}×</strong>
-                    <small>95% CI: [{{ payload.slow_and_steady.median_ci95[0] }}×, {{ payload.slow_and_steady.median_ci95[1] }}×]</small>
+                <div class="sb-row">
+                  <span>实测多通道 ΔT</span>
+                  <div class="sb-track">
+                    <div
+                      class="sb-fill actual"
+                      :class="sr.regime"
+                      :style="{ width: `${Math.min(100, (sr.actual_net_pct / maxSynergyPct) * 100)}%` }"
+                    ></div>
                   </div>
-                  <div class="ssk-box hl">
-                    <span>长尾减速比 (P95)</span>
-                    <strong>{{ payload.slow_and_steady.slowdown_p95 }}×</strong>
-                    <small>95% CI: [{{ payload.slow_and_steady.p95_ci95[0] }}×, {{ payload.slow_and_steady.p95_ci95[1] }}×]</small>
-                  </div>
-                  <div class="ssk-box">
-                    <span>P99 / HWM 上界</span>
-                    <strong>{{ payload.slow_and_steady.slowdown_p99 }}× / {{ payload.slow_and_steady.slowdown_max }}×</strong>
-                    <small>P95: {{ payload.slow_and_steady.corun_p95_ms }} ms (IQR {{ payload.slow_and_steady.corun_iqr_ms }}ms)</small>
-                  </div>
-                  <div class="ssk-box" :class="{ ok: payload.slow_and_steady.is_steady_ci_5pct }">
-                    <span>CI 稳态收敛 (≤ 5%)</span>
-                    <strong>±{{ payload.slow_and_steady.p95_ci_var_pct }}%</strong>
-                    <small>{{ payload.slow_and_steady.is_steady_ci_5pct ? '达标 (≤5%)' : '建议增至 N≥8' }}</small>
-                  </div>
-                </div>
-
-                <div class="ss-foot">
-                  <span>Wilcoxon <code>p = {{ payload.slow_and_steady.wilcoxon_p }}</code></span>
-                  <span>变异系数 <code>CV = {{ payload.slow_and_steady.cv_pct }}%</code></span>
-                  <span>轮次 <code>N = {{ payload.slow_and_steady.sample_n }}</code></span>
+                  <code>+{{ sr.actual_net_pct }}%</code>
                 </div>
               </div>
             </div>
           </div>
-        </details>
+        </div>
+      </div>
 
-        <!-- 折叠 4: 仅在查看内置示例参考集时显示跨机制参考对比 -->
-        <details v-if="payload.source !== 'live_board'" class="rvs-fold">
-          <summary>
-            <span class="rvs-fold-title">多类争用调参机制对比与一键调参入口 (B = 60, K = 20)</span>
-            <span class="rvs-fold-meta">{{ payload.frameworks.length }} 类机制 · 减速区间敏感度对比</span>
-          </summary>
-          <div class="rvs-fold-body" style="display: flex; flex-direction: column; gap: 12px">
-            <div class="fw-grid">
-              <div
-                v-for="fw in payload.frameworks"
-                :key="fw.id"
-                class="fw-card card rvs-tip-host"
-                style="margin-bottom: 0"
-                :style="{ borderTopColor: fw.accent_color }"
-              >
-                <div class="fw-top">
-                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px">
-                    <strong>{{ fw.short_name }}</strong>
-                    <span class="rvs-info-dot">机制备注</span>
-                  </div>
-                </div>
-                <p class="fw-focus">{{ fw.focus }}</p>
-                <button
-                  class="btn-fw-run"
-                  @click="emit('launch-framework-autotune', fw.tune_mode)"
-                >
-                  使用「{{ fw.short_name }}」开始搜索 →
-                </button>
-                <div class="rvs-tip-pop">
+      <!-- ===== 层级 3：分位数 95% 置信区间与稳态 ECDF（顶部指标带 + 单图聚焦） ===== -->
+      <div
+        v-if="paLayer === 'steady_ecdf' || visiblePinnedPaLayers.includes('steady_ecdf')"
+        class="card"
+      >
+        <div class="sec-hd" style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">
+          <div style="display: flex; align-items: center; gap: 8px">
+            <h4>Solo vs Co-Run 经验累积分布曲线 (ECDF) 与 Bootstrap 95% 置信区间</h4>
+            <span class="rvs-info-dot" data-hover-tip="基于 Bootstrap 秩次统计量评估置信区间相对半宽波动率 CI_var，校验样本是否满足 ≤ 5% 稳态判据。">判据</span>
+          </div>
+          <div class="ss-foot" style="margin-top: 0; padding-top: 0; border-top: none">
+            <span>Wilcoxon <code>p = {{ payload.slow_and_steady.wilcoxon_p }}</code></span>
+            <span>CV <code>{{ payload.slow_and_steady.cv_pct }}%</code></span>
+            <span>N = <code>{{ payload.slow_and_steady.sample_n }}</code></span>
+            <button
+              v-if="paLayer !== 'steady_ecdf'"
+              type="button"
+              class="pal-clear"
+              @click="togglePinPaLayer('steady_ecdf')"
+            >
+              ✕ 取消固定
+            </button>
+          </div>
+        </div>
+
+        <div class="ss-kpis four-inline" style="margin-bottom: 10px">
+          <div class="ssk-box">
+            <span>中位数减速比 (P50)</span>
+            <strong>{{ payload.slow_and_steady.slowdown_p50 }}×</strong>
+            <small>95% CI: [{{ payload.slow_and_steady.median_ci95[0] }}×, {{ payload.slow_and_steady.median_ci95[1] }}×]</small>
+          </div>
+          <div class="ssk-box hl">
+            <span>长尾减速比 (P95)</span>
+            <strong>{{ payload.slow_and_steady.slowdown_p95 }}×</strong>
+            <small>95% CI: [{{ payload.slow_and_steady.p95_ci95[0] }}×, {{ payload.slow_and_steady.p95_ci95[1] }}×]</small>
+          </div>
+          <div class="ssk-box">
+            <span>P99 / WCET 上界</span>
+            <strong>{{ payload.slow_and_steady.slowdown_p99 }}× / {{ payload.slow_and_steady.slowdown_max }}×</strong>
+            <small>P95: {{ payload.slow_and_steady.corun_p95_ms }} ms (IQR {{ payload.slow_and_steady.corun_iqr_ms }}ms)</small>
+          </div>
+          <div class="ssk-box" :class="{ ok: payload.slow_and_steady.is_steady_ci_5pct }">
+            <span>CI 稳态收敛 (≤ 5%)</span>
+            <strong>±{{ payload.slow_and_steady.p95_ci_var_pct }}%</strong>
+            <small>{{ payload.slow_and_steady.is_steady_ci_5pct ? '达标 (≤5%)' : '建议增至 N≥8' }}</small>
+          </div>
+        </div>
+
+        <div v-if="ecdfSvg">
+          <div class="ecdf-legend">
+            <span><i class="ln green"></i> Solo 单核隔离</span>
+            <span><i class="ln amber"></i> Co-Run 多核争用</span>
+            <span><i class="ln dash"></i> P50 / P95 分位线</span>
+          </div>
+          <svg
+            :viewBox="`0 0 ${ecdfSvg.W} ${ecdfSvg.H}`"
+            class="pa-svg"
+            style="cursor: crosshair; max-height: 280px"
+            @mousemove="onPaEcdfMove"
+            @mouseleave="onPaEcdfLeave"
+          >
+            <g v-for="(yt, yi) in ecdfSvg.yTicks" :key="yi">
+              <line :x1="ecdfSvg.padL" :y1="yt.y" :x2="ecdfSvg.W - ecdfSvg.padR" :y2="yt.y" stroke="#e2e8f0" stroke-width="1" />
+              <text :x="ecdfSvg.padL - 6" :y="yt.y + 4" text-anchor="end" font-size="10" fill="#64748b">{{ yt.label }}</text>
+            </g>
+            <line :x1="ecdfSvg.p50X" :y1="ecdfSvg.padT" :x2="ecdfSvg.p50X" :y2="ecdfSvg.H - ecdfSvg.padB" stroke="#94a3b8" stroke-dasharray="4 3" />
+            <line :x1="ecdfSvg.p95X" :y1="ecdfSvg.padT" :x2="ecdfSvg.p95X" :y2="ecdfSvg.H - ecdfSvg.padB" stroke="#876240" stroke-dasharray="4 3" />
+            <path :d="ecdfSvg.soloPath" fill="none" stroke="#3d6b66" stroke-width="2.2" />
+            <path :d="ecdfSvg.corunPath" fill="none" stroke="#2b4c7e" stroke-width="2.4" />
+            <g v-for="(xt, xi) in ecdfSvg.xTicks" :key="xi">
+              <text :x="xt.x" :y="ecdfSvg.H - 9" text-anchor="middle" font-size="10.5" fill="#475569">{{ xt.label }} ms</text>
+            </g>
+            <g v-if="ecdfSvg.crosshair" style="pointer-events: none">
+              <line :x1="ecdfSvg.crosshair.cx" :y1="ecdfSvg.padT" :x2="ecdfSvg.crosshair.cx" :y2="ecdfSvg.H - ecdfSvg.padB" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
+              <line :x1="ecdfSvg.padL" :y1="ecdfSvg.crosshair.cy" :x2="ecdfSvg.W - ecdfSvg.padR" :y2="ecdfSvg.crosshair.cy" :stroke="ecdfSvg.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
+              <g v-for="pt in ecdfSvg.crosshair.points" :key="'pe-pt-' + pt.id">
+                <circle :cx="ecdfSvg.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 4 : 3" :fill="pt.color" stroke="#ffffff" stroke-width="1" />
+              </g>
+              <rect :x="ecdfSvg.crosshair.xPillX" :y="ecdfSvg.H - ecdfSvg.padB + 2" width="78" height="14" rx="2" fill="#1e293b" />
+              <text :x="ecdfSvg.crosshair.xPillX + 39" :y="ecdfSvg.H - ecdfSvg.padB + 12" text-anchor="middle" font-size="8.6" font-weight="700" fill="#f8fafc" font-family="Consolas, monospace">X={{ ecdfSvg.crosshair.xLabel }}</text>
+              <rect x="2" :y="ecdfSvg.crosshair.yPillY" :width="ecdfSvg.padL - 5" height="14" rx="2" :fill="ecdfSvg.crosshair.color" />
+              <text :x="2 + (ecdfSvg.padL - 5) / 2" :y="ecdfSvg.crosshair.yPillY + 10" text-anchor="middle" font-size="8.4" font-weight="700" fill="#ffffff" font-family="Consolas, monospace">{{ ecdfSvg.crosshair.yShort }}</text>
+              <rect :x="ecdfSvg.crosshair.boxX" :y="ecdfSvg.crosshair.boxY" :width="ecdfSvg.crosshair.boxW" :height="ecdfSvg.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
+              <text :x="ecdfSvg.crosshair.boxX + 7" :y="ecdfSvg.crosshair.boxY + 13" font-size="9.2" font-weight="700" fill="#0f172a" font-family="Consolas, monospace">X = {{ ecdfSvg.crosshair.xLabel }}</text>
+              <g v-for="(pt, pi) in ecdfSvg.crosshair.points" :key="'pe-row-' + pt.id">
+                <rect :x="ecdfSvg.crosshair.boxX + 7" :y="ecdfSvg.crosshair.boxY + 19 + pi * 14" width="6.5" height="6.5" rx="1" :fill="pt.color" />
+                <text :x="ecdfSvg.crosshair.boxX + 17" :y="ecdfSvg.crosshair.boxY + 25.5 + pi * 14" font-size="9" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
+              </g>
+            </g>
+          </svg>
+        </div>
+      </div>
+
+      <!-- ===== 层级 4：共享资源 PMU 归因 ===== -->
+      <div
+        v-if="(paLayer === 'pmu_attribution' || visiblePinnedPaLayers.includes('pmu_attribution')) && payload.pmu_topology"
+        class="card"
+      >
+        <div v-if="paLayer !== 'pmu_attribution'" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px">
+          <strong style="font-size: 12px; color: #1e293b">📌 {{ paLayerLabel('pmu_attribution') }}</strong>
+          <button type="button" class="pal-clear" @click="togglePinPaLayer('pmu_attribution')">✕ 取消固定</button>
+        </div>
+        <PmuResourceDiagram
+          :topology="payload.pmu_topology"
+          title="共享存储资源占用与争用通道路径图"
+        />
+      </div>
+
+      <!-- ===== 层级 5：仅参考集模式下展示的多类争用调参机制对比 ===== -->
+      <div
+        v-if="(paLayer === 'mechanisms' || visiblePinnedPaLayers.includes('mechanisms')) && payload.source !== 'live_board'"
+        class="card"
+      >
+        <div class="pa-sub-bar">
+          <div class="pas-tabs">
+            <span class="pal-prefix">机制视图：</span>
+            <button type="button" :class="{ active: mechSubTab === 'overview' }" @click="mechSubTab = 'overview'">
+              综合指标与一键调参入口
+            </button>
+            <button type="button" :class="{ active: mechSubTab === 'sweet_spot' }" @click="mechSubTab = 'sweet_spot'">
+              减速强度区间 vs 检出率分布
+            </button>
+          </div>
+          <button
+            v-if="paLayer !== 'mechanisms'"
+            type="button"
+            class="pal-clear"
+            @click="togglePinPaLayer('mechanisms')"
+          >
+            ✕ 取消固定
+          </button>
+        </div>
+
+        <div v-if="mechSubTab === 'overview'" style="display: flex; flex-direction: column; gap: 12px">
+          <div class="fw-grid">
+            <div
+              v-for="fw in payload.frameworks"
+              :key="fw.id"
+              class="fw-card card rvs-tip-host"
+              style="margin-bottom: 0"
+              :style="{ borderTopColor: fw.accent_color }"
+            >
+              <div class="fw-top">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px">
                   <strong>{{ fw.short_name }}</strong>
-                  <div style="margin-bottom: 4px; color: #cbd5e1">● {{ fw.c_mechanisms.join('；') }}</div>
-                  <div style="margin-bottom: 4px; color: #94a3b8">● {{ fw.analysis_metrics.join('；') }}</div>
-                  <div style="color: #94a3b8; font-size: 11px">{{ fw.venue }}</div>
+                  <span class="rvs-info-dot">机制备注</span>
                 </div>
               </div>
-            </div>
-
-            <div class="two-col">
-              <div class="card" style="margin-bottom: 0">
-                <div class="sec-hd">
-                  <h4>同预算综合指标对比 (B = 60, K = 20)</h4>
-                </div>
-                <div class="fw-comp-table">
-                  <div
-                    v-for="fc in payload.framework_comparison"
-                    :key="fc.key"
-                    class="fc-row"
-                    :data-hover-tip="`${fc.strength}\n(${fc.venue})`"
-                  >
-                    <div class="fc-head">
-                      <div>
-                        <strong>{{ fc.name }}</strong>
-                      </div>
-                      <span class="fc-peak">P95 峰值 {{ fc.p95_peak_slowdown }}×</span>
-                    </div>
-                    <div class="fc-metrics">
-                      <span>可观测覆盖: <b>{{ fc.observable_cov_pct }}%</b></span>
-                      <span>参数掩蔽: <b :class="{ good: fc.masking_pct <= 15 }">{{ fc.masking_pct }}%</b></span>
-                      <span>退化检出: <b>{{ fc.regression_detect_pct }}%</b></span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="card" style="margin-bottom: 0">
-                <div class="sec-hd">
-                  <div style="display: flex; align-items: center; gap: 8px">
-                    <h4>减速强度区间 vs 访存变更检出率分布</h4>
-                    <span class="rvs-info-dot" data-hover-tip="极端总线饱和区 (4.2~4.7×) 易掩蔽细粒度访存差异，2.2~3.5× 异构区具备最高诊断区分度。">结论</span>
-                  </div>
-                </div>
-                <div class="sweet-bars">
-                  <div v-for="bk in payload.sweet_spot_buckets" :key="bk.range_label" class="sw-row" :class="bk.zone">
-                    <div class="sw-lbl">
-                      <strong>{{ bk.range_label }}</strong>
-                      <span>双目视差滑窗: <b>{{ bk.disparity_detect_pct }}%</b> · 区域特征跟踪: <b>{{ bk.mser_detect_pct }}%</b></span>
-                    </div>
-                    <div class="sw-tracks">
-                      <div class="swt"><div class="swf disp" :style="{ width: `${bk.disparity_detect_pct}%` }"></div></div>
-                      <div class="swt"><div class="swf mser" :style="{ width: `${bk.mser_detect_pct}%` }"></div></div>
-                    </div>
-                  </div>
-                </div>
+              <p class="fw-focus">{{ fw.focus }}</p>
+              <button
+                class="btn-fw-run"
+                @click="emit('launch-framework-autotune', fw.tune_mode)"
+              >
+                使用「{{ fw.short_name }}」开始搜索 →
+              </button>
+              <div class="rvs-tip-pop">
+                <strong>{{ fw.short_name }}</strong>
+                <div style="margin-bottom: 4px; color: #cbd5e1">● {{ fw.c_mechanisms.join('；') }}</div>
+                <div style="margin-bottom: 4px; color: #94a3b8">● {{ fw.analysis_metrics.join('；') }}</div>
+                <div style="color: #94a3b8; font-size: 11px">{{ fw.venue }}</div>
               </div>
             </div>
           </div>
-        </details>
+
+          <div class="fw-comp-table">
+            <div
+              v-for="fc in payload.framework_comparison"
+              :key="fc.key"
+              class="fc-row"
+              :data-hover-tip="`${fc.strength}\n(${fc.venue})`"
+            >
+              <div class="fc-head">
+                <strong>{{ fc.name }}</strong>
+                <span class="fc-peak">P95 峰值 {{ fc.p95_peak_slowdown }}×</span>
+              </div>
+              <div class="fc-metrics">
+                <span>可观测覆盖: <b>{{ fc.observable_cov_pct }}%</b></span>
+                <span>参数掩蔽: <b :class="{ good: fc.masking_pct <= 15 }">{{ fc.masking_pct }}%</b></span>
+                <span>退化检出: <b>{{ fc.regression_detect_pct }}%</b></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div v-else>
+          <div class="sec-hd">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <h4>减速强度区间 vs 访存变更检出率分布</h4>
+              <span class="rvs-info-dot" data-hover-tip="极端总线饱和区 (4.2~4.7×) 易掩蔽细粒度访存差异，2.2~3.5× 异构区具备最高诊断区分度。">结论</span>
+            </div>
+          </div>
+          <div class="sweet-bars">
+            <div v-for="bk in payload.sweet_spot_buckets" :key="bk.range_label" class="sw-row" :class="bk.zone">
+              <div class="sw-lbl">
+                <strong>{{ bk.range_label }}</strong>
+                <span>双目视差滑窗: <b>{{ bk.disparity_detect_pct }}%</b> · 区域特征跟踪: <b>{{ bk.mser_detect_pct }}%</b></span>
+              </div>
+              <div class="sw-tracks">
+                <div class="swt"><div class="swf disp" :style="{ width: `${bk.disparity_detect_pct}%` }"></div></div>
+                <div class="swt"><div class="swf mser" :style="{ width: `${bk.mser_detect_pct}%` }"></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
       </template>
     </template>
@@ -827,6 +939,94 @@ function onPaDutyLeave() {
 .ed-tabs button.active { background: #4a6585; color: #ffffff; border-color: #4a6585; }
 .ed-pre { background: #090d16; padding: 10px 12px; border-radius: 3px; font-family: 'Consolas', monospace; font-size: 11.5px; line-height: 1.55; overflow-x: auto; color: #e2e8f0; margin: 0; max-height: 280px; }
 
+.pa-layer-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  background: #ffffff;
+  border: 1px solid #cfd6e0;
+  padding: 6px 10px;
+  border-radius: 2px;
+  margin-bottom: 10px;
+}
+.pal-prefix {
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.pal-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  overflow: hidden;
+  background: #f8fafc;
+}
+.pal-chip.active { border-color: var(--rvs-accent); }
+.pal-btn {
+  background: transparent;
+  border: none;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #1e293b;
+  cursor: pointer;
+}
+.pal-btn:hover { background: #ffffff; }
+.pal-btn.active { background: var(--rvs-accent); color: #ffffff; }
+.pal-pin {
+  background: rgba(255, 255, 255, 0.6);
+  border: none;
+  border-left: 1px solid #dbe3ec;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  color: #64748b;
+  cursor: pointer;
+}
+.pal-pin:hover { color: var(--rvs-accent); background: #ffffff; }
+.pal-pin.on { background: #eaf3f0; color: var(--rvs-accent); font-weight: 700; }
+.pal-clear {
+  margin-left: auto;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #475569;
+  padding: 3px 9px;
+  border-radius: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pal-clear:hover { background: #eef2f6; color: #0f172a; }
+.pa-sub-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.pas-tabs { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pas-tabs button {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  padding: 4px 10px;
+  border-radius: 2px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pas-tabs button.active {
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
+  color: #ffffff;
+}
+.ss-kpis.four-inline { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 1080px) { .ss-kpis.four-inline { grid-template-columns: repeat(2, 1fr); } }
 .pa-folds-stack { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .fw-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .fw-card { border-top: 3px solid #1e3a5f; display: flex; flex-direction: column; gap: 8px; padding: 13px 14px; }

@@ -7,13 +7,46 @@ const props = defineProps<{
   boardTitle?: string
 }>()
 
-type ViewerMode = 'split' | 'all' | 'etp' | 'aggregate' | 'swimlane' | 'boxplot' | 'hem'
-const activeSection = ref<ViewerMode>('split')
+type PinnableTimingPane = 'etp' | 'boxplot' | 'swimlane' | 'aggregate' | 'hem'
+type ViewerMode = PinnableTimingPane | 'split'
+const activeSection = ref<ViewerMode>('etp')
 const splitRightTab = ref<'etp' | 'aggregate' | 'boxplot'>('etp')
 const etpRenderStyle = ref<'hist' | 'density' | 'cdf'>('hist')
 const etpZoomPreset = ref<'full' | 'solo' | 'corun' | 'tail'>('full')
 const showGridLines = ref(true)
 const showRefMarkers = ref(true)
+
+const TIMING_PANE_META: Array<{ key: PinnableTimingPane; label: string; tip: string }> = [
+  { key: 'etp', label: 'WCET 耗时分布', tip: '单核隔离基线 T_solo 与多核并发争用 T_corun 耗时直方/密度/CDF 分布及双游标测距' },
+  { key: 'boxplot', label: '多场景时限箱线图', tip: '各争用场景 [Min, Q1, P50, Q3, P95, ◆WCET_obs] 分位箱线与截止时限 D_max 余量对比' },
+  { key: 'swimlane', label: '多核时序与总线轨', tip: '多核同步执行时间线泳道与共享互连总线/LLC 瞬时负载饱和度轨迹' },
+  { key: 'aggregate', label: '阶段阻塞分解', tip: '被测任务各执行阶段与共享存储通道阻塞的层级聚合冰柱图及 HWM 贡献权重' },
+  { key: 'hem', label: '硬件事件归因 (HEM)', tip: '硬件性能事件注入速率与实测最坏减速比相关性回归归因 (R²)' },
+]
+
+const pinnedPanes = ref<PinnableTimingPane[]>([])
+const pinnedCols = ref<1 | 2>(1)
+
+function isPanePinned(k: PinnableTimingPane): boolean {
+  return pinnedPanes.value.includes(k)
+}
+
+function togglePinPane(k: PinnableTimingPane) {
+  const idx = pinnedPanes.value.indexOf(k)
+  if (idx >= 0) {
+    pinnedPanes.value.splice(idx, 1)
+  } else {
+    pinnedPanes.value.push(k)
+  }
+}
+
+const visiblePinnedPanes = computed(() =>
+  pinnedPanes.value.filter((k) => k !== activeSection.value),
+)
+
+function paneLabelOf(k: PinnableTimingPane): string {
+  return TIMING_PANE_META.find((m) => m.key === k)?.label || k
+}
 
 const budgetMult = ref<number>(props.profile?.etp_histogram?.default_budget_mult || 2.15)
 
@@ -142,7 +175,7 @@ const etpSvg = computed(() => {
   const W = 640
   const H = 244
   const padL = 48
-  const padR = 18
+  const padR = 34
   const padT = 28
   const padB = 34
   const innerW = W - padL - padR
@@ -1148,28 +1181,58 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
       </div>
     </div>
 
-    <!-- 工程视图工作台模式切换与图表辅助线工具条 -->
+    <!-- 分层单图导航栏（默认聚焦单张 WCET 分布图，支持按需固定多张关联图表同屏对照） -->
     <div class="view-nav-bar">
-      <span class="vn-prefix">时序与微架构视图：</span>
-      <button type="button" :class="{ active: activeSection === 'split' }" @click="activeSection = 'split'">
-        左表右图对比
-      </button>
-      <button type="button" :class="{ active: activeSection === 'etp' }" @click="activeSection = 'etp'">
-        WCET / ETP 分布图
-      </button>
-      <button type="button" :class="{ active: activeSection === 'aggregate' }" @click="activeSection = 'aggregate'">
-        微架构阻塞构成图
-      </button>
-      <button type="button" :class="{ active: activeSection === 'swimlane' }" @click="activeSection = 'swimlane'">
-        多核时序与总线轨
-      </button>
-      <button type="button" :class="{ active: activeSection === 'all' }" @click="activeSection = 'all'">
-        四图联排总览
+      <span class="vn-prefix">视图层级：</span>
+      <div
+        v-for="pm in TIMING_PANE_META"
+        :key="pm.key"
+        class="vn-tab-chip"
+        :class="{ active: activeSection === pm.key, pinned: isPanePinned(pm.key) }"
+      >
+        <button
+          type="button"
+          class="vn-main-btn"
+          :class="{ active: activeSection === pm.key }"
+          :title="pm.tip"
+          @click="activeSection = pm.key"
+        >
+          {{ pm.label }}
+        </button>
+        <button
+          type="button"
+          class="vn-pin-btn"
+          :class="{ on: isPanePinned(pm.key) }"
+          :title="isPanePinned(pm.key) ? `取消固定「${pm.label}」` : `固定「${pm.label}」到下方对照区`"
+          @click.stop="togglePinPane(pm.key)"
+        >
+          {{ isPanePinned(pm.key) ? '📌' : '⊕' }}
+        </button>
+      </div>
+
+      <span class="vn-sep"></span>
+      <button
+        type="button"
+        class="vn-split-btn"
+        :class="{ active: activeSection === 'split' }"
+        title="展开左侧多场景统计表并勾选多条分布曲线同图叠绘"
+        @click="activeSection = 'split'"
+      >
+        场景表联动叠绘
       </button>
 
       <div class="vn-right-tools">
+        <button
+          v-if="activeSection !== 'split'"
+          type="button"
+          class="btn-dock-tool"
+          :class="{ on: isPanePinned(activeSection) }"
+          @click="togglePinPane(activeSection)"
+        >
+          {{ isPanePinned(activeSection) ? '📌 已固定对照' : '⊕ 固定当前图' }}
+        </button>
         <label class="vn-chk"><input type="checkbox" v-model="showGridLines" /> 网格线</label>
-        <label class="vn-chk" title="显示或隐藏 T_solo 基线、实测 WCET_obs 上界与 D_max 实时截止时限标线"><input type="checkbox" v-model="showRefMarkers" /> WCET / D_max 时限标线</label>
+        <label class="vn-chk" title="显示或隐藏 T_solo 基线、实测 WCET_obs 上界与 D_max 实时截止时限标线"><input type="checkbox" v-model="showRefMarkers" /> 时限标线</label>
       </div>
     </div>
 
@@ -1549,27 +1612,61 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
     </div>
 
     <!-- ========================================================================= -->
-    <!-- 独立模块 01 & 04 & 02 (非 Split 模式下同样提供完整交互)                    -->
+    <!-- 单图聚焦区（默认仅渲染 1 张主视图，下方可按需展开用户固定的对照图表）         -->
     <!-- ========================================================================= -->
     <div
-      class="dual-view-grid"
-      v-if="activeSection === 'all' || activeSection === 'etp' || activeSection === 'boxplot'"
-      :class="{ single: activeSection !== 'all' }"
+      class="dual-view-grid single"
+      v-if="activeSection === 'etp' || activeSection === 'boxplot'"
     >
-      <div class="inst-pane" v-if="activeSection === 'all' || activeSection === 'etp'">
+      <div class="inst-pane" v-if="activeSection === 'etp'">
         <div class="dock-titlebar">
-          <span class="dt-title">执行时间分布 ETP 与双游标测距</span>
+          <span class="dt-title">WCET 执行时间分布 (ETP) 与双游标测距</span>
           <div class="dt-btns">
-            <button type="button" class="btn-dock-tool" @click="etpRenderStyle = etpRenderStyle === 'hist' ? 'cdf' : 'hist'">
-              {{ etpRenderStyle === 'cdf' ? '切换直方图' : '切换 CDF' }}
+            <button type="button" class="btn-dock-tool" :class="{ on: isPanePinned('etp') }" @click="togglePinPane('etp')">
+              {{ isPanePinned('etp') ? '📌 已固定' : '⊕ 固定对照' }}
             </button>
             <button type="button" class="btn-dock-tool" @click="fullscreenPane = 'etp'">⊕ 放大</button>
           </div>
         </div>
         <div class="pane-body">
+          <div class="chart-inspector-strip">
+            <div class="cis-group">
+              <span class="cis-lbl">曲线形态:</span>
+              <button type="button" :class="{ active: etpRenderStyle === 'hist' }" @click="etpRenderStyle = 'hist'">直方分布</button>
+              <button type="button" :class="{ active: etpRenderStyle === 'density' }" @click="etpRenderStyle = 'density'">平滑密度</button>
+              <button type="button" :class="{ active: etpRenderStyle === 'cdf' }" @click="etpRenderStyle = 'cdf'">累积 CDF</button>
+            </div>
+            <div class="cis-group">
+              <span class="cis-lbl">时间轴缩放:</span>
+              <button type="button" :class="{ active: etpZoomPreset === 'full' }" @click="etpZoomPreset = 'full'">1× 全域</button>
+              <button type="button" :class="{ active: etpZoomPreset === 'solo' }" @click="etpZoomPreset = 'solo'">单核区</button>
+              <button type="button" :class="{ active: etpZoomPreset === 'corun' }" @click="etpZoomPreset = 'corun'">争用峰</button>
+              <button type="button" :class="{ active: etpZoomPreset === 'tail' }" @click="etpZoomPreset = 'tail'">最大耗时区</button>
+            </div>
+            <div class="cis-readout">
+              <template v-if="etpCaliperDelta">
+                <strong>A={{ etpCaliperDelta.a }}ms | B={{ etpCaliperDelta.b }}ms | Δt={{ etpCaliperDelta.signedMs }}ms ({{ etpCaliperDelta.ratio }}×)</strong>
+                <button type="button" class="btn-clr-cur" @click="clearEtpCursors">清除游标</button>
+              </template>
+              <template v-else-if="etpSvg.crosshair">
+                <span>
+                  十字准星 <strong>X = {{ etpSvg.crosshair.xMs.toFixed(2) }} ms</strong>
+                  &nbsp;|&nbsp;
+                  <template v-for="(pt, pi) in etpSvg.crosshair.points" :key="pt.id">
+                    <span v-if="pi > 0"> · </span>
+                    <strong :style="{ color: pt.color }">{{ pt.label }} Y = {{ pt.yFmt }}</strong>
+                  </template>
+                </span>
+              </template>
+              <template v-else>
+                <span>移动鼠标读取 (X, Y) 坐标 · 点击两点启用 A/B 时间差卡尺</span>
+              </template>
+            </div>
+          </div>
+
           <div class="etp-plain-legend">
-            <span><i class="epl-dot solo"></i><strong>绿色</strong> = 单核隔离基线分布 (T<sub>solo</sub>)</span>
-            <span><i class="epl-dot corun"></i><strong>蓝色</strong> = 多核共享存储争用耗时分布 (T<sub>corun</sub>)</span>
+            <span><i class="epl-dot solo"></i><strong>绿色</strong> = 单核隔离基线 (T<sub>solo</sub>)</span>
+            <span><i class="epl-dot corun"></i><strong>蓝色</strong> = 多核共享存储争用耗时 (T<sub>corun</sub>)</span>
             <span><i class="epl-line max"></i><strong>红实线</strong> = 实测 WCET<sub>obs</sub> ({{ etp.corun_hwm_ms.toFixed(2) }}ms) · <strong>蓝虚线</strong> = 截止时限 D<sub>max</sub> ({{ budgetMs.toFixed(1) }}ms)</span>
           </div>
 
@@ -1581,6 +1678,14 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
             @click="onEtpSvgClick"
           >
             <rect :x="etpSvg.padL" :y="etpSvg.padT" :width="etpSvg.innerW" :height="etpSvg.innerH" fill="#f9fbfd" stroke="#c5ceda" />
+            <rect
+              v-if="showRefMarkers"
+              :x="etpSvg.bandX"
+              :y="etpSvg.padT"
+              :width="etpSvg.bandW"
+              :height="etpSvg.innerH"
+              :fill="budgetPassed ? 'rgba(61, 107, 102, 0.07)' : 'rgba(127, 45, 42, 0.09)'"
+            />
             <g v-if="showGridLines">
               <g v-for="(yt, idx) in etpSvg.yTicks" :key="'ey-' + idx">
                 <line :x1="etpSvg.padL" :y1="yt.y" :x2="etpSvg.W - etpSvg.padR" :y2="yt.y" stroke="#e3e8f0" />
@@ -1601,9 +1706,24 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
               <path :d="etpSvg.soloCurvePath" fill="none" stroke="#3d6b66" stroke-width="2.1" />
               <path :d="etpSvg.corunCurvePath" fill="none" stroke="#2b4c7e" stroke-width="2.3" />
             </g>
-            <line :x1="etpSvg.hwmX" :y1="etpSvg.padT - 2" :x2="etpSvg.hwmX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#7f2d2a" stroke-width="1.9" />
-            <text :x="etpSvg.hwmX - 3" :y="etpSvg.padT - 5" text-anchor="end" font-size="9.2" fill="#7f2d2a" font-weight="700" font-family="Consolas, monospace">HWM {{ etp.corun_hwm_ms.toFixed(2) }}ms</text>
-            <line :x1="etpSvg.budgetX" :y1="etpSvg.padT - 2" :x2="etpSvg.budgetX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.7" stroke-dasharray="5 3" />
+            <template v-if="showRefMarkers">
+              <line :x1="etpSvg.soloMeanX" :y1="etpSvg.padT" :x2="etpSvg.soloMeanX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#3d6b66" stroke-width="1.3" stroke-dasharray="3 2" />
+              <text :x="etpSvg.soloMeanX + 3" :y="etpSvg.padT + 11" font-size="9.0" font-weight="700" fill="#2d5450" font-family="Consolas, monospace">T_solo {{ etp.solo_mean_ms.toFixed(1) }}ms</text>
+              <line :x1="etpSvg.hwmX" :y1="etpSvg.padT - 2" :x2="etpSvg.hwmX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#7f2d2a" stroke-width="1.9" />
+              <text :x="etpSvg.hwmX - 3" :y="etpSvg.padT - 5" text-anchor="end" font-size="9.2" fill="#7f2d2a" font-weight="700" font-family="Consolas, monospace">WCET {{ etp.corun_hwm_ms.toFixed(2) }}ms</text>
+              <line :x1="etpSvg.budgetX" :y1="etpSvg.padT - 2" :x2="etpSvg.budgetX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.7" stroke-dasharray="5 3" />
+              <text :x="Math.min(etpSvg.W - etpSvg.padR - 2, etpSvg.budgetX + 3)" :y="etpSvg.padT + 22" :text-anchor="etpSvg.budgetX > etpSvg.W - 110 ? 'end' : 'start'" font-size="8.9" font-weight="700" fill="#2b4c7e" font-family="Consolas, monospace">D_max {{ budgetMs.toFixed(1) }}ms</text>
+            </template>
+            <rect
+              v-if="etpSvg.cursorAX !== null && etpSvg.cursorBX !== null"
+              :x="Math.min(etpSvg.cursorAX, etpSvg.cursorBX)"
+              :y="etpSvg.padT"
+              :width="Math.abs(etpSvg.cursorBX - etpSvg.cursorAX)"
+              :height="etpSvg.innerH"
+              fill="rgba(43, 76, 126, 0.11)"
+            />
+            <line v-if="etpSvg.cursorAX !== null" :x1="etpSvg.cursorAX" :y1="etpSvg.padT" :x2="etpSvg.cursorAX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.5" />
+            <line v-if="etpSvg.cursorBX !== null" :x1="etpSvg.cursorBX" :y1="etpSvg.padT" :x2="etpSvg.cursorBX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#876240" stroke-width="1.5" />
             <g v-if="etpSvg.crosshair" style="pointer-events: none">
               <line :x1="etpSvg.crosshair.cx" :y1="etpSvg.padT" :x2="etpSvg.crosshair.cx" :y2="etpSvg.padT + etpSvg.innerH" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
               <line :x1="etpSvg.padL" :y1="etpSvg.crosshair.cy" :x2="etpSvg.W - etpSvg.padR" :y2="etpSvg.crosshair.cy" :stroke="etpSvg.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
@@ -1621,10 +1741,15 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
         </div>
       </div>
 
-      <div class="inst-pane" v-if="activeSection === 'all' || activeSection === 'boxplot'">
+      <div class="inst-pane" v-if="activeSection === 'boxplot'">
         <div class="dock-titlebar">
-          <span class="dt-title">多场景箱线与 HWM 时限包络</span>
-          <button type="button" class="btn-dock-tool" @click="fullscreenPane = 'boxplot'">⊕ 放大</button>
+          <span class="dt-title">多场景时限箱线分布 ([Min, Q1, P50, Q3, P95, ◆WCET<sub>obs</sub>])</span>
+          <div class="dt-btns">
+            <button type="button" class="btn-dock-tool" :class="{ on: isPanePinned('boxplot') }" @click="togglePinPane('boxplot')">
+              {{ isPanePinned('boxplot') ? '📌 已固定' : '⊕ 固定对照' }}
+            </button>
+            <button type="button" class="btn-dock-tool" @click="fullscreenPane = 'boxplot'">⊕ 放大</button>
+          </div>
         </div>
         <div class="pane-body">
           <svg
@@ -1703,10 +1828,8 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
       </div>
     </div>
 
-    <!-- ========================================================================= -->
-    <!-- MODULE 03: 多核同步驻留泳道与共享总线负载时序轨 (带缩放、平移与跨轨同步卡尺) -->
-    <!-- ========================================================================= -->
-    <div class="inst-pane" v-if="activeSection === 'all' || activeSection === 'swimlane'">
+    <!-- MODULE 03: 多核同步驻留泳道与共享总线负载时序轨 -->
+    <div class="inst-pane" v-if="activeSection === 'swimlane'">
       <div class="dock-titlebar">
         <span class="dt-title">
           多核同步执行时间线与总线负载 (峰值负载 {{ profile.core_swimlanes.peak_bus_load_pct }}%)
@@ -1834,11 +1957,14 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
     </div>
 
     <!-- HEM 硬件事件速率与 HWM 减速比相关性归因 -->
-    <div class="inst-pane" v-if="activeSection === 'all' || activeSection === 'hem'">
+    <div class="inst-pane" v-if="activeSection === 'hem'">
       <div class="dock-titlebar">
         <span class="dt-title">
-          HEM 硬件事件速率与 HWM 归因 (R² = {{ profile.hem_correlation.regression.r_squared }})
+          HEM 硬件事件速率与 WCET 归因 (R² = {{ profile.hem_correlation.regression.r_squared }})
         </span>
+        <button type="button" class="btn-dock-tool" :class="{ on: isPanePinned('hem') }" @click="togglePinPane('hem')">
+          {{ isPanePinned('hem') ? '📌 已固定' : '⊕ 固定对照' }}
+        </button>
       </div>
       <div class="pane-body hem-split">
         <svg
@@ -1903,6 +2029,104 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
               </tr>
             </tbody>
           </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== 用户按需固定的时序/微架构对照图表区 ===== -->
+    <div v-if="visiblePinnedPanes.length > 0" class="mc-pinned-tray">
+      <div class="mcp-head">
+        <span class="mcp-title">📌 已固定对照图表 ({{ visiblePinnedPanes.length }})</span>
+        <div class="mcp-tools">
+          <button
+            v-if="visiblePinnedPanes.length >= 2"
+            type="button"
+            class="btn-dock-tool"
+            :class="{ on: pinnedCols === 1 }"
+            @click="pinnedCols = 1"
+          >
+            单列宽图
+          </button>
+          <button
+            v-if="visiblePinnedPanes.length >= 2"
+            type="button"
+            class="btn-dock-tool"
+            :class="{ on: pinnedCols === 2 }"
+            @click="pinnedCols = 2"
+          >
+            双列并排
+          </button>
+          <button type="button" class="btn-dock-tool" @click="pinnedPanes = []">清空固定</button>
+        </div>
+      </div>
+
+      <div class="mcp-grid" :class="{ 'cols-2': pinnedCols === 2 && visiblePinnedPanes.length >= 2 }">
+        <div v-for="pk in visiblePinnedPanes" :key="'pin-' + pk" class="inst-pane">
+          <div class="dock-titlebar">
+            <span class="dt-title">📌 {{ paneLabelOf(pk) }}</span>
+            <div class="dt-btns">
+              <button type="button" class="btn-dock-tool" @click="activeSection = pk">设为主图</button>
+              <button type="button" class="btn-dock-tool" @click="togglePinPane(pk)">✕ 取消</button>
+            </div>
+          </div>
+          <div class="pane-body">
+            <svg v-if="pk === 'etp'" :viewBox="`0 0 ${etpSvg.W} ${etpSvg.H}`" class="blueprint-svg">
+              <rect :x="etpSvg.padL" :y="etpSvg.padT" :width="etpSvg.innerW" :height="etpSvg.innerH" fill="#f9fbfd" stroke="#c5ceda" />
+              <g v-for="b in etpSvg.bars" :key="'pe-' + b.bin_idx">
+                <rect v-if="b.solo_count > 0" :x="b.x" :y="b.ySolo" :width="b.w" :height="b.hSolo" fill="rgba(61, 107, 102, 0.72)" stroke="#3d6b66" stroke-width="0.6" />
+                <rect v-if="b.corun_count > 0" :x="b.x" :y="b.yCorun" :width="b.w" :height="b.hCorun" fill="rgba(43, 76, 126, 0.68)" stroke="#2b4c7e" stroke-width="0.6" />
+              </g>
+              <line :x1="etpSvg.hwmX" :y1="etpSvg.padT" :x2="etpSvg.hwmX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#7f2d2a" stroke-width="1.8" />
+              <line :x1="etpSvg.budgetX" :y1="etpSvg.padT" :x2="etpSvg.budgetX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.6" stroke-dasharray="5 3" />
+            </svg>
+
+            <svg v-else-if="pk === 'boxplot'" :viewBox="`0 0 ${boxplotSvg.W} ${boxplotSvg.H}`" class="blueprint-svg">
+              <rect :x="boxplotSvg.padL" :y="boxplotSvg.padT" :width="boxplotSvg.W - boxplotSvg.padL - boxplotSvg.padR" :height="boxplotSvg.H - boxplotSvg.padT - boxplotSvg.padB" fill="#f9fbfd" stroke="#c5ceda" />
+              <g v-for="(xt, idx) in boxplotSvg.xTicks" :key="'pbx-' + idx">
+                <line :x1="xt.x" :y1="boxplotSvg.padT" :x2="xt.x" :y2="boxplotSvg.H - boxplotSvg.padB" stroke="#e3e8f0" />
+                <text :x="xt.x" :y="boxplotSvg.H - 9" text-anchor="middle" font-size="9.5" fill="#374151" font-family="Consolas, monospace">{{ xt.label }} ms</text>
+              </g>
+              <line :x1="boxplotSvg.budgetX" :y1="boxplotSvg.padT - 4" :x2="boxplotSvg.budgetX" :y2="boxplotSvg.H - boxplotSvg.padB" stroke="#2b4c7e" stroke-width="1.7" stroke-dasharray="5 3" />
+              <text :x="boxplotSvg.budgetX" :y="boxplotSvg.padT - 7" text-anchor="middle" font-size="9.2" fill="#2b4c7e" font-weight="700" font-family="Consolas, monospace">D_max={{ budgetMs.toFixed(1) }}ms</text>
+              <g v-for="it in boxplotSvg.items" :key="'pb-' + it.id">
+                <text :x="boxplotSvg.padL - 7" :y="it.cy + 3.5" text-anchor="end" font-size="9.6" :fill="it.overrun ? '#7f2d2a' : '#1f2937'" font-weight="600" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ it.shortLabel }}</text>
+                <line :x1="it.xMin" :y1="it.cy" :x2="it.xP95" :y2="it.cy" stroke="#526071" stroke-width="1.3" />
+                <rect :x="it.xQ1" :y="it.cy - 6" :width="Math.max(3, it.xQ3 - it.xQ1)" height="12" :fill="it.channel_tag === 'SOLO' ? '#edf3f2' : it.overrun ? '#f4e9e8' : '#eaeff6'" :stroke="it.channel_tag === 'SOLO' ? '#3d6b66' : it.overrun ? '#7f3b36' : '#2b4c7e'" stroke-width="1.2" />
+                <line :x1="it.xMed" :y1="it.cy - 6" :x2="it.xMed" :y2="it.cy + 6" stroke="#1f2937" stroke-width="2" />
+                <polygon :points="`${it.xHwm},${it.cy - 4.8} ${it.xHwm + 4.6},${it.cy} ${it.xHwm},${it.cy + 4.8} ${it.xHwm - 4.6},${it.cy}`" :fill="it.overrun ? '#7f2d2a' : '#344963'" />
+                <text :x="boxplotSvg.W - boxplotSvg.padR + 7" :y="it.cy + 3.5" font-size="9.0" :fill="it.overrun ? '#7f2d2a' : '#1f2937'" font-weight="700" font-family="Consolas, monospace">{{ it.hwm_if.toFixed(2) }}×</text>
+              </g>
+            </svg>
+
+            <svg v-else-if="pk === 'swimlane'" :viewBox="`0 0 ${swimlaneSvg.W} ${swimlaneSvg.H}`" class="blueprint-svg">
+              <g v-for="tr in swimlaneSvg.tracks" :key="'ps-' + tr.core_id">
+                <rect x="4" :y="tr.y0" :width="swimlaneSvg.padL - 8" :height="swimlaneSvg.trackH - 3" fill="#eef2f6" stroke="#c5ceda" />
+                <text x="10" :y="tr.y0 + 18" font-size="10" font-weight="700" fill="#1f2937" font-family="Consolas, monospace">{{ tr.core_name }} · {{ tr.utilization_pct }}%</text>
+                <rect :x="swimlaneSvg.padL" :y="tr.y0" :width="swimlaneSvg.innerW" :height="swimlaneSvg.trackH - 3" fill="#f9fbfd" stroke="#c5ceda" />
+                <g v-for="(sg, si) in tr.rects" :key="si">
+                  <rect v-if="sg.state !== 'idle'" :x="sg.x" :y="tr.y0 + 4" :width="sg.w" :height="swimlaneSvg.trackH - 11" :fill="sg.fill" rx="1" />
+                </g>
+              </g>
+              <rect :x="swimlaneSvg.padL" :y="swimlaneSvg.busTop" :width="swimlaneSvg.innerW" :height="swimlaneSvg.busH" fill="#f9fbfd" stroke="#c5ceda" />
+              <path :d="swimlaneSvg.busArea" fill="rgba(43, 76, 126, 0.14)" />
+              <path :d="swimlaneSvg.busLine" fill="none" stroke="#2b4c7e" stroke-width="1.9" />
+            </svg>
+
+            <svg v-else-if="pk === 'aggregate'" :viewBox="`0 0 ${icicleSvg.W} ${icicleSvg.H}`" class="blueprint-svg">
+              <g v-for="rc in icicleSvg.rects" :key="'pa-' + rc.id">
+                <rect :x="rc.x" :y="rc.y" :width="rc.w" :height="rc.h" :fill="rc.color" stroke="#f7f9fb" stroke-width="1.2" rx="1.5" />
+                <text v-if="rc.w > 54" :x="rc.x + 6" :y="rc.y + 15" font-size="9.4" font-weight="700" fill="#ffffff" font-family="Consolas, 'Microsoft YaHei', monospace">{{ rc.category.slice(0, Math.floor(rc.w / 8)) }}</text>
+                <text v-if="rc.w > 64" :x="rc.x + 6" :y="rc.y + 29" font-size="8.6" fill="#e2e8f0" font-family="Consolas, monospace">{{ rc.durMs }}ms ({{ rc.sharePct }}%)</text>
+              </g>
+            </svg>
+
+            <svg v-else :viewBox="`0 0 ${hemSvg.W} ${hemSvg.H}`" class="blueprint-svg">
+              <rect :x="hemSvg.padL" :y="hemSvg.padT" :width="hemSvg.innerW" :height="hemSvg.innerH" fill="#f9fbfd" stroke="#c5ceda" />
+              <line :x1="hemSvg.kneeX" :y1="hemSvg.padT" :x2="hemSvg.kneeX" :y2="hemSvg.padT + hemSvg.innerH" stroke="#876240" stroke-width="1.3" stroke-dasharray="4 3" />
+              <line :x1="hemSvg.regLine.x1" :y1="hemSvg.regLine.y1" :x2="hemSvg.regLine.x2" :y2="hemSvg.regLine.y2" stroke="#2b4c7e" stroke-width="1.8" stroke-dasharray="5 3" />
+              <circle v-for="(d, di) in hemSvg.dots" :key="'ph-' + di" :cx="d.cx" :cy="d.cy" r="4.2" :fill="d.color" stroke="#ffffff" stroke-width="1" />
+            </svg>
+          </div>
         </div>
       </div>
     </div>
@@ -2014,7 +2238,45 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
   border-radius: 2px;
 }
 .vn-prefix { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; color: #475569; margin-right: 4px; }
-.view-nav-bar button {
+.vn-tab-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid #c2cbd7;
+  border-radius: 2px;
+  overflow: hidden;
+  background: #f6f8fb;
+}
+.vn-tab-chip.active {
+  border-color: var(--rvs-accent);
+}
+.vn-tab-chip.pinned:not(.active) {
+  border-color: #7c978e;
+}
+.vn-main-btn {
+  background: transparent;
+  border: none;
+  color: #2b3440;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  cursor: pointer;
+}
+.vn-main-btn:hover { background: #ffffff; }
+.vn-main-btn.active { background: var(--rvs-accent); color: #ffffff; }
+.vn-pin-btn {
+  background: rgba(255, 255, 255, 0.55);
+  border: none;
+  border-left: 1px solid rgba(148, 163, 184, 0.35);
+  color: #64748b;
+  padding: 2px 6px;
+  font-size: 10px;
+  cursor: pointer;
+}
+.vn-pin-btn:hover { background: #ffffff; color: var(--rvs-accent); }
+.vn-pin-btn.on { background: #eaf3f0; color: var(--rvs-accent); font-weight: 700; }
+.vn-sep { width: 1px; height: 16px; background: #c2cbd7; margin: 0 3px; }
+.vn-split-btn {
   background: #f6f8fb;
   border: 1px solid #c2cbd7;
   color: #2b3440;
@@ -2025,10 +2287,38 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
   font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
   cursor: pointer;
 }
-.view-nav-bar button:hover { background: #ffffff; border-color: #8b9bb0; }
-.view-nav-bar button.active { background: var(--rvs-accent); border-color: var(--rvs-accent); color: #ffffff; }
+.vn-split-btn:hover { background: #ffffff; border-color: #8b9bb0; }
+.vn-split-btn.active { background: var(--rvs-accent); border-color: var(--rvs-accent); color: #ffffff; }
 .vn-right-tools { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 11px; color: #374151; font-weight: 600; }
 .vn-chk { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+
+.mc-pinned-tray {
+  border: 1px solid #c3cdd9;
+  border-top: 2px solid var(--rvs-accent);
+  border-radius: 2px;
+  background: #f4f7fa;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mcp-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mcp-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #1f2937;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.mcp-tools { display: inline-flex; gap: 5px; }
+.mcp-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.mcp-grid.cols-2 { grid-template-columns: 1fr 1fr; }
+@media (max-width: 1120px) { .mcp-grid.cols-2 { grid-template-columns: 1fr; } }
 
 /* 左表右图同步分屏工作台 (Docked Panes) */
 .rvs-split-workbench {

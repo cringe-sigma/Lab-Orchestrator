@@ -39,8 +39,28 @@ const focusPrim = ref<FocusPrimKey>('compare_multi')
 const yMetric = ref<'if' | 'net_pct'>('if')
 const viewLayout = ref<'single' | 'quad'>('single')
 const activeDimTab = ref<HierarchyTabKey>('overview')
+const pinnedDims = ref<SingleDimKey[]>([])
+const pinnedCols = ref<1 | 2>(2)
+const ovHover = ref<{ vx: number; vy: number } | null>(null)
 const hoverReadout = ref<string>('')
 const rootWrapRef = ref<HTMLElement | null>(null)
+
+function isDimPinned(dim: SingleDimKey): boolean {
+  return pinnedDims.value.includes(dim)
+}
+
+function togglePinDim(dim: SingleDimKey) {
+  const idx = pinnedDims.value.indexOf(dim)
+  if (idx >= 0) {
+    pinnedDims.value.splice(idx, 1)
+  } else {
+    pinnedDims.value.push(dim)
+  }
+}
+
+const visiblePinnedDims = computed<SingleDimKey[]>(() =>
+  pinnedDims.value.filter((d) => !(viewLayout.value === 'single' && activeDimTab.value === d)),
+)
 
 const PRIM_META: Record<
   Exclude<FocusPrimKey, 'compare_multi'>,
@@ -277,64 +297,77 @@ const empiricalOverlay = computed(() => {
 })
 
 // ================================================================
-//  第一层（总览层）：五维参数主效应敏感度排行与龙卷风图 (Tornado SVG)
+//  第一层（总览层）：五维参数干扰强度分布箱线图 (5-Dimension Boxplot + 锚点 ○ + 实测 ◆)
 // ================================================================
+function quantileOfSorted(sorted: number[], q: number): number {
+  if (!sorted.length) return 0
+  if (sorted.length === 1) return sorted[0]
+  const pos = (sorted.length - 1) * q
+  const base = Math.floor(pos)
+  const rest = pos - base
+  const next = sorted[Math.min(sorted.length - 1, base + 1)]
+  return sorted[base] + rest * (next - sorted[base])
+}
+
 const sensitivityRanking = computed(() => {
   const targetPrims = visiblePrims.value
+  const llc = Math.max(128, props.llcKb || 1024)
   const cMax = Math.max(2, Math.min(4, props.bgCores || 3))
 
-  const calcSpan = (
-    evaluator: (p: Exclude<FocusPrimKey, 'compare_multi'>) => number[],
-  ): { span: number; minV: number; maxV: number } => {
-    let bestSpan = 0
-    let bestMin = yMetric.value === 'if' ? 1 : 0
-    let bestMax = bestMin
+  const calcBoxStats = (
+    evaluator: (p: Exclude<FocusPrimKey, 'compare_multi'>, sp: ReturnType<typeof getPrimitiveParamSpec>) => number[],
+  ) => {
+    const allVals: number[] = []
     for (const p of targetPrims) {
-      const vals = evaluator(p).map(toDisplayVal)
-      const mn = Math.min(...vals)
-      const mx = Math.max(...vals)
-      const sp = mx - mn
-      if (sp >= bestSpan) {
-        bestSpan = sp
-        bestMin = mn
-        bestMax = mx
+      const sp = getPrimitiveParamSpec(p, llc)
+      for (const rawIf of evaluator(p, sp)) {
+        allVals.push(toDisplayVal(rawIf))
       }
     }
-    return {
-      span: Number(bestSpan.toFixed(2)),
-      minV: Number(bestMin.toFixed(2)),
-      maxV: Number(bestMax.toFixed(2)),
+    const sorted = [...allVals].sort((a, b) => a - b)
+    const minV = Number(quantileOfSorted(sorted, 0).toFixed(2))
+    const q1V = Number(quantileOfSorted(sorted, 0.25).toFixed(2))
+    const medV = Number(quantileOfSorted(sorted, 0.5).toFixed(2))
+    const q3V = Number(quantileOfSorted(sorted, 0.75).toFixed(2))
+    const maxV = Number(quantileOfSorted(sorted, 1).toFixed(2))
+    // 去重采样点用于箱线轨道叠绘 ○
+    const uniqAnchors: number[] = []
+    for (const v of sorted) {
+      if (!uniqAnchors.length || Math.abs(v - uniqAnchors[uniqAnchors.length - 1]) >= (yMetric.value === 'if' ? 0.04 : 4)) {
+        uniqAnchors.push(v)
+      }
     }
+    return { minV, q1V, medV, q3V, maxV, iqr: Number((q3V - q1V).toFixed(2)), anchors: uniqAnchors }
   }
 
-  type SensitivityRawItem = {
+  type BoxDimRawItem = {
     key: SingleDimKey
     name: string
     shortName: string
     sweepType: 'stride_sweep' | 'ws_llc_sweep' | 'duty_sweep' | 'core_scaling' | 'mode_sweep'
-    stats: { span: number; minV: number; maxV: number }
+    stats: ReturnType<typeof calcBoxStats>
     peakHint: string
     mechanism: string
   }
 
-  const rawItems: SensitivityRawItem[] = [
+  const rawItems: BoxDimRawItem[] = [
     {
       key: 'ws',
-      name: '工作集容量 (WS / C_LLC)',
+      name: '工作集容量 (0.12× ~ 8×LLC)',
       shortName: '工作集容量',
       sweepType: 'ws_llc_sweep',
-      stats: calcSpan((p) =>
+      stats: calcBoxStats((p, sp) =>
         [0.125, 0.25, 0.5, 1, 2, 4, 8].map((m) =>
           modelInterferenceIf(p, {
             wsMult: m,
-            strideB: p === 'row_buffer' ? 8192 : p === 'tlb' ? 4096 : 64,
-            dutyPct: 100,
+            strideB: sp.strideDefault,
+            dutyPct: sp.dutyDefault,
             cores: cMax,
-            mode: p === 'row_buffer' ? 'random' : p === 'tlb' ? 'read_write' : 'write',
+            mode: sp.modeDefault,
           }),
         ),
       ),
-      peakHint: '★ 1×~2×LLC 溢出拐点',
+      peakHint: '★ 1×~2×LLC 缓存溢出边界',
       mechanism: '决定访存驻留 L1/LLC 还是溢出穿透至 DRAM 主存控制器与多页表项',
     },
     {
@@ -342,14 +375,14 @@ const sensitivityRanking = computed(() => {
       name: '访问步长 (1B ~ 32KiB)',
       shortName: '访问步长',
       sweepType: 'stride_sweep',
-      stats: calcSpan((p) =>
+      stats: calcBoxStats((p, sp) =>
         [1, 4, 8, 16, 32, 64, 256, 1024, 4096, 8192, 16384, 32768].map((st) =>
           modelInterferenceIf(p, {
-            wsMult: 2,
+            wsMult: sp.wsDefault / llc,
             strideB: st,
-            dutyPct: 100,
+            dutyPct: sp.dutyDefault,
             cores: cMax,
-            mode: p === 'row_buffer' ? 'random' : p === 'tlb' ? 'read_write' : 'write',
+            mode: sp.modeDefault,
           }),
         ),
       ),
@@ -357,37 +390,18 @@ const sensitivityRanking = computed(() => {
       mechanism: '控制缓存行内合并 (<64B)、逐行触达密度 (64B)、跨页密度 (4KiB) 与同 Bank 行冲突 (8~16KiB)',
     },
     {
-      key: 'cores',
-      name: `并发干扰核数 (1C ~ ${cMax}C)`,
-      shortName: '并发核数',
-      sweepType: 'core_scaling',
-      stats: calcSpan((p) =>
-        Array.from({ length: cMax }, (_, i) => i + 1).map((nc) =>
-          modelInterferenceIf(p, {
-            wsMult: 2,
-            strideB: p === 'row_buffer' ? 8192 : p === 'tlb' ? 4096 : 64,
-            dutyPct: 100,
-            cores: nc,
-            mode: p === 'row_buffer' ? 'random' : 'write',
-          }),
-        ),
-      ),
-      peakHint: `★ ${cMax}核并发峰值`,
-      mechanism: '决定并发请求占满 MSHR 缺失队列与内存控制器仲裁槽位的速度及饱和度',
-    },
-    {
       key: 'duty',
       name: '注入占空比 (10% ~ 100%)',
       shortName: '注入占空比',
       sweepType: 'duty_sweep',
-      stats: calcSpan((p) =>
+      stats: calcBoxStats((p, sp) =>
         [10, 25, 50, 75, 90, 100].map((dt) =>
           modelInterferenceIf(p, {
-            wsMult: 2,
-            strideB: p === 'row_buffer' ? 8192 : p === 'tlb' ? 4096 : 64,
+            wsMult: sp.wsDefault / llc,
+            strideB: sp.strideDefault,
             dutyPct: dt,
             cores: cMax,
-            mode: p === 'row_buffer' ? 'random' : 'write',
+            mode: sp.modeDefault,
           }),
         ),
       ),
@@ -395,23 +409,37 @@ const sensitivityRanking = computed(() => {
       mechanism: '调节共享通道占用时长；25%~75% 高区分度，>85% 逼近内存队列饱和膝点',
     },
     {
+      key: 'cores',
+      name: `并发干扰核数 (1C ~ ${cMax}C)`,
+      shortName: '并发核数',
+      sweepType: 'core_scaling',
+      stats: calcBoxStats((p, sp) =>
+        Array.from({ length: cMax }, (_, i) => i + 1).map((nc) =>
+          modelInterferenceIf(p, {
+            wsMult: sp.wsDefault / llc,
+            strideB: sp.strideDefault,
+            dutyPct: sp.dutyDefault,
+            cores: nc,
+            mode: sp.modeDefault,
+          }),
+        ),
+      ),
+      peakHint: `★ ${cMax}核并发上界`,
+      mechanism: '决定并发请求占满 MSHR 缺失队列与内存控制器仲裁槽位的速度及饱和度',
+    },
+    {
       key: 'mode',
-      name: '访存读写模式 (Mode)',
+      name: '访存读写模式 (4种模式)',
       shortName: '读写模式',
       sweepType: 'mode_sweep',
-      stats: calcSpan((p) =>
-        (p === 'bus_coherency'
-          ? ['read_write']
-          : p === 'row_buffer'
-            ? ['random', 'write']
-            : ['write', 'read_write', 'random', 'read']
-        ).map((md) =>
+      stats: calcBoxStats((p, sp) =>
+        sp.modeOptions.map((mo) =>
           modelInterferenceIf(p, {
-            wsMult: 2,
-            strideB: p === 'row_buffer' ? 8192 : p === 'tlb' ? 4096 : 64,
-            dutyPct: 100,
+            wsMult: sp.wsDefault / llc,
+            strideB: sp.strideDefault,
+            dutyPct: sp.dutyDefault,
             cores: cMax,
-            mode: md,
+            mode: mo.value,
           }),
         ),
       ),
@@ -419,18 +447,15 @@ const sensitivityRanking = computed(() => {
       mechanism: 'WRITE/RMW 置缓存脏位触发回写队列与 DRAM t_WTR 读写切换惩罚，显著高于纯 READ',
     },
   ]
-  const items = [...rawItems].sort((a, b) => b.stats.span - a.stats.span)
 
-  const maxSpan = Math.max(0.01, ...items.map((x) => x.stats.span))
+  // 按最坏实时减速上界 (maxV) 与四分位宽度排序，突出 WCET 包络主控因子
+  const items = [...rawItems].sort((a, b) => b.stats.maxV - a.stats.maxV || b.stats.iqr - a.stats.iqr)
+
   return items.map((x, idx) => ({
     ...x,
     rank: idx + 1,
-    span: x.stats.span,
-    minV: x.stats.minV,
-    maxV: x.stats.maxV,
-    widthPct: Math.round((x.stats.span / maxSpan) * 100),
-    spanLabel: yMetric.value === 'if' ? `Δ${x.stats.span.toFixed(2)}×` : `Δ${x.stats.span.toFixed(1)}%`,
-    rangeText: `${fmtY(x.stats.minV)} → ${fmtY(x.stats.maxV)}`,
+    ...x.stats,
+    summaryText: `P50 ${fmtY(x.stats.medV)} · 上界 ${fmtY(x.stats.maxV)}`,
   }))
 })
 
@@ -442,42 +467,153 @@ const rankByDim = computed<Record<SingleDimKey, number>>(() => {
   return out
 })
 
+function onOverviewSvgMove(ev: MouseEvent, W: number, H: number) {
+  const svg = ev.currentTarget as SVGSVGElement
+  const rect = svg.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  ovHover.value = {
+    vx: ((ev.clientX - rect.left) / rect.width) * W,
+    vy: ((ev.clientY - rect.top) / rect.height) * H,
+  }
+}
+
 const overviewSvgData = computed(() => {
   const W = 780
-  const H = 244
-  const padL = 148
-  const padR = 224
-  const padT = 20
-  const padB = 30
+  const H = 256
+  const padL = 132
+  const padR = 204
+  const padT = 24
+  const padB = 32
   const innerW = W - padL - padR
   const innerH = H - padT - padB
   const rows = sensitivityRanking.value
-  const hi = Math.max(yMetric.value === 'if' ? 0.5 : 40, ...rows.map((r) => r.span * 1.14))
-  const xOf = (v: number) => padL + (Math.max(0, v) / hi) * innerW
+  const lo = yMetric.value === 'if' ? 1.0 : 0
+  let hi = yMetric.value === 'if' ? 2.2 : 120
+  for (const r of rows) hi = Math.max(hi, r.maxV * 1.08)
+  for (const e of empiricalOverlay.value) hi = Math.max(hi, e.val * 1.08)
+
+  const xOf = (v: number) => padL + ((Math.max(lo, Math.min(hi, v)) - lo) / Math.max(0.1, hi - lo)) * innerW
   const rowSlot = innerH / Math.max(1, rows.length)
 
-  const bars = rows.map((r, i) => {
+  const boxes = rows.map((r, i) => {
     const cy = padT + i * rowSlot + rowSlot / 2
-    const bh = Math.min(22, rowSlot * 0.58)
-    const bw = Math.max(6, xOf(r.span) - padL)
+    const bh = Math.min(18, rowSlot * 0.48)
+    const empPts = empiricalOverlay.value.map((e) => ({
+      cx: xOf(e.val),
+      cy,
+      val: e.val,
+      yFmt: fmtY(e.val),
+      color: PRIM_META[e.prim]?.color || '#0f172a',
+      label: e.label,
+      primShort: e.primShort,
+      paramNote:
+        r.key === 'stride'
+          ? `步长=${e.strideB}B`
+          : r.key === 'ws'
+            ? `工作集=${e.wsKb}K`
+            : r.key === 'duty'
+              ? `占空比=${e.dutyPct}%`
+              : r.key === 'cores'
+                ? `并发=${e.cores}核`
+                : `模式=${e.mode.toUpperCase()}`,
+    }))
     return {
       ...r,
-      y: cy - bh / 2,
       cy,
       bh,
-      bw,
+      xMin: xOf(r.minV),
+      xQ1: xOf(r.q1V),
+      xMed: xOf(r.medV),
+      xQ3: xOf(r.q3V),
+      xMax: xOf(r.maxV),
+      anchorXs: r.anchors.map((v) => xOf(v)),
+      empPts,
     }
   })
 
   const xTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
-    const v = t * hi
+    const v = lo + t * (hi - lo)
     return {
       x: xOf(v),
-      label: yMetric.value === 'if' ? `Δ${v.toFixed(2)}×` : `Δ${v.toFixed(0)}%`,
+      label: fmtY(v),
     }
   })
 
-  return { W, H, padL, padR, padT, padB, innerW, innerH, bars, xTicks }
+  let crosshair: null | {
+    cx: number
+    cy: number
+    isMeasured: boolean
+    badgeText: string
+    badgeFill: string
+    badgeStroke: string
+    badgeColor: string
+    titleLine: string
+    detailLine1: string
+    detailLine2: string
+    boxX: number
+    boxY: number
+    boxW: number
+    boxH: number
+  } = null
+
+  if (ovHover.value && ovHover.value.vx >= padL && ovHover.value.vx <= padL + innerW && ovHover.value.vy >= padT && ovHover.value.vy <= padT + innerH) {
+    const { vx, vy } = ovHover.value
+    const rIdx = Math.min(boxes.length - 1, Math.max(0, Math.floor((vy - padT) / rowSlot)))
+    const row = boxes[rIdx]
+    // 优先检测该行上的 ◆ 实板实测点
+    let hitEmp: (typeof row.empPts)[number] | null = null
+    let bestDx = 11
+    for (const ep of row.empPts) {
+      const d = Math.hypot(ep.cx - vx, ep.cy - vy)
+      if (d <= bestDx) {
+        bestDx = d
+        hitEmp = ep
+      }
+    }
+    const boxW = 224
+    const boxH = 60
+    const cx = hitEmp ? hitEmp.cx : vx
+    const boxX = cx + 12 + boxW > W - 12 ? Math.max(padL + 4, cx - boxW - 12) : cx + 12
+    const boxY = Math.min(padT + innerH - boxH - 2, Math.max(padT + 2, row.cy - boxH / 2))
+    if (hitEmp) {
+      crosshair = {
+        cx: hitEmp.cx,
+        cy: row.cy,
+        isMeasured: true,
+        badgeText: '◆ 实板实测值',
+        badgeFill: '#dcfce7',
+        badgeStroke: '#15803d',
+        badgeColor: '#14532d',
+        titleLine: `${row.shortName} · ${hitEmp.paramNote} → ${hitEmp.yFmt}`,
+        detailLine1: `通道: ${hitEmp.primShort} · 样本: ${hitEmp.label.slice(0, 18)}`,
+        detailLine2: `该维预测分位: P50=${fmtY(row.medV)} | 上界=${fmtY(row.maxV)}`,
+        boxX,
+        boxY,
+        boxW,
+        boxH,
+      }
+    } else {
+      const curVal = lo + ((vx - padL) / innerW) * (hi - lo)
+      crosshair = {
+        cx: vx,
+        cy: row.cy,
+        isMeasured: false,
+        badgeText: '● 五维分布箱线（机理采样分位）',
+        badgeFill: '#f1f5f9',
+        badgeStroke: '#64748b',
+        badgeColor: '#334155',
+        titleLine: `#${row.rank} ${row.shortName} · 游标 X = ${fmtY(curVal)}`,
+        detailLine1: `Min ${fmtY(row.minV)} | Q1 ${fmtY(row.q1V)} | P50 ${fmtY(row.medV)}`,
+        detailLine2: `Q3 ${fmtY(row.q3V)} | 最坏上界 Max ${fmtY(row.maxV)}`,
+        boxX,
+        boxY,
+        boxW,
+        boxH,
+      }
+    }
+  }
+
+  return { W, H, padL, padR, padT, padB, innerW, innerH, soloX: xOf(lo), boxes, xTicks, crosshair }
 })
 
 // ================================================================
@@ -1986,7 +2122,7 @@ function exportExplorerPng() {
       </div>
     </div>
 
-    <!-- 第二级图表分层导航：总览 → 单参数深钻（仅在默认「分层单图」模式下显示） -->
+    <!-- 第二级图表分层导航：总览 → 单参数深钻（支持按需 📌 固定关联图对照） -->
     <div v-if="viewLayout === 'single'" class="pie-dim-hierarchy" role="tablist" aria-label="参数维度层级">
       <button
         type="button"
@@ -1995,45 +2131,81 @@ function exportExplorerPng() {
         @click="activeDimTab = 'overview'"
       >
         <span class="pdh-tier-tag">总览</span>
-        <span>五维敏感度</span>
+        <span>五维分布箱线图</span>
       </button>
 
       <span class="pdh-arrow" aria-hidden="true">▸</span>
 
       <div class="pdh-dim-list">
-        <button
+        <div
           v-for="dm in dimTabDefs"
           :key="dm.key"
-          type="button"
-          class="pdh-dim-btn"
-          :class="{ active: activeDimTab === dm.key }"
-          :data-hover-tip="`敏感度排名 #${rankByDim[dm.key]} · 扫描范围 ${dm.rangeTag}`"
-          @click="activeDimTab = dm.key"
+          class="pdh-dim-group"
+          :class="{ active: activeDimTab === dm.key, pinned: isDimPinned(dm.key) }"
         >
-          <span class="pdh-rank">#{{ rankByDim[dm.key] }}</span>
-          <span>{{ dm.label }}</span>
-        </button>
+          <button
+            type="button"
+            class="pdh-dim-btn"
+            :class="{ active: activeDimTab === dm.key }"
+            :data-hover-tip="`上界排名 #${rankByDim[dm.key]} · 扫描范围 ${dm.rangeTag}`"
+            @click="activeDimTab = dm.key"
+          >
+            <span class="pdh-rank">#{{ rankByDim[dm.key] }}</span>
+            <span>{{ dm.label }}</span>
+          </button>
+          <button
+            type="button"
+            class="pdh-pin-btn"
+            :class="{ on: isDimPinned(dm.key) }"
+            :data-hover-tip="isDimPinned(dm.key) ? '取消固定此图' : '固定此图到下方对照区'"
+            @click.stop="togglePinDim(dm.key)"
+          >
+            {{ isDimPinned(dm.key) ? '📌' : '⊕' }}
+          </button>
+        </div>
       </div>
+
+      <button
+        v-if="pinnedDims.length > 0"
+        type="button"
+        class="btn-clear-pins"
+        @click="pinnedDims = []"
+      >
+        清空固定 ({{ pinnedDims.length }})
+      </button>
     </div>
 
     <!-- ==================== 默认模式：分层单图聚焦（每次仅展示 1 张清晰主图） ==================== -->
     <div v-if="viewLayout === 'single'" class="pie-single-stage">
-      <!-- [层级 1 · 总览图] 五维参数敏感度极差龙卷风图 -->
+      <!-- [层级 1 · 总览图] 五维参数干扰强度分布箱线图 (Min / Q1 / P50 / Q3 / Max + 实测 ◆) -->
       <div v-if="activeDimTab === 'overview'" class="pie-card pie-card-single">
         <div class="pc-hd">
           <div class="pc-hd-left">
-            <strong>五维参数主效应敏感度总览</strong>
+            <strong>五维参数干扰分布箱线总览</strong>
             <span
               class="rvs-info-dot"
-              data-hover-tip="条长代表该参数在全取值区间内引起的干扰极差跨度；点击任一条形即可下钻查看该参数的详细响应曲线。"
+              data-hover-tip="横轴为真实减速比/净增幅（左侧虚线为 1.00× 无争用单核基线）；箱体为 [Q1, Q3] 四分位区间，深色竖线为中位数 P50，左右须线为 [Min, 最坏上界 Max]，○ 为模型采样点，◆ 为实板实测值。"
             >
-              机理
+              读图说明
             </span>
           </div>
-          <span class="pc-drill-hint">点击任一参数条进入单维曲线 ▸</span>
+          <span class="pc-drill-hint">点击任一箱线行进入单维曲线，或点 ⊕ 固定多图对照 ▸</span>
         </div>
 
-        <svg :viewBox="`0 0 ${overviewSvgData.W} ${overviewSvgData.H}`" class="pie-svg">
+        <div class="pc-legend">
+          <span class="lg-pred-rule">▭ 四分位箱 [Q1~Q3] + P50 中位线 + [Min~Max] 须线</span>
+          <span class="lg-pred-rule">○ 机理采样锚点</span>
+          <span class="lg-meas-rule">◆ 实板实测值 ({{ empiricalOverlay.length }})</span>
+          <span class="lg-cur">┆ 1.00× 单核无争用基线</span>
+        </div>
+
+        <svg
+          :viewBox="`0 0 ${overviewSvgData.W} ${overviewSvgData.H}`"
+          class="pie-svg"
+          style="cursor: crosshair"
+          @mousemove="onOverviewSvgMove($event, overviewSvgData.W, overviewSvgData.H)"
+          @mouseleave="ovHover = null"
+        >
           <rect
             :x="overviewSvgData.padL"
             :y="overviewSvgData.padT"
@@ -2062,19 +2234,29 @@ function exportExplorerPng() {
             </text>
           </g>
 
+          <!-- 1.00× 单核基线参考线 -->
+          <line
+            :x1="overviewSvgData.soloX"
+            :y1="overviewSvgData.padT"
+            :x2="overviewSvgData.soloX"
+            :y2="overviewSvgData.H - overviewSvgData.padB"
+            stroke="#0f766e"
+            stroke-width="1.5"
+            stroke-dasharray="4 2"
+          />
+
           <g
-            v-for="b in overviewSvgData.bars"
+            v-for="b in overviewSvgData.boxes"
             :key="'ovb-' + b.key"
             class="ov-bar-row"
             style="cursor: pointer"
             @click="drillToDim(b.key)"
-            @mouseenter="hoverReadout = `[#${b.rank} ${b.shortName}] 变化区间 ${b.rangeText} (${b.spanLabel}) · ${b.mechanism}`"
           >
             <rect
               x="6"
-              :y="b.y - 3"
+              :y="b.cy - b.bh / 2 - 5"
               :width="overviewSvgData.W - 12"
-              :height="b.bh + 6"
+              :height="b.bh + 10"
               rx="3"
               fill="transparent"
               class="ov-hit-bg"
@@ -2110,36 +2292,163 @@ function exportExplorerPng() {
               {{ b.shortName }}
             </text>
 
+            <!-- Min -> Max 须线与端帽 -->
+            <line :x1="b.xMin" :y1="b.cy" :x2="b.xMax" :y2="b.cy" stroke="#475569" stroke-width="1.35" stroke-dasharray="3 2" />
+            <line :x1="b.xMin" :y1="b.cy - 5.5" :x2="b.xMin" :y2="b.cy + 5.5" stroke="#475569" stroke-width="1.4" />
+            <line :x1="b.xMax" :y1="b.cy - 5.5" :x2="b.xMax" :y2="b.cy + 5.5" stroke="#7f2d2a" stroke-width="1.6" />
+
+            <!-- Q1 ~ Q3 四分位箱体 -->
             <rect
-              :x="overviewSvgData.padL"
-              :y="b.y"
-              :width="b.bw"
+              :x="b.xQ1"
+              :y="b.cy - b.bh / 2"
+              :width="Math.max(4, b.xQ3 - b.xQ1)"
               :height="b.bh"
               rx="2"
-              :fill="b.rank === 1 ? '#265c4b' : b.rank === 2 ? '#2b4c7e' : '#4a6b82'"
-              opacity="0.9"
+              :fill="b.rank === 1 ? 'rgba(31, 111, 84, 0.17)' : 'rgba(43, 76, 126, 0.15)'"
+              :stroke="b.rank === 1 ? '#1f6f54' : '#2b4c7e'"
+              stroke-width="1.45"
             />
+            <!-- P50 中位数线 -->
+            <line
+              :x1="b.xMed"
+              :y1="b.cy - b.bh / 2"
+              :x2="b.xMed"
+              :y2="b.cy + b.bh / 2"
+              stroke="#0f172a"
+              stroke-width="2.2"
+            />
+
+            <!-- 离散模型采样锚点 ○ -->
+            <circle
+              v-for="(ax, ai) in b.anchorXs"
+              :key="'ova-' + b.key + '-' + ai"
+              :cx="ax"
+              :cy="b.cy"
+              r="2.4"
+              fill="#ffffff"
+              :stroke="b.rank === 1 ? '#1f6f54' : '#2b4c7e'"
+              stroke-width="1.1"
+              opacity="0.82"
+            />
+
+            <!-- 实板实测叠绘点 ◆ -->
+            <g v-for="(ep, epi) in b.empPts" :key="'ovep-' + b.key + '-' + epi">
+              <polygon
+                :points="`${ep.cx},${ep.cy - 5.4} ${ep.cx + 5.4},${ep.cy} ${ep.cx},${ep.cy + 5.4} ${ep.cx - 5.4},${ep.cy}`"
+                fill="#ffffff"
+                opacity="0.92"
+              />
+              <polygon
+                :points="`${ep.cx},${ep.cy - 4.3} ${ep.cx + 4.3},${ep.cy} ${ep.cx},${ep.cy + 4.3} ${ep.cx - 4.3},${ep.cy}`"
+                :fill="ep.color"
+                stroke="#0f172a"
+                stroke-width="1.2"
+              />
+            </g>
+
+            <!-- 右侧中位数与上界摘要（无 Δ） -->
             <text
-              :x="overviewSvgData.padL + b.bw + 8"
+              :x="overviewSvgData.W - overviewSvgData.padR + 10"
               :y="b.cy + 4"
-              font-size="10.2"
+              font-size="9.6"
               font-weight="700"
-              fill="#0f172a"
+              fill="#1e293b"
               font-family="Consolas, 'Microsoft YaHei', monospace"
             >
-              {{ b.spanLabel }} ({{ b.rangeText }})
+              {{ b.summaryText }}
             </text>
 
             <text
-              :x="overviewSvgData.W - 14"
+              :x="overviewSvgData.W - 10"
               :y="b.cy + 4"
               text-anchor="end"
-              font-size="10"
+              font-size="9.8"
               font-weight="700"
               fill="#1f5f4b"
               font-family="Consolas, 'Microsoft YaHei', sans-serif"
             >
-              查看曲线 ▸
+              曲线 ▸
+            </text>
+          </g>
+
+          <!-- 五维箱线图悬浮准星与分位/实测浮窗 -->
+          <g v-if="overviewSvgData.crosshair" style="pointer-events: none">
+            <line
+              :x1="overviewSvgData.crosshair.cx"
+              :y1="overviewSvgData.padT"
+              :x2="overviewSvgData.crosshair.cx"
+              :y2="overviewSvgData.padT + overviewSvgData.innerH"
+              :stroke="overviewSvgData.crosshair.isMeasured ? '#15803d' : '#475569'"
+              stroke-width="1.1"
+              stroke-dasharray="3 2"
+            />
+            <circle
+              v-if="overviewSvgData.crosshair.isMeasured"
+              :cx="overviewSvgData.crosshair.cx"
+              :cy="overviewSvgData.crosshair.cy"
+              r="7.5"
+              fill="none"
+              stroke="#15803d"
+              stroke-width="1.6"
+            />
+            <rect
+              :x="overviewSvgData.crosshair.boxX"
+              :y="overviewSvgData.crosshair.boxY"
+              :width="overviewSvgData.crosshair.boxW"
+              :height="overviewSvgData.crosshair.boxH"
+              rx="3"
+              fill="rgba(255,255,255,0.97)"
+              :stroke="overviewSvgData.crosshair.badgeStroke"
+              stroke-width="1.15"
+            />
+            <rect
+              :x="overviewSvgData.crosshair.boxX + 5"
+              :y="overviewSvgData.crosshair.boxY + 4"
+              :width="overviewSvgData.crosshair.boxW - 10"
+              height="14.5"
+              rx="2"
+              :fill="overviewSvgData.crosshair.badgeFill"
+              :stroke="overviewSvgData.crosshair.badgeStroke"
+              stroke-width="0.8"
+            />
+            <text
+              :x="overviewSvgData.crosshair.boxX + 9"
+              :y="overviewSvgData.crosshair.boxY + 14.5"
+              font-size="8.4"
+              font-weight="700"
+              :fill="overviewSvgData.crosshair.badgeColor"
+              font-family="Consolas, 'Microsoft YaHei', sans-serif"
+            >
+              {{ overviewSvgData.crosshair.badgeText }}
+            </text>
+            <text
+              :x="overviewSvgData.crosshair.boxX + 7"
+              :y="overviewSvgData.crosshair.boxY + 29"
+              font-size="8.9"
+              font-weight="700"
+              fill="#0f172a"
+              font-family="Consolas, 'Microsoft YaHei', monospace"
+            >
+              {{ overviewSvgData.crosshair.titleLine }}
+            </text>
+            <text
+              :x="overviewSvgData.crosshair.boxX + 7"
+              :y="overviewSvgData.crosshair.boxY + 42"
+              font-size="8.4"
+              fill="#334155"
+              font-family="Consolas, 'Microsoft YaHei', monospace"
+            >
+              {{ overviewSvgData.crosshair.detailLine1 }}
+            </text>
+            <text
+              :x="overviewSvgData.crosshair.boxX + 7"
+              :y="overviewSvgData.crosshair.boxY + 54"
+              font-size="8.4"
+              font-weight="600"
+              :fill="overviewSvgData.crosshair.isMeasured ? '#166534' : '#7f2d2a'"
+              font-family="Consolas, 'Microsoft YaHei', monospace"
+            >
+              {{ overviewSvgData.crosshair.detailLine2 }}
             </text>
           </g>
         </svg>
@@ -2158,6 +2467,14 @@ function exportExplorerPng() {
             </span>
           </div>
           <div class="pc-hd-actions">
+            <button
+              type="button"
+              class="btn-pin-card"
+              :class="{ on: isDimPinned('stride') }"
+              @click="togglePinDim('stride')"
+            >
+              {{ isDimPinned('stride') ? '📌 已固定' : '⊕ 固定对照' }}
+            </button>
             <button type="button" class="btn-back-ov" @click="activeDimTab = 'overview'">← 五维总览</button>
             <button
               type="button"
@@ -2340,6 +2657,14 @@ function exportExplorerPng() {
             </span>
           </div>
           <div class="pc-hd-actions">
+            <button
+              type="button"
+              class="btn-pin-card"
+              :class="{ on: isDimPinned('ws') }"
+              @click="togglePinDim('ws')"
+            >
+              {{ isDimPinned('ws') ? '📌 已固定' : '⊕ 固定对照' }}
+            </button>
             <button type="button" class="btn-back-ov" @click="activeDimTab = 'overview'">← 五维总览</button>
             <button
               type="button"
@@ -2483,6 +2808,14 @@ function exportExplorerPng() {
             </span>
           </div>
           <div class="pc-hd-actions">
+            <button
+              type="button"
+              class="btn-pin-card"
+              :class="{ on: isDimPinned('duty') }"
+              @click="togglePinDim('duty')"
+            >
+              {{ isDimPinned('duty') ? '📌 已固定' : '⊕ 固定对照' }}
+            </button>
             <button type="button" class="btn-back-ov" @click="activeDimTab = 'overview'">← 五维总览</button>
             <button
               type="button"
@@ -2631,6 +2964,14 @@ function exportExplorerPng() {
             </span>
           </div>
           <div class="pc-hd-actions">
+            <button
+              type="button"
+              class="btn-pin-card"
+              :class="{ on: isDimPinned('cores') }"
+              @click="togglePinDim('cores')"
+            >
+              {{ isDimPinned('cores') ? '📌 已固定' : '⊕ 固定对照' }}
+            </button>
             <button type="button" class="btn-back-ov" @click="activeDimTab = 'overview'">← 五维总览</button>
             <button
               type="button"
@@ -2762,6 +3103,14 @@ function exportExplorerPng() {
             </span>
           </div>
           <div class="pc-hd-actions">
+            <button
+              type="button"
+              class="btn-pin-card"
+              :class="{ on: isDimPinned('mode') }"
+              @click="togglePinDim('mode')"
+            >
+              {{ isDimPinned('mode') ? '📌 已固定' : '⊕ 固定对照' }}
+            </button>
             <button type="button" class="btn-back-ov" @click="activeDimTab = 'overview'">← 五维总览</button>
             <button
               type="button"
@@ -3077,6 +3426,107 @@ function exportExplorerPng() {
             <rect v-if="mb.supported" :x="mb.x" :y="mb.y" :width="mb.w" :height="mb.h" :fill="coresAndModeChart.modePrimColor" :opacity="mb.isRec ? 0.94 : 0.72" />
           </g>
         </svg>
+      </div>
+    </div>
+
+    <!-- ==================== 按需固定对照区：用户自选 1~N 张关联参数图常驻展开对照 ==================== -->
+    <div v-if="viewLayout === 'single' && visiblePinnedDims.length > 0" class="pie-pinned-tray">
+      <div class="ppt-head">
+        <div class="ppt-left">
+          <strong>📌 已固定对照图表 ({{ visiblePinnedDims.length }})</strong>
+        </div>
+        <div class="ppt-right">
+          <div class="metric-toggle">
+            <button type="button" :class="{ active: pinnedCols === 2 }" @click="pinnedCols = 2">双列并排</button>
+            <button type="button" :class="{ active: pinnedCols === 1 }" @click="pinnedCols = 1">单列宽图</button>
+          </div>
+          <button type="button" class="btn-back-ov" @click="pinnedDims = []">清空固定</button>
+        </div>
+      </div>
+
+      <div class="ppt-grid" :class="{ 'one-col': pinnedCols === 1 || visiblePinnedDims.length === 1 }">
+        <div v-for="pKey in visiblePinnedDims" :key="'pin-card-' + pKey" class="pie-card">
+          <div class="pc-hd">
+            <div class="pc-hd-left">
+              <strong>📌 {{ dimTabDefs.find((d) => d.key === pKey)?.label }}</strong>
+              <button type="button" class="btn-focus-one" @click="activeDimTab = pKey">设为主图</button>
+            </div>
+            <button type="button" class="btn-back-ov" @click="togglePinDim(pKey)">✕ 取消固定</button>
+          </div>
+
+          <!-- 固定: 访问步长 -->
+          <svg v-if="pKey === 'stride'" :viewBox="`0 0 ${strideChart.W} ${strideChart.H}`" class="pie-svg">
+            <rect :x="strideChart.padL" :y="strideChart.padT" :width="strideChart.innerW" :height="strideChart.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+            <g v-for="(yt, yi) in strideChart.yTicks" :key="'psy-' + yi">
+              <line :x1="strideChart.padL" :y1="yt.y" :x2="strideChart.W - strideChart.padR" :y2="yt.y" stroke="#e2e8f0" />
+              <text :x="strideChart.padL - 5" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+            </g>
+            <g v-for="xt in strideChart.xTicks" :key="'psx-' + xt.b">
+              <text :x="xt.x" :y="strideChart.H - 11" text-anchor="middle" font-size="8.8" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
+            </g>
+            <path v-for="s in strideChart.series" :key="'psl-' + s.pk" :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.6" :stroke-dasharray="s.meta.dash || '4 3'" />
+            <polygon v-for="(ed, ei) in strideChart.empDots" :key="'psed-' + ei" :points="`${ed.cx},${ed.cy - 5} ${ed.cx + 5},${ed.cy} ${ed.cx},${ed.cy + 5} ${ed.cx - 5},${ed.cy}`" :fill="ed.color" stroke="#0f172a" stroke-width="1.2" />
+          </svg>
+
+          <!-- 固定: 工作集容量 -->
+          <svg v-else-if="pKey === 'ws'" :viewBox="`0 0 ${wsChart.W} ${wsChart.H}`" class="pie-svg">
+            <rect :x="wsChart.padL" :y="wsChart.padT" :width="wsChart.innerW" :height="wsChart.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+            <g v-for="(yt, yi) in wsChart.yTicks" :key="'pwy-' + yi">
+              <line :x1="wsChart.padL" :y1="yt.y" :x2="wsChart.W - wsChart.padR" :y2="yt.y" stroke="#e2e8f0" />
+              <text :x="wsChart.padL - 5" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+            </g>
+            <line :x1="wsChart.llcBoundaryX" :y1="wsChart.padT" :x2="wsChart.llcBoundaryX" :y2="wsChart.H - wsChart.padB" stroke="#7f3b36" stroke-width="1.4" stroke-dasharray="4 3" />
+            <g v-for="xt in wsChart.xTicks" :key="'pwx-' + xt.label">
+              <text :x="xt.x" :y="wsChart.H - 12" text-anchor="middle" font-size="9" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
+            </g>
+            <path v-for="s in wsChart.series" :key="'pwl-' + s.pk" :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.6" :stroke-dasharray="s.meta.dash || '4 3'" />
+            <polygon v-for="(ed, ei) in wsChart.empDots" :key="'pwed-' + ei" :points="`${ed.cx},${ed.cy - 5} ${ed.cx + 5},${ed.cy} ${ed.cx},${ed.cy + 5} ${ed.cx - 5},${ed.cy}`" :fill="ed.color" stroke="#0f172a" stroke-width="1.2" />
+          </svg>
+
+          <!-- 固定: 注入占空比 -->
+          <svg v-else-if="pKey === 'duty'" :viewBox="`0 0 ${dutyChart.W} ${dutyChart.H}`" class="pie-svg">
+            <rect :x="dutyChart.padL" :y="dutyChart.padT" :width="dutyChart.innerW" :height="dutyChart.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+            <rect :x="dutyChart.satZoneX" :y="dutyChart.padT" :width="dutyChart.W - dutyChart.padR - dutyChart.satZoneX" :height="dutyChart.innerH" fill="#f3efe6" opacity="0.72" />
+            <g v-for="(yt, yi) in dutyChart.yTicks" :key="'pdy-' + yi">
+              <line :x1="dutyChart.padL" :y1="yt.y" :x2="dutyChart.W - dutyChart.padR" :y2="yt.y" stroke="#e2e8f0" />
+              <text :x="dutyChart.padL - 5" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+            </g>
+            <g v-for="xt in dutyChart.xTicks" :key="'pdx-' + xt.label">
+              <text :x="xt.x" :y="dutyChart.H - 11" text-anchor="middle" font-size="9" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
+            </g>
+            <path v-for="s in dutyChart.series" :key="'pdl-' + s.pk" :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.6" :stroke-dasharray="s.meta.dash || '4 3'" />
+            <polygon v-for="(ed, ei) in dutyChart.empDots" :key="'pded-' + ei" :points="`${ed.cx},${ed.cy - 5} ${ed.cx + 5},${ed.cy} ${ed.cx},${ed.cy + 5} ${ed.cx - 5},${ed.cy}`" :fill="ed.color" stroke="#0f172a" stroke-width="1.2" />
+          </svg>
+
+          <!-- 固定: 并发核数 -->
+          <svg v-else-if="pKey === 'cores'" :viewBox="`0 0 ${coresOnlyChart.W} ${coresOnlyChart.H}`" class="pie-svg">
+            <rect :x="coresOnlyChart.padL" :y="coresOnlyChart.padT" :width="coresOnlyChart.innerW" :height="coresOnlyChart.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+            <g v-for="(yt, yi) in coresOnlyChart.yTicks" :key="'pcoy-' + yi">
+              <line :x1="coresOnlyChart.padL" :y1="yt.y" :x2="coresOnlyChart.W - coresOnlyChart.padR" :y2="yt.y" stroke="#e2e8f0" />
+              <text :x="coresOnlyChart.padL - 5" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+            </g>
+            <g v-for="xt in coresOnlyChart.xTicks" :key="'pcox-' + xt.nc">
+              <text :x="xt.x" :y="coresOnlyChart.H - 11" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b" font-family="Consolas, monospace">{{ xt.label }}</text>
+            </g>
+            <path v-for="s in coresOnlyChart.series" :key="'pcol-' + s.pk" :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.6" :stroke-dasharray="s.meta.dash || '4 3'" />
+            <polygon v-for="(ed, ei) in coresOnlyChart.empDots" :key="'pcoed-' + ei" :points="`${ed.cx},${ed.cy - 5} ${ed.cx + 5},${ed.cy} ${ed.cx},${ed.cy + 5} ${ed.cx - 5},${ed.cy}`" :fill="ed.color" stroke="#0f172a" stroke-width="1.2" />
+          </svg>
+
+          <!-- 固定: 读写模式 -->
+          <svg v-else :viewBox="`0 0 ${modeOnlyChart.W} ${modeOnlyChart.H}`" class="pie-svg">
+            <rect :x="modeOnlyChart.padL" :y="modeOnlyChart.padT" :width="modeOnlyChart.innerW" :height="modeOnlyChart.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+            <g v-for="(yt, yi) in modeOnlyChart.yTicks" :key="'pmoy-' + yi">
+              <line :x1="modeOnlyChart.padL" :y1="yt.y" :x2="modeOnlyChart.W - modeOnlyChart.padR" :y2="yt.y" stroke="#e2e8f0" />
+              <text :x="modeOnlyChart.padL - 5" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+            </g>
+            <g v-for="grp in modeOnlyChart.groups" :key="'pmog-' + grp.key">
+              <text :x="grp.centerX" :y="modeOnlyChart.H - 11" text-anchor="middle" font-size="9" font-weight="700" fill="#1e293b" font-family="Consolas, monospace">{{ grp.key.toUpperCase() }}</text>
+              <g v-for="bar in grp.bars" :key="grp.key + '-p-' + bar.pk">
+                <rect v-if="bar.supported" :x="bar.x" :y="bar.y" :width="bar.w" :height="bar.h" :fill="bar.meta.color" :opacity="bar.isRec ? 0.94 : 0.74" />
+              </g>
+            </g>
+          </svg>
+        </div>
       </div>
     </div>
   </div>
@@ -3460,6 +3910,98 @@ function exportExplorerPng() {
   display: block;
 }
 
+.pdh-dim-group {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--rvs-border, #cbd5e1);
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--rvs-bg-panel, #ffffff);
+}
+.pdh-dim-group.active,
+.pdh-dim-group.pinned {
+  border-color: var(--rvs-accent, #1f6f54);
+}
+.pdh-dim-group .pdh-dim-btn {
+  border: none;
+  border-radius: 0;
+}
+.pdh-pin-btn {
+  border: none;
+  border-left: 1px solid var(--rvs-border, #e2e8f0);
+  background: var(--rvs-bg-sub, #f8fafc);
+  color: var(--rvs-text-muted, #64748b);
+  padding: 0 7px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.pdh-pin-btn:hover,
+.pdh-pin-btn.on {
+  background: var(--rvs-accent-soft, #e8f3ee);
+  color: var(--rvs-accent, #1f6f54);
+  font-weight: 700;
+}
+.btn-clear-pins {
+  margin-left: auto;
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1px solid var(--rvs-border, #cbd5e1);
+  color: var(--rvs-text-muted, #475569);
+  padding: 4px 9px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-pin-card {
+  background: var(--rvs-bg-sub, #f8fafc);
+  border: 1px solid var(--rvs-border, #cbd5e1);
+  color: var(--rvs-text-main, #334155);
+  padding: 3px 9px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-pin-card.on {
+  background: var(--rvs-accent-soft, #e8f3ee);
+  border-color: var(--rvs-accent, #1f6f54);
+  color: var(--rvs-accent, #1f6f54);
+}
+.pie-pinned-tray {
+  margin-top: 4px;
+  padding: 10px 12px;
+  background: var(--rvs-bg-sub, #f6f8fa);
+  border: 1px dashed var(--rvs-accent, #1f6f54);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ppt-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ppt-left strong {
+  font-size: 12.5px;
+  color: var(--rvs-accent, #1f6f54);
+}
+.ppt-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ppt-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.ppt-grid.one-col {
+  grid-template-columns: 1fr;
+}
+
 .pie-quad-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -3467,7 +4009,99 @@ function exportExplorerPng() {
 }
 
 @media (max-width: 1100px) {
-  .pie-quad-grid {
+  .pdh-dim-group {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--rvs-border, #cbd5e1);
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--rvs-bg-panel, #ffffff);
+}
+.pdh-dim-group.active,
+.pdh-dim-group.pinned {
+  border-color: var(--rvs-accent, #1f6f54);
+}
+.pdh-dim-group .pdh-dim-btn {
+  border: none;
+  border-radius: 0;
+}
+.pdh-pin-btn {
+  border: none;
+  border-left: 1px solid var(--rvs-border, #e2e8f0);
+  background: var(--rvs-bg-sub, #f8fafc);
+  color: var(--rvs-text-muted, #64748b);
+  padding: 0 7px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.pdh-pin-btn:hover,
+.pdh-pin-btn.on {
+  background: var(--rvs-accent-soft, #e8f3ee);
+  color: var(--rvs-accent, #1f6f54);
+  font-weight: 700;
+}
+.btn-clear-pins {
+  margin-left: auto;
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1px solid var(--rvs-border, #cbd5e1);
+  color: var(--rvs-text-muted, #475569);
+  padding: 4px 9px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-pin-card {
+  background: var(--rvs-bg-sub, #f8fafc);
+  border: 1px solid var(--rvs-border, #cbd5e1);
+  color: var(--rvs-text-main, #334155);
+  padding: 3px 9px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-pin-card.on {
+  background: var(--rvs-accent-soft, #e8f3ee);
+  border-color: var(--rvs-accent, #1f6f54);
+  color: var(--rvs-accent, #1f6f54);
+}
+.pie-pinned-tray {
+  margin-top: 4px;
+  padding: 10px 12px;
+  background: var(--rvs-bg-sub, #f6f8fa);
+  border: 1px dashed var(--rvs-accent, #1f6f54);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ppt-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ppt-left strong {
+  font-size: 12.5px;
+  color: var(--rvs-accent, #1f6f54);
+}
+.ppt-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ppt-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.ppt-grid.one-col {
+  grid-template-columns: 1fr;
+}
+
+.pie-quad-grid {
     grid-template-columns: 1fr;
   }
 }
