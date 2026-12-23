@@ -46,14 +46,14 @@ const PRIM_META: Record<
   Exclude<FocusPrimKey, 'compare_multi'>,
   { label: string; short: string; color: string; dash?: string }
 > = {
-  cache: { label: '共享缓存写入干扰', short: '共享缓存', color: '#2b4c7e' },
-  memory: { label: '主存连续带宽干扰', short: '主存带宽', color: '#4a738c' },
-  row_buffer: { label: 'DRAM 跨行访问冲突', short: 'DRAM跨行', color: '#876240' },
-  tlb: { label: 'TLB 跨页表访问', short: 'TLB跨页', color: '#5e5c84' },
-  asm_micro: { label: '缓存行强制刷回 (ARM64)', short: '强制刷回', color: '#6e4f58', dash: '4 2' },
-  ss_ptr_chase: { label: '随机链表指针访存', short: '随机指针', color: '#75624a' },
-  bus_coherency: { label: '多核原子锁总线争用', short: '原子锁', color: '#3f6b75' },
-  tim_duty_mixer: { label: '占空比可调混合访存', short: '占空比流', color: '#3d6b66' },
+  cache: { label: '共享缓存写入干扰', short: '共享缓存', color: '#2b4c7e', dash: '4 3' },
+  memory: { label: '主存连续带宽干扰', short: '主存带宽', color: '#4a738c', dash: '4 3' },
+  row_buffer: { label: 'DRAM 跨行访问冲突', short: 'DRAM跨行', color: '#876240', dash: '4 3' },
+  tlb: { label: 'TLB 跨页表访问', short: 'TLB跨页', color: '#5e5c84', dash: '4 3' },
+  asm_micro: { label: '缓存行强制刷回 (ARM64)', short: '强制刷回', color: '#6e4f58', dash: '2.2 2.4' },
+  ss_ptr_chase: { label: '随机链表指针访存', short: '随机指针', color: '#75624a', dash: '4 3' },
+  bus_coherency: { label: '多核原子锁总线争用', short: '原子锁', color: '#3f6b75', dash: '4 3' },
+  tim_duty_mixer: { label: '占空比可调混合访存', short: '占空比流', color: '#3d6b66', dash: '4 3' },
 }
 
 const primSelectorList: Array<{ key: FocusPrimKey; label: string }> = [
@@ -235,13 +235,17 @@ function modelInterferenceIf(
 const empiricalOverlay = computed(() => {
   const rows = props.measuredRows || []
   const pts: Array<{
-    prim: string
+    prim: Exclude<FocusPrimKey, 'compare_multi'>
+    primShort: string
     wsMult: number
+    wsKb: number
     strideB: number
     dutyPct: number
     cores: number
     mode: string
     val: number
+    progName: string
+    cfgLabel: string
     label: string
   }> = []
   const llc = Math.max(128, props.llcKb || 1024)
@@ -251,16 +255,21 @@ const empiricalOverlay = computed(() => {
     const p0 = act[0].primitive
     if (!act.every((c) => c.primitive === p0)) continue
     if (!(p0 in PRIM_META)) continue
-    if (focusPrim.value !== 'compare_multi' && p0 !== focusPrim.value) continue
+    const pk = p0 as Exclude<FocusPrimKey, 'compare_multi'>
+    if (focusPrim.value !== 'compare_multi' && pk !== focusPrim.value) continue
     const ifVal = Number(r.if_trim || r.hwm_if || 1)
     pts.push({
-      prim: p0,
+      prim: pk,
+      primShort: PRIM_META[pk].short,
       wsMult: act[0].working_set_kb / llc,
+      wsKb: Math.round(act[0].working_set_kb),
       strideB: act[0].stride_bytes || 64,
       dutyPct: act[0].duty_pct || 100,
       cores: act.length,
       mode: act[0].access_mode || 'write',
       val: yMetric.value === 'if' ? ifVal : (ifVal - 1) * 100,
+      progName: r.program_name,
+      cfgLabel: r.config_label,
       label: `${r.program_name} · ${r.config_label}`,
     })
   }
@@ -475,7 +484,21 @@ const overviewSvgData = computed(() => {
 //  通用二维十字准星辅助状态与折线像素精确插值
 // ================================================================
 type PieChartKey = 'stride' | 'ws' | 'duty' | 'cores_only' | 'mode_only' | 'core_mode'
+type CrosshairDataKind = 'measured' | 'interpolated' | 'model_anchor'
 const pieHover = ref<{ chart: PieChartKey; vx: number; vy: number } | null>(null)
+
+interface EmpPlotDot {
+  cx: number
+  cy: number
+  color: string
+  prim: Exclude<FocusPrimKey, 'compare_multi'>
+  primShort: string
+  val: number
+  yFmt: string
+  xHeader: string
+  xShort: string
+  sourceNote: string
+}
 
 interface PieCrosshairPoint {
   id: string
@@ -484,9 +507,16 @@ interface PieCrosshairPoint {
   cy: number
   color: string
   isPrimary: boolean
+  isDiamond?: boolean
 }
 
 interface PieCrosshairData {
+  dataKind: CrosshairDataKind
+  statusBadge: string
+  badgeFill: string
+  badgeStroke: string
+  badgeText: string
+  subNote?: string
   cx: number
   cy: number
   xStart: number
@@ -504,6 +534,21 @@ interface PieCrosshairData {
   boxW: number
   boxH: number
   points: PieCrosshairPoint[]
+}
+
+function findHoveredEmpDot(dots: EmpPlotDot[], vx: number, vy: number, radius = 13): EmpPlotDot | null {
+  let best: EmpPlotDot | null = null
+  let bestD2 = radius * radius
+  for (const d of dots) {
+    const dx = d.cx - vx
+    const dy = d.cy - vy
+    const d2 = dx * dx + dy * dy
+    if (d2 <= bestD2) {
+      bestD2 = d2
+      best = d
+    }
+  }
+  return best
 }
 
 function interpPolylineAtCx(coords: Array<{ cx: number; cy: number; val: number }>, cx: number) {
@@ -525,7 +570,34 @@ function interpPolylineAtCx(coords: Array<{ cx: number; cy: number; val: number 
   return { val: last.val, cy: last.cy }
 }
 
+function getBadgeStyle(kind: CrosshairDataKind) {
+  if (kind === 'measured') {
+    return {
+      statusBadge: '◆ 实板实测值',
+      badgeFill: '#dcfce7',
+      badgeStroke: '#15803d',
+      badgeText: '#14532d',
+    }
+  }
+  if (kind === 'interpolated') {
+    return {
+      statusBadge: '◌ 区间插值估算（未实测）',
+      badgeFill: '#fef3c7',
+      badgeStroke: '#d97706',
+      badgeText: '#92400e',
+    }
+  }
+  return {
+    statusBadge: '● 模型特征锚点（未实测）',
+    badgeFill: '#f1f5f9',
+    badgeStroke: '#64748b',
+    badgeText: '#334155',
+  }
+}
+
 function buildPieCrosshair(opts: {
+  dataKind?: CrosshairDataKind
+  subNote?: string
   cx: number
   vy: number
   xStart: number
@@ -537,13 +609,27 @@ function buildPieCrosshair(opts: {
   padR: number
   xHeader: string
   xShort: string
-  rawPts: Array<{ id: string; label: string; val: number; yFmt: string; cy: number; color: string }>
+  rawPts: Array<{
+    id: string
+    label: string
+    val: number
+    yFmt: string
+    cy: number
+    color: string
+    isDiamond?: boolean
+    forcePrimary?: boolean
+  }>
 }): PieCrosshairData | null {
   if (!opts.rawPts.length) return null
-  let best = opts.rawPts[0]
-  for (const p of opts.rawPts) {
-    if (Math.abs(p.cy - opts.vy) < Math.abs(best.cy - opts.vy)) {
-      best = p
+  const kind: CrosshairDataKind = opts.dataKind || 'interpolated'
+  const badge = getBadgeStyle(kind)
+
+  let best = opts.rawPts.find((p) => p.forcePrimary) || opts.rawPts[0]
+  if (!opts.rawPts.some((p) => p.forcePrimary)) {
+    for (const p of opts.rawPts) {
+      if (Math.abs(p.cy - opts.vy) < Math.abs(best.cy - opts.vy)) {
+        best = p
+      }
     }
   }
   const points = opts.rawPts.map((p) => ({
@@ -553,15 +639,20 @@ function buildPieCrosshair(opts: {
     cy: p.cy,
     color: p.color,
     isPrimary: p.id === best.id,
+    isDiamond: p.isDiamond,
   }))
-  const boxW = 172
-  const boxH = 21 + points.length * 13.5
-  const boxX = opts.cx + 10 + boxW > opts.W - opts.padR ? Math.max(opts.padL + 3, opts.cx - boxW - 10) : opts.cx + 10
-  const boxY = Math.min(opts.yBot - boxH - 3, Math.max(opts.yTop + 3, best.cy - boxH / 2))
-  const xPillW = 74
+  const boxW = 216
+  const extraSubH = opts.subNote ? 13 : 0
+  const boxH = 38 + extraSubH + points.length * 13.5
+  const boxX = opts.cx + 12 + boxW > opts.W - opts.padR ? Math.max(opts.padL + 3, opts.cx - boxW - 12) : opts.cx + 12
+  const boxY = Math.min(opts.yBot - boxH - 2, Math.max(opts.yTop + 2, best.cy - boxH / 2))
+  const xPillW = 76
   const xPillX = Math.min(opts.xEnd - xPillW, Math.max(opts.xStart, opts.cx - xPillW / 2))
   const yPillY = Math.min(opts.yBot - 14, Math.max(opts.yTop, best.cy - 7))
   return {
+    dataKind: kind,
+    ...badge,
+    subNote: opts.subNote,
     cx: opts.cx,
     cy: best.cy,
     xStart: opts.xStart,
@@ -637,6 +728,9 @@ const strideChart = computed(() => {
   }
 
   let hi = yMetric.value === 'if' ? 2.2 : 120
+  for (const e of empiricalOverlay.value) {
+    hi = Math.max(hi, e.val * 1.08)
+  }
   const rawSeries = visiblePrims.value.map((pk) => {
     const sp = getPrimitiveParamSpec(pk, llc)
     const pts = STRIDE_TICKS.map((tk) => {
@@ -688,55 +782,109 @@ const strideChart = computed(() => {
     return { y: yOf(v), label: fmtY(v) }
   })
 
-  const empDots = empiricalOverlay.value.map((e) => ({
-    cx: xOfB(e.strideB),
-    cy: yOf(Math.min(hi, Math.max(lo, e.val))),
-    color: PRIM_META[e.prim as Exclude<FocusPrimKey, 'compare_multi'>]?.color || '#0f172a',
-    tip: `[实测] ${e.label}: Stride=${e.strideB}B → ${fmtY(e.val)}`,
-  }))
+  const empDots: EmpPlotDot[] = empiricalOverlay.value.map((e) => {
+    const xShort = e.strideB >= 1024 ? `${e.strideB / 1024}KiB` : `${e.strideB}B`
+    return {
+      cx: xOfB(e.strideB),
+      cy: yOf(Math.min(hi, Math.max(lo, e.val))),
+      color: PRIM_META[e.prim]?.color || '#0f172a',
+      prim: e.prim,
+      primShort: e.primShort,
+      val: e.val,
+      yFmt: fmtY(e.val),
+      xHeader: `步长 X = ${e.strideB} B (${xShort})`,
+      xShort,
+      sourceNote: `样本: ${e.label.slice(0, 24)}`,
+    }
+  })
 
   const xTicks = STRIDE_TICKS.map((t) => ({ x: xOfB(t.b), label: t.label, b: t.b }))
   let crosshair: PieCrosshairData | null = null
   if (pieHover.value?.chart === 'stride') {
     const { vx, vy } = pieHover.value
     if (vx >= padL && vx <= W - padR) {
-      let cx = vx
-      let snappedB: number | null = null
-      for (const tk of xTicks) {
-        if (Math.abs(vx - tk.x) < 7) {
-          cx = tk.x
-          snappedB = tk.b
-          break
+      const hitEmp = findHoveredEmpDot(empDots, vx, vy)
+      if (hitEmp) {
+        const modelS = series.find((s) => s.pk === hitEmp.prim) || series[0]
+        const modelHit = modelS ? interpPolylineAtCx(modelS.coords, hitEmp.cx) : null
+        const rawPts: Parameters<typeof buildPieCrosshair>[0]['rawPts'] = [
+          {
+            id: 'emp_measured',
+            label: `${hitEmp.primShort} [实测]`,
+            val: hitEmp.val,
+            yFmt: hitEmp.yFmt,
+            cy: hitEmp.cy,
+            color: hitEmp.color,
+            isDiamond: true,
+            forcePrimary: true,
+          },
+        ]
+        if (modelHit) {
+          rawPts.push({
+            id: 'emp_model_ref',
+            label: `${modelS.meta.short} [预测]`,
+            val: modelHit.val,
+            yFmt: fmtY(modelHit.val),
+            cy: modelHit.cy,
+            color: '#64748b',
+          })
         }
+        crosshair = buildPieCrosshair({
+          dataKind: 'measured',
+          subNote: hitEmp.sourceNote,
+          cx: hitEmp.cx,
+          vy: hitEmp.cy,
+          xStart: padL,
+          xEnd: W - padR,
+          yTop: padT,
+          yBot: padT + innerH,
+          padL,
+          W,
+          padR,
+          xHeader: hitEmp.xHeader,
+          xShort: hitEmp.xShort,
+          rawPts,
+        })
+      } else {
+        let cx = vx
+        let snappedB: number | null = null
+        for (const tk of xTicks) {
+          if (Math.abs(vx - tk.x) < 6.5) {
+            cx = tk.x
+            snappedB = tk.b
+            break
+          }
+        }
+        const ratio = (cx - padL) / innerW
+        const bVal = snappedB ?? Math.round(Math.pow(2, logMin + ratio * (logMax - logMin)))
+        const xShort = bVal >= 1024 ? `${(bVal / 1024).toFixed(bVal % 1024 === 0 ? 0 : 1)}KiB` : `${bVal}B`
+        const rawPts = series.map((s) => {
+          const hit = interpPolylineAtCx(s.coords, cx)
+          return {
+            id: s.pk,
+            label: s.meta.short,
+            val: hit.val,
+            yFmt: fmtY(hit.val),
+            cy: hit.cy,
+            color: s.meta.color,
+          }
+        })
+        crosshair = buildPieCrosshair({
+          dataKind: snappedB !== null ? 'model_anchor' : 'interpolated',
+          cx,
+          vy,
+          xStart: padL,
+          xEnd: W - padR,
+          yTop: padT,
+          yBot: padT + innerH,
+          padL,
+          W,
+          padR,
+          xHeader: `步长 X = ${bVal} B (${xShort})`,
+          xShort,
+          rawPts,
+        })
       }
-      const ratio = (cx - padL) / innerW
-      const bVal = snappedB ?? Math.round(Math.pow(2, logMin + ratio * (logMax - logMin)))
-      const xShort = bVal >= 1024 ? `${(bVal / 1024).toFixed(bVal % 1024 === 0 ? 0 : 1)}KiB` : `${bVal}B`
-      const rawPts = series.map((s) => {
-        const hit = interpPolylineAtCx(s.coords, cx)
-        return {
-          id: s.pk,
-          label: s.meta.short,
-          val: hit.val,
-          yFmt: fmtY(hit.val),
-          cy: hit.cy,
-          color: s.meta.color,
-        }
-      })
-      crosshair = buildPieCrosshair({
-        cx,
-        vy,
-        xStart: padL,
-        xEnd: W - padR,
-        yTop: padT,
-        yBot: padT + innerH,
-        padL,
-        W,
-        padR,
-        xHeader: `步长 X = ${bVal} B (${xShort})`,
-        xShort,
-        rawPts,
-      })
     }
   }
 
@@ -792,6 +940,9 @@ const wsChart = computed(() => {
   }
 
   let hi = yMetric.value === 'if' ? 2.2 : 120
+  for (const e of empiricalOverlay.value) {
+    hi = Math.max(hi, e.val * 1.08)
+  }
   const rawSeries = visiblePrims.value.map((pk) => {
     const sp = getPrimitiveParamSpec(pk, llc)
     const recM = sp.wsDefault / llc
@@ -833,11 +984,17 @@ const wsChart = computed(() => {
     return { y: yOf(v), label: fmtY(v) }
   })
 
-  const empDots = empiricalOverlay.value.map((e) => ({
+  const empDots: EmpPlotDot[] = empiricalOverlay.value.map((e) => ({
     cx: xOfM(e.wsMult),
     cy: yOf(Math.min(hi, Math.max(lo, e.val))),
-    color: PRIM_META[e.prim as Exclude<FocusPrimKey, 'compare_multi'>]?.color || '#0f172a',
-    tip: `[实测] ${e.label}: WS=${Math.round(e.wsMult * llc)}KiB → ${fmtY(e.val)}`,
+    color: PRIM_META[e.prim]?.color || '#0f172a',
+    prim: e.prim,
+    primShort: e.primShort,
+    val: e.val,
+    yFmt: fmtY(e.val),
+    xHeader: `工作集 X = ${e.wsKb} KiB (${e.wsMult.toFixed(2)}×)`,
+    xShort: `${e.wsKb}K`,
+    sourceNote: `样本: ${e.label.slice(0, 24)}`,
   }))
 
   const xTicks = WS_MULTS.map((w) => ({ x: xOfM(w.m), label: w.label, kb: Math.round(w.m * llc), m: w.m }))
@@ -845,43 +1002,88 @@ const wsChart = computed(() => {
   if (pieHover.value?.chart === 'ws') {
     const { vx, vy } = pieHover.value
     if (vx >= padL && vx <= W - padR) {
-      let cx = vx
-      let snappedM: number | null = null
-      for (const tk of xTicks) {
-        if (Math.abs(vx - tk.x) < 7) {
-          cx = tk.x
-          snappedM = tk.m
-          break
+      const hitEmp = findHoveredEmpDot(empDots, vx, vy)
+      if (hitEmp) {
+        const modelS = series.find((s) => s.pk === hitEmp.prim) || series[0]
+        const modelHit = modelS ? interpPolylineAtCx(modelS.coords, hitEmp.cx) : null
+        const rawPts: Parameters<typeof buildPieCrosshair>[0]['rawPts'] = [
+          {
+            id: 'emp_measured',
+            label: `${hitEmp.primShort} [实测]`,
+            val: hitEmp.val,
+            yFmt: hitEmp.yFmt,
+            cy: hitEmp.cy,
+            color: hitEmp.color,
+            isDiamond: true,
+            forcePrimary: true,
+          },
+        ]
+        if (modelHit) {
+          rawPts.push({
+            id: 'emp_model_ref',
+            label: `${modelS.meta.short} [预测]`,
+            val: modelHit.val,
+            yFmt: fmtY(modelHit.val),
+            cy: modelHit.cy,
+            color: '#64748b',
+          })
         }
+        crosshair = buildPieCrosshair({
+          dataKind: 'measured',
+          subNote: hitEmp.sourceNote,
+          cx: hitEmp.cx,
+          vy: hitEmp.cy,
+          xStart: padL,
+          xEnd: W - padR,
+          yTop: padT,
+          yBot: padT + innerH,
+          padL,
+          W,
+          padR,
+          xHeader: hitEmp.xHeader,
+          xShort: hitEmp.xShort,
+          rawPts,
+        })
+      } else {
+        let cx = vx
+        let snappedM: number | null = null
+        for (const tk of xTicks) {
+          if (Math.abs(vx - tk.x) < 6.5) {
+            cx = tk.x
+            snappedM = tk.m
+            break
+          }
+        }
+        const ratio = (cx - padL) / innerW
+        const mult = snappedM ?? Math.pow(2, logMin + ratio * (logMax - logMin))
+        const wsKb = Math.round(mult * llc)
+        const rawPts = series.map((s) => {
+          const hit = interpPolylineAtCx(s.coords, cx)
+          return {
+            id: s.pk,
+            label: s.meta.short,
+            val: hit.val,
+            yFmt: fmtY(hit.val),
+            cy: hit.cy,
+            color: s.meta.color,
+          }
+        })
+        crosshair = buildPieCrosshair({
+          dataKind: snappedM !== null ? 'model_anchor' : 'interpolated',
+          cx,
+          vy,
+          xStart: padL,
+          xEnd: W - padR,
+          yTop: padT,
+          yBot: padT + innerH,
+          padL,
+          W,
+          padR,
+          xHeader: `工作集 X = ${wsKb} KiB (${mult.toFixed(2)}×)`,
+          xShort: `${wsKb}K`,
+          rawPts,
+        })
       }
-      const ratio = (cx - padL) / innerW
-      const mult = snappedM ?? Math.pow(2, logMin + ratio * (logMax - logMin))
-      const wsKb = Math.round(mult * llc)
-      const rawPts = series.map((s) => {
-        const hit = interpPolylineAtCx(s.coords, cx)
-        return {
-          id: s.pk,
-          label: s.meta.short,
-          val: hit.val,
-          yFmt: fmtY(hit.val),
-          cy: hit.cy,
-          color: s.meta.color,
-        }
-      })
-      crosshair = buildPieCrosshair({
-        cx,
-        vy,
-        xStart: padL,
-        xEnd: W - padR,
-        yTop: padT,
-        yBot: padT + innerH,
-        padL,
-        W,
-        padR,
-        xHeader: `工作集 X = ${wsKb} KiB (${mult.toFixed(2)}×)`,
-        xShort: `${wsKb}K`,
-        rawPts,
-      })
     }
   }
 
@@ -925,6 +1127,9 @@ const dutyChart = computed(() => {
   const xOfD = (d: number) => padL + ((Math.max(10, Math.min(100, d)) - 10) / 90) * innerW
 
   let hi = yMetric.value === 'if' ? 2.2 : 120
+  for (const e of empiricalOverlay.value) {
+    hi = Math.max(hi, e.val * 1.08)
+  }
   const rawSeries = visiblePrims.value.map((pk) => {
     const sp = getPrimitiveParamSpec(pk, llc)
     const pts = DUTY_STEPS.map((d) => {
@@ -959,46 +1164,104 @@ const dutyChart = computed(() => {
     return { y: yOf(v), label: fmtY(v) }
   })
 
+  const empDots: EmpPlotDot[] = empiricalOverlay.value.map((e) => ({
+    cx: xOfD(e.dutyPct),
+    cy: yOf(Math.min(hi, Math.max(lo, e.val))),
+    color: PRIM_META[e.prim]?.color || '#0f172a',
+    prim: e.prim,
+    primShort: e.primShort,
+    val: e.val,
+    yFmt: fmtY(e.val),
+    xHeader: `占空比 X = ${e.dutyPct}%`,
+    xShort: `${e.dutyPct}%`,
+    sourceNote: `样本: ${e.label.slice(0, 24)}`,
+  }))
+
   const xTicks = DUTY_STEPS.map((d) => ({ x: xOfD(d), label: `${d}%`, d }))
   let crosshair: PieCrosshairData | null = null
   if (pieHover.value?.chart === 'duty') {
     const { vx, vy } = pieHover.value
     if (vx >= padL && vx <= W - padR) {
-      let cx = vx
-      let snappedD: number | null = null
-      for (const tk of xTicks) {
-        if (Math.abs(vx - tk.x) < 7) {
-          cx = tk.x
-          snappedD = tk.d
-          break
+      const hitEmp = findHoveredEmpDot(empDots, vx, vy)
+      if (hitEmp) {
+        const modelS = series.find((s) => s.pk === hitEmp.prim) || series[0]
+        const modelHit = modelS ? interpPolylineAtCx(modelS.coords, hitEmp.cx) : null
+        const rawPts: Parameters<typeof buildPieCrosshair>[0]['rawPts'] = [
+          {
+            id: 'emp_measured',
+            label: `${hitEmp.primShort} [实测]`,
+            val: hitEmp.val,
+            yFmt: hitEmp.yFmt,
+            cy: hitEmp.cy,
+            color: hitEmp.color,
+            isDiamond: true,
+            forcePrimary: true,
+          },
+        ]
+        if (modelHit) {
+          rawPts.push({
+            id: 'emp_model_ref',
+            label: `${modelS.meta.short} [预测]`,
+            val: modelHit.val,
+            yFmt: fmtY(modelHit.val),
+            cy: modelHit.cy,
+            color: '#64748b',
+          })
         }
+        crosshair = buildPieCrosshair({
+          dataKind: 'measured',
+          subNote: hitEmp.sourceNote,
+          cx: hitEmp.cx,
+          vy: hitEmp.cy,
+          xStart: padL,
+          xEnd: W - padR,
+          yTop: padT,
+          yBot: padT + innerH,
+          padL,
+          W,
+          padR,
+          xHeader: hitEmp.xHeader,
+          xShort: hitEmp.xShort,
+          rawPts,
+        })
+      } else {
+        let cx = vx
+        let snappedD: number | null = null
+        for (const tk of xTicks) {
+          if (Math.abs(vx - tk.x) < 6.5) {
+            cx = tk.x
+            snappedD = tk.d
+            break
+          }
+        }
+        const dVal = snappedD ?? Number((10 + ((cx - padL) / innerW) * 90).toFixed(1))
+        const rawPts = series.map((s) => {
+          const hit = interpPolylineAtCx(s.coords, cx)
+          return {
+            id: s.pk,
+            label: s.meta.short,
+            val: hit.val,
+            yFmt: fmtY(hit.val),
+            cy: hit.cy,
+            color: s.meta.color,
+          }
+        })
+        crosshair = buildPieCrosshair({
+          dataKind: snappedD !== null ? 'model_anchor' : 'interpolated',
+          cx,
+          vy,
+          xStart: padL,
+          xEnd: W - padR,
+          yTop: padT,
+          yBot: padT + innerH,
+          padL,
+          W,
+          padR,
+          xHeader: `占空比 X = ${dVal}%`,
+          xShort: `${dVal}%`,
+          rawPts,
+        })
       }
-      const dVal = snappedD ?? Number((10 + ((cx - padL) / innerW) * 90).toFixed(1))
-      const rawPts = series.map((s) => {
-        const hit = interpPolylineAtCx(s.coords, cx)
-        return {
-          id: s.pk,
-          label: s.meta.short,
-          val: hit.val,
-          yFmt: fmtY(hit.val),
-          cy: hit.cy,
-          color: s.meta.color,
-        }
-      })
-      crosshair = buildPieCrosshair({
-        cx,
-        vy,
-        xStart: padL,
-        xEnd: W - padR,
-        yTop: padT,
-        yBot: padT + innerH,
-        padL,
-        W,
-        padR,
-        xHeader: `占空比 X = ${dVal}%`,
-        xShort: `${dVal}%`,
-        rawPts,
-      })
     }
   }
 
@@ -1016,6 +1279,7 @@ const dutyChart = computed(() => {
     xTicks,
     yTicks,
     series,
+    empDots,
     crosshair,
   }
 })
@@ -1040,6 +1304,9 @@ const coresOnlyChart = computed(() => {
     coreCounts.length <= 1 ? padL + innerW / 2 : padL + 44 + (idx / (coreCounts.length - 1)) * (innerW - 88)
 
   let hi = yMetric.value === 'if' ? 2.2 : 120
+  for (const e of empiricalOverlay.value) {
+    hi = Math.max(hi, e.val * 1.08)
+  }
   const rawSeries = visiblePrims.value.map((pk) => {
     const sp = getPrimitiveParamSpec(pk, llc)
     const pts = coreCounts.map((nc) => {
@@ -1077,48 +1344,109 @@ const coresOnlyChart = computed(() => {
   })
   const xTicks = coreCounts.map((nc, idx) => ({ x: xOfIdx(idx), label: `${nc} 核并发`, short: `${nc}C`, nc }))
 
-  const empDots = empiricalOverlay.value
+  const empDots: EmpPlotDot[] = empiricalOverlay.value
     .filter((e) => coreCounts.includes(e.cores))
     .map((e) => ({
       cx: xOfIdx(coreCounts.indexOf(e.cores)),
       cy: yOf(Math.min(hi, Math.max(lo, e.val))),
-      color: PRIM_META[e.prim as Exclude<FocusPrimKey, 'compare_multi'>]?.color || '#0f172a',
-      tip: `[实测] ${e.label}: 并发=${e.cores}核 → ${fmtY(e.val)}`,
+      color: PRIM_META[e.prim]?.color || '#0f172a',
+      prim: e.prim,
+      primShort: e.primShort,
+      val: e.val,
+      yFmt: fmtY(e.val),
+      xHeader: `并发核数 X = ${e.cores} 核`,
+      xShort: `${e.cores}C`,
+      sourceNote: `样本: ${e.label.slice(0, 24)}`,
     }))
 
   let crosshair: PieCrosshairData | null = null
   if (pieHover.value?.chart === 'cores_only') {
     const { vx, vy } = pieHover.value
     if (vx >= padL && vx <= W - padR) {
-      let bestTick = xTicks[0]
-      for (const tk of xTicks) {
-        if (Math.abs(vx - tk.x) < Math.abs(vx - bestTick.x)) bestTick = tk
-      }
-      const rawPts = series.map((s) => {
-        const hit = interpPolylineAtCx(s.coords, bestTick.x)
-        return {
-          id: s.pk,
-          label: s.meta.short,
-          val: hit.val,
-          yFmt: fmtY(hit.val),
-          cy: hit.cy,
-          color: s.meta.color,
+      const hitEmp = findHoveredEmpDot(empDots, vx, vy)
+      if (hitEmp) {
+        const modelS = series.find((s) => s.pk === hitEmp.prim) || series[0]
+        const modelHit = modelS ? interpPolylineAtCx(modelS.coords, hitEmp.cx) : null
+        const rawPts: Parameters<typeof buildPieCrosshair>[0]['rawPts'] = [
+          {
+            id: 'emp_measured',
+            label: `${hitEmp.primShort} [实测]`,
+            val: hitEmp.val,
+            yFmt: hitEmp.yFmt,
+            cy: hitEmp.cy,
+            color: hitEmp.color,
+            isDiamond: true,
+            forcePrimary: true,
+          },
+        ]
+        if (modelHit) {
+          rawPts.push({
+            id: 'emp_model_ref',
+            label: `${modelS.meta.short} [预测]`,
+            val: modelHit.val,
+            yFmt: fmtY(modelHit.val),
+            cy: modelHit.cy,
+            color: '#64748b',
+          })
         }
-      })
-      crosshair = buildPieCrosshair({
-        cx: bestTick.x,
-        vy,
-        xStart: padL,
-        xEnd: W - padR,
-        yTop: padT,
-        yBot: padT + innerH,
-        padL,
-        W,
-        padR,
-        xHeader: `并发核数 X = ${bestTick.nc} 核`,
-        xShort: bestTick.short,
-        rawPts,
-      })
+        crosshair = buildPieCrosshair({
+          dataKind: 'measured',
+          subNote: hitEmp.sourceNote,
+          cx: hitEmp.cx,
+          vy: hitEmp.cy,
+          xStart: padL,
+          xEnd: W - padR,
+          yTop: padT,
+          yBot: padT + innerH,
+          padL,
+          W,
+          padR,
+          xHeader: hitEmp.xHeader,
+          xShort: hitEmp.xShort,
+          rawPts,
+        })
+      } else {
+        let cx = vx
+        let snappedTick: (typeof xTicks)[number] | null = null
+        for (const tk of xTicks) {
+          if (Math.abs(vx - tk.x) < 10) {
+            cx = tk.x
+            snappedTick = tk
+            break
+          }
+        }
+        const xSpan = Math.max(1, xTicks[xTicks.length - 1].x - xTicks[0].x)
+        const estCores =
+          snappedTick !== null
+            ? String(snappedTick.nc)
+            : (1 + Math.max(0, Math.min(1, (cx - xTicks[0].x) / xSpan)) * (coreCounts.length - 1)).toFixed(2)
+        const rawPts = series.map((s) => {
+          const hit = interpPolylineAtCx(s.coords, cx)
+          return {
+            id: s.pk,
+            label: s.meta.short,
+            val: hit.val,
+            yFmt: fmtY(hit.val),
+            cy: hit.cy,
+            color: s.meta.color,
+          }
+        })
+        crosshair = buildPieCrosshair({
+          dataKind: snappedTick !== null ? 'model_anchor' : 'interpolated',
+          cx,
+          vy,
+          xStart: padL,
+          xEnd: W - padR,
+          yTop: padT,
+          yBot: padT + innerH,
+          padL,
+          W,
+          padR,
+          xHeader: snappedTick !== null ? `并发核数 X = ${snappedTick.nc} 核` : `核数区间 X ≈ ${estCores}C`,
+          xShort: snappedTick !== null ? snappedTick.short : `~${estCores}C`,
+          rawPts,
+        })
+      }
     }
   }
 
@@ -1164,6 +1492,9 @@ const modeOnlyChart = computed(() => {
   ]
 
   let hi = yMetric.value === 'if' ? 2.2 : 120
+  for (const e of empiricalOverlay.value) {
+    hi = Math.max(hi, e.val * 1.1)
+  }
   const prims = visiblePrims.value
 
   const rawGroups = modes.map((m) => {
@@ -1227,19 +1558,37 @@ const modeOnlyChart = computed(() => {
     return { y: yOf(v), label: fmtY(v) }
   })
 
+  const empDots: EmpPlotDot[] = []
+  for (const e of empiricalOverlay.value) {
+    const grp = groups.find((g) => g.key === e.mode)
+    const bar = grp?.bars.find((b) => b.pk === e.prim && b.supported)
+    if (grp && bar) {
+      empDots.push({
+        cx: bar.cx,
+        cy: yOf(Math.min(hi, Math.max(lo, e.val))),
+        color: PRIM_META[e.prim]?.color || '#0f172a',
+        prim: e.prim,
+        primShort: e.primShort,
+        val: e.val,
+        yFmt: fmtY(e.val),
+        xHeader: `模式 X = ${grp.key.toUpperCase()}`,
+        xShort: grp.key.toUpperCase(),
+        sourceNote: `样本: ${e.label.slice(0, 24)}`,
+      })
+    }
+  }
+
   let crosshair: PieCrosshairData | null = null
   if (pieHover.value?.chart === 'mode_only') {
     const { vx, vy } = pieHover.value
     if (vx >= padL && vx <= W - padR && groups.length) {
-      let bestG = groups[0]
-      for (const g of groups) {
-        if (Math.abs(vx - g.centerX) < Math.abs(vx - bestG.centerX)) bestG = g
-      }
-      const supportedBars = bestG.bars.filter((b) => b.supported)
-      if (supportedBars.length) {
+      const hitEmp = findHoveredEmpDot(empDots, vx, vy)
+      if (hitEmp) {
         crosshair = buildPieCrosshair({
-          cx: bestG.centerX,
-          vy,
+          dataKind: 'measured',
+          subNote: hitEmp.sourceNote,
+          cx: hitEmp.cx,
+          vy: hitEmp.cy,
           xStart: padL,
           xEnd: W - padR,
           yTop: padT,
@@ -1247,22 +1596,56 @@ const modeOnlyChart = computed(() => {
           padL,
           W,
           padR,
-          xHeader: `模式 X = ${bestG.key.toUpperCase()}`,
-          xShort: bestG.key.toUpperCase(),
-          rawPts: supportedBars.map((b) => ({
-            id: b.pk,
-            label: b.meta.short,
-            val: b.val,
-            yFmt: fmtY(b.val),
-            cy: b.y,
-            color: b.meta.color,
-          })),
+          xHeader: hitEmp.xHeader,
+          xShort: hitEmp.xShort,
+          rawPts: [
+            {
+              id: 'emp_measured',
+              label: `${hitEmp.primShort} [实测]`,
+              val: hitEmp.val,
+              yFmt: hitEmp.yFmt,
+              cy: hitEmp.cy,
+              color: hitEmp.color,
+              isDiamond: true,
+              forcePrimary: true,
+            },
+          ],
         })
+      } else {
+        let bestG = groups[0]
+        for (const g of groups) {
+          if (Math.abs(vx - g.centerX) < Math.abs(vx - bestG.centerX)) bestG = g
+        }
+        const supportedBars = bestG.bars.filter((b) => b.supported)
+        if (supportedBars.length) {
+          crosshair = buildPieCrosshair({
+            dataKind: 'model_anchor',
+            cx: bestG.centerX,
+            vy,
+            xStart: padL,
+            xEnd: W - padR,
+            yTop: padT,
+            yBot: padT + innerH,
+            padL,
+            W,
+            padR,
+            xHeader: `模式 X = ${bestG.key.toUpperCase()}`,
+            xShort: bestG.key.toUpperCase(),
+            rawPts: supportedBars.map((b) => ({
+              id: b.pk,
+              label: b.meta.short,
+              val: b.val,
+              yFmt: fmtY(b.val),
+              cy: b.y,
+              color: b.meta.color,
+            })),
+          })
+        }
       }
     }
   }
 
-  return { W, H, padL, padR, padT, padB, innerW, innerH, groups, yTicks, prims, crosshair }
+  return { W, H, padL, padR, padT, padB, innerW, innerH, groups, yTicks, prims, empDots, crosshair }
 })
 
 // ================================================================
@@ -1793,8 +2176,10 @@ function exportExplorerPng() {
 
         <div class="pc-legend">
           <span v-for="s in strideChart.series" :key="s.pk">
-            <i :style="{ background: s.meta.color }"></i>{{ s.meta.short }} (★{{ s.sp.strideDefault }}B)
+            <i class="lg-dash-swatch" :style="{ borderColor: s.meta.color }"></i>{{ s.meta.short }} (★{{ s.sp.strideDefault }}B)
           </span>
+          <span class="lg-pred-rule">┄ 细虚线=机理预测</span>
+          <span class="lg-meas-rule">◆ 实板实测值 ({{ strideChart.empDots.length }})</span>
           <span v-if="strideChart.validBand" class="lg-band">■ 有效区间</span>
           <span v-if="strideChart.curX !== null" class="lg-cur">┆ {{ strideChart.curLabel }}</span>
         </div>
@@ -1861,15 +2246,15 @@ function exportExplorerPng() {
           />
 
           <g v-for="s in strideChart.series" :key="'sl-' + s.pk">
-            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="2.2" :stroke-dasharray="s.meta.dash || 'none'" />
+            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.65" :stroke-dasharray="s.meta.dash || '4 3'" />
             <g v-for="pt in s.coords" :key="s.pk + '-' + pt.b">
               <circle
                 :cx="pt.cx"
                 :cy="pt.cy"
-                :r="pt.isRec ? 5.2 : 3.3"
-                :fill="pt.isRec ? '#f3e6c8' : pt.inValidRange ? s.meta.color : '#cbd5e1'"
-                :stroke="s.meta.color"
-                :stroke-width="pt.isRec ? 2.2 : 1.1"
+                :r="pt.isRec ? 4.9 : 2.9"
+                :fill="pt.isRec ? '#fef3c7' : '#ffffff'"
+                :stroke="pt.inValidRange ? s.meta.color : '#94a3b8'"
+                :stroke-width="pt.isRec ? 2.1 : 1.4"
               />
               <text
                 v-if="pt.isRec"
@@ -1888,29 +2273,55 @@ function exportExplorerPng() {
 
           <g v-for="(ed, ei) in strideChart.empDots" :key="'sed-' + ei">
             <polygon
-              :points="`${ed.cx},${ed.cy - 4.8} ${ed.cx + 4.8},${ed.cy} ${ed.cx},${ed.cy + 4.8} ${ed.cx - 4.8},${ed.cy}`"
+              :points="`${ed.cx},${ed.cy - 7} ${ed.cx + 7},${ed.cy} ${ed.cx},${ed.cy + 7} ${ed.cx - 7},${ed.cy}`"
+              fill="#ffffff"
+              opacity="0.92"
+            />
+            <polygon
+              :points="`${ed.cx},${ed.cy - 5.6} ${ed.cx + 5.6},${ed.cy} ${ed.cx},${ed.cy + 5.6} ${ed.cx - 5.6},${ed.cy}`"
               :fill="ed.color"
               stroke="#0f172a"
-              stroke-width="1"
+              stroke-width="1.4"
             />
           </g>
 
           <g v-if="strideChart.crosshair" style="pointer-events: none">
-            <line :x1="strideChart.crosshair.cx" :y1="strideChart.crosshair.yTop" :x2="strideChart.crosshair.cx" :y2="strideChart.crosshair.yBot" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
-            <line :x1="strideChart.crosshair.xStart" :y1="strideChart.crosshair.cy" :x2="strideChart.crosshair.xEnd" :y2="strideChart.crosshair.cy" :stroke="strideChart.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
-            <g v-for="pt in strideChart.crosshair.points" :key="'sch-pt-' + pt.id">
-              <circle v-if="pt.isPrimary" :cx="strideChart.crosshair.cx" :cy="pt.cy" r="5.2" fill="rgba(255,255,255,0.88)" :stroke="pt.color" stroke-width="1.5" />
-              <circle :cx="strideChart.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 3.3 : 2.7" :fill="pt.color" stroke="#ffffff" stroke-width="0.9" />
-            </g>
-            <rect :x="strideChart.crosshair.xPillX" :y="strideChart.crosshair.yBot + 2" width="74" height="14" rx="2" fill="#1e293b" />
-            <text :x="strideChart.crosshair.xPillX + 37" :y="strideChart.crosshair.yBot + 12" text-anchor="middle" font-size="8.6" font-weight="700" fill="#f8fafc" font-family="Consolas, monospace">X={{ strideChart.crosshair.xShort }}</text>
-            <rect x="2" :y="strideChart.crosshair.yPillY" :width="strideChart.padL - 4" height="14" rx="2" :fill="strideChart.crosshair.color" />
+            <line :x1="strideChart.crosshair.cx" :y1="strideChart.crosshair.yTop" :x2="strideChart.crosshair.cx" :y2="strideChart.crosshair.yBot" :stroke="strideChart.crosshair.dataKind === 'measured' ? '#15803d' : '#334155'" stroke-width="1.15" stroke-dasharray="3 2" />
+            <line :x1="strideChart.crosshair.xStart" :y1="strideChart.crosshair.cy" :x2="strideChart.crosshair.xEnd" :y2="strideChart.crosshair.cy" :stroke="strideChart.crosshair.dataKind === 'measured' ? '#15803d' : strideChart.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
+            <circle
+              v-if="strideChart.crosshair.dataKind === 'measured'"
+              :cx="strideChart.crosshair.cx"
+              :cy="strideChart.crosshair.cy"
+              r="9"
+              fill="none"
+              stroke="#15803d"
+              stroke-width="1.7"
+            />
+            <template v-else>
+              <g v-for="pt in strideChart.crosshair.points" :key="'sch-pt-' + pt.id">
+                <circle v-if="pt.isPrimary" :cx="strideChart.crosshair.cx" :cy="pt.cy" r="5.2" fill="rgba(255,255,255,0.88)" :stroke="pt.color" stroke-width="1.5" />
+                <circle :cx="strideChart.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 3.2 : 2.6" :fill="pt.color" stroke="#ffffff" stroke-width="0.9" />
+              </g>
+            </template>
+            <rect :x="strideChart.crosshair.xPillX" :y="strideChart.crosshair.yBot + 2" width="76" height="14" rx="2" :fill="strideChart.crosshair.dataKind === 'measured' ? '#14532d' : '#1e293b'" />
+            <text :x="strideChart.crosshair.xPillX + 38" :y="strideChart.crosshair.yBot + 12" text-anchor="middle" font-size="8.6" font-weight="700" fill="#f8fafc" font-family="Consolas, monospace">X={{ strideChart.crosshair.xShort }}</text>
+            <rect x="2" :y="strideChart.crosshair.yPillY" :width="strideChart.padL - 4" height="14" rx="2" :fill="strideChart.crosshair.dataKind === 'measured' ? '#15803d' : strideChart.crosshair.color" />
             <text :x="2 + (strideChart.padL - 4) / 2" :y="strideChart.crosshair.yPillY + 10" text-anchor="middle" font-size="8.4" font-weight="700" fill="#ffffff" font-family="Consolas, monospace">{{ strideChart.crosshair.yShort }}</text>
-            <rect :x="strideChart.crosshair.boxX" :y="strideChart.crosshair.boxY" :width="strideChart.crosshair.boxW" :height="strideChart.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
-            <text :x="strideChart.crosshair.boxX + 6" :y="strideChart.crosshair.boxY + 13" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ strideChart.crosshair.xHeader }}</text>
+            <rect :x="strideChart.crosshair.boxX" :y="strideChart.crosshair.boxY" :width="strideChart.crosshair.boxW" :height="strideChart.crosshair.boxH" rx="3" fill="rgba(255,255,255,0.97)" :stroke="strideChart.crosshair.badgeStroke" stroke-width="1.15" />
+            <rect :x="strideChart.crosshair.boxX + 5" :y="strideChart.crosshair.boxY + 4.5" :width="strideChart.crosshair.boxW - 10" height="15" rx="2.5" :fill="strideChart.crosshair.badgeFill" :stroke="strideChart.crosshair.badgeStroke" stroke-width="0.85" />
+            <text :x="strideChart.crosshair.boxX + 10" :y="strideChart.crosshair.boxY + 15" font-size="8.6" font-weight="700" :fill="strideChart.crosshair.badgeText" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ strideChart.crosshair.statusBadge }}</text>
+            <text :x="strideChart.crosshair.boxX + 7" :y="strideChart.crosshair.boxY + 30" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ strideChart.crosshair.xHeader }}</text>
+            <text v-if="strideChart.crosshair.subNote" :x="strideChart.crosshair.boxX + 7" :y="strideChart.crosshair.boxY + 42.5" font-size="8.2" font-weight="600" fill="#166534" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ strideChart.crosshair.subNote }}</text>
             <g v-for="(pt, pi) in strideChart.crosshair.points" :key="'sch-r-' + pt.id">
-              <rect :x="strideChart.crosshair.boxX + 6" :y="strideChart.crosshair.boxY + 18.5 + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
-              <text :x="strideChart.crosshair.boxX + 15" :y="strideChart.crosshair.boxY + 24.5 + pi * 13.5" font-size="8.8" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
+              <polygon
+                v-if="pt.isDiamond"
+                :points="`${strideChart.crosshair.boxX + 10},${strideChart.crosshair.boxY + (strideChart.crosshair.subNote ? 49 : 36) - 1 + pi * 13.5} ${strideChart.crosshair.boxX + 14},${strideChart.crosshair.boxY + (strideChart.crosshair.subNote ? 49 : 36) + 3 + pi * 13.5} ${strideChart.crosshair.boxX + 10},${strideChart.crosshair.boxY + (strideChart.crosshair.subNote ? 49 : 36) + 7 + pi * 13.5} ${strideChart.crosshair.boxX + 6},${strideChart.crosshair.boxY + (strideChart.crosshair.subNote ? 49 : 36) + 3 + pi * 13.5}`"
+                :fill="pt.color"
+                stroke="#0f172a"
+                stroke-width="0.9"
+              />
+              <rect v-else :x="strideChart.crosshair.boxX + 7" :y="strideChart.crosshair.boxY + (strideChart.crosshair.subNote ? 49 : 36) + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
+              <text :x="strideChart.crosshair.boxX + 17" :y="strideChart.crosshair.boxY + (strideChart.crosshair.subNote ? 49 : 36) + 6 + pi * 13.5" font-size="8.7" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? (pt.isDiamond ? '#14532d' : pt.color) : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
             </g>
           </g>
         </svg>
@@ -1947,8 +2358,10 @@ function exportExplorerPng() {
 
         <div class="pc-legend">
           <span v-for="s in wsChart.series" :key="s.pk">
-            <i :style="{ background: s.meta.color }"></i>{{ s.meta.short }} (★{{ s.sp.wsDefault }}K)
+            <i class="lg-dash-swatch" :style="{ borderColor: s.meta.color }"></i>{{ s.meta.short }} (★{{ s.sp.wsDefault }}K)
           </span>
+          <span class="lg-pred-rule">┄ 细虚线=机理预测</span>
+          <span class="lg-meas-rule">◆ 实板实测值 ({{ wsChart.empDots.length }})</span>
           <span class="lg-llc">┆ 1×C_LLC ({{ llcKb }}KiB)</span>
           <span v-if="wsChart.curX !== null" class="lg-cur">┆ {{ wsChart.curLabel }}</span>
         </div>
@@ -1988,44 +2401,70 @@ function exportExplorerPng() {
           />
 
           <g v-for="s in wsChart.series" :key="'wl-' + s.pk">
-            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="2.2" :stroke-dasharray="s.meta.dash || 'none'" />
+            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.65" :stroke-dasharray="s.meta.dash || '4 3'" />
             <circle
               v-for="pt in s.coords"
               :key="s.pk + '-w-' + pt.m"
               :cx="pt.cx"
               :cy="pt.cy"
-              :r="pt.isRec ? 5.2 : 3.3"
-              :fill="pt.isRec ? '#f3e6c8' : s.meta.color"
+              :r="pt.isRec ? 4.9 : 2.9"
+              :fill="pt.isRec ? '#fef3c7' : '#ffffff'"
               :stroke="s.meta.color"
-              :stroke-width="pt.isRec ? 2.1 : 1.1"
+              :stroke-width="pt.isRec ? 2.1 : 1.4"
             />
           </g>
 
           <g v-for="(ed, ei) in wsChart.empDots" :key="'wed-' + ei">
             <polygon
-              :points="`${ed.cx},${ed.cy - 4.8} ${ed.cx + 4.8},${ed.cy} ${ed.cx},${ed.cy + 4.8} ${ed.cx - 4.8},${ed.cy}`"
+              :points="`${ed.cx},${ed.cy - 7} ${ed.cx + 7},${ed.cy} ${ed.cx},${ed.cy + 7} ${ed.cx - 7},${ed.cy}`"
+              fill="#ffffff"
+              opacity="0.92"
+            />
+            <polygon
+              :points="`${ed.cx},${ed.cy - 5.6} ${ed.cx + 5.6},${ed.cy} ${ed.cx},${ed.cy + 5.6} ${ed.cx - 5.6},${ed.cy}`"
               :fill="ed.color"
               stroke="#0f172a"
-              stroke-width="1"
+              stroke-width="1.4"
             />
           </g>
 
           <g v-if="wsChart.crosshair" style="pointer-events: none">
-            <line :x1="wsChart.crosshair.cx" :y1="wsChart.crosshair.yTop" :x2="wsChart.crosshair.cx" :y2="wsChart.crosshair.yBot" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
-            <line :x1="wsChart.crosshair.xStart" :y1="wsChart.crosshair.cy" :x2="wsChart.crosshair.xEnd" :y2="wsChart.crosshair.cy" :stroke="wsChart.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
-            <g v-for="pt in wsChart.crosshair.points" :key="'wch-pt-' + pt.id">
-              <circle v-if="pt.isPrimary" :cx="wsChart.crosshair.cx" :cy="pt.cy" r="5.2" fill="rgba(255,255,255,0.88)" :stroke="pt.color" stroke-width="1.5" />
-              <circle :cx="wsChart.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 3.3 : 2.7" :fill="pt.color" stroke="#ffffff" stroke-width="0.9" />
-            </g>
-            <rect :x="wsChart.crosshair.xPillX" :y="wsChart.crosshair.yBot + 2" width="74" height="14" rx="2" fill="#1e293b" />
-            <text :x="wsChart.crosshair.xPillX + 37" :y="wsChart.crosshair.yBot + 12" text-anchor="middle" font-size="8.6" font-weight="700" fill="#f8fafc" font-family="Consolas, monospace">X={{ wsChart.crosshair.xShort }}</text>
-            <rect x="2" :y="wsChart.crosshair.yPillY" :width="wsChart.padL - 4" height="14" rx="2" :fill="wsChart.crosshair.color" />
+            <line :x1="wsChart.crosshair.cx" :y1="wsChart.crosshair.yTop" :x2="wsChart.crosshair.cx" :y2="wsChart.crosshair.yBot" :stroke="wsChart.crosshair.dataKind === 'measured' ? '#15803d' : '#334155'" stroke-width="1.15" stroke-dasharray="3 2" />
+            <line :x1="wsChart.crosshair.xStart" :y1="wsChart.crosshair.cy" :x2="wsChart.crosshair.xEnd" :y2="wsChart.crosshair.cy" :stroke="wsChart.crosshair.dataKind === 'measured' ? '#15803d' : wsChart.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
+            <circle
+              v-if="wsChart.crosshair.dataKind === 'measured'"
+              :cx="wsChart.crosshair.cx"
+              :cy="wsChart.crosshair.cy"
+              r="9"
+              fill="none"
+              stroke="#15803d"
+              stroke-width="1.7"
+            />
+            <template v-else>
+              <g v-for="pt in wsChart.crosshair.points" :key="'wch-pt-' + pt.id">
+                <circle v-if="pt.isPrimary" :cx="wsChart.crosshair.cx" :cy="pt.cy" r="5.2" fill="rgba(255,255,255,0.88)" :stroke="pt.color" stroke-width="1.5" />
+                <circle :cx="wsChart.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 3.2 : 2.6" :fill="pt.color" stroke="#ffffff" stroke-width="0.9" />
+              </g>
+            </template>
+            <rect :x="wsChart.crosshair.xPillX" :y="wsChart.crosshair.yBot + 2" width="76" height="14" rx="2" :fill="wsChart.crosshair.dataKind === 'measured' ? '#14532d' : '#1e293b'" />
+            <text :x="wsChart.crosshair.xPillX + 38" :y="wsChart.crosshair.yBot + 12" text-anchor="middle" font-size="8.6" font-weight="700" fill="#f8fafc" font-family="Consolas, monospace">X={{ wsChart.crosshair.xShort }}</text>
+            <rect x="2" :y="wsChart.crosshair.yPillY" :width="wsChart.padL - 4" height="14" rx="2" :fill="wsChart.crosshair.dataKind === 'measured' ? '#15803d' : wsChart.crosshair.color" />
             <text :x="2 + (wsChart.padL - 4) / 2" :y="wsChart.crosshair.yPillY + 10" text-anchor="middle" font-size="8.4" font-weight="700" fill="#ffffff" font-family="Consolas, monospace">{{ wsChart.crosshair.yShort }}</text>
-            <rect :x="wsChart.crosshair.boxX" :y="wsChart.crosshair.boxY" :width="wsChart.crosshair.boxW" :height="wsChart.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
-            <text :x="wsChart.crosshair.boxX + 6" :y="wsChart.crosshair.boxY + 13" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ wsChart.crosshair.xHeader }}</text>
+            <rect :x="wsChart.crosshair.boxX" :y="wsChart.crosshair.boxY" :width="wsChart.crosshair.boxW" :height="wsChart.crosshair.boxH" rx="3" fill="rgba(255,255,255,0.97)" :stroke="wsChart.crosshair.badgeStroke" stroke-width="1.15" />
+            <rect :x="wsChart.crosshair.boxX + 5" :y="wsChart.crosshair.boxY + 4.5" :width="wsChart.crosshair.boxW - 10" height="15" rx="2.5" :fill="wsChart.crosshair.badgeFill" :stroke="wsChart.crosshair.badgeStroke" stroke-width="0.85" />
+            <text :x="wsChart.crosshair.boxX + 10" :y="wsChart.crosshair.boxY + 15" font-size="8.6" font-weight="700" :fill="wsChart.crosshair.badgeText" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ wsChart.crosshair.statusBadge }}</text>
+            <text :x="wsChart.crosshair.boxX + 7" :y="wsChart.crosshair.boxY + 30" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ wsChart.crosshair.xHeader }}</text>
+            <text v-if="wsChart.crosshair.subNote" :x="wsChart.crosshair.boxX + 7" :y="wsChart.crosshair.boxY + 42.5" font-size="8.2" font-weight="600" fill="#166534" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ wsChart.crosshair.subNote }}</text>
             <g v-for="(pt, pi) in wsChart.crosshair.points" :key="'wch-r-' + pt.id">
-              <rect :x="wsChart.crosshair.boxX + 6" :y="wsChart.crosshair.boxY + 18.5 + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
-              <text :x="wsChart.crosshair.boxX + 15" :y="wsChart.crosshair.boxY + 24.5 + pi * 13.5" font-size="8.8" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
+              <polygon
+                v-if="pt.isDiamond"
+                :points="`${wsChart.crosshair.boxX + 10},${wsChart.crosshair.boxY + (wsChart.crosshair.subNote ? 49 : 36) - 1 + pi * 13.5} ${wsChart.crosshair.boxX + 14},${wsChart.crosshair.boxY + (wsChart.crosshair.subNote ? 49 : 36) + 3 + pi * 13.5} ${wsChart.crosshair.boxX + 10},${wsChart.crosshair.boxY + (wsChart.crosshair.subNote ? 49 : 36) + 7 + pi * 13.5} ${wsChart.crosshair.boxX + 6},${wsChart.crosshair.boxY + (wsChart.crosshair.subNote ? 49 : 36) + 3 + pi * 13.5}`"
+                :fill="pt.color"
+                stroke="#0f172a"
+                stroke-width="0.9"
+              />
+              <rect v-else :x="wsChart.crosshair.boxX + 7" :y="wsChart.crosshair.boxY + (wsChart.crosshair.subNote ? 49 : 36) + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
+              <text :x="wsChart.crosshair.boxX + 17" :y="wsChart.crosshair.boxY + (wsChart.crosshair.subNote ? 49 : 36) + 6 + pi * 13.5" font-size="8.7" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? (pt.isDiamond ? '#14532d' : pt.color) : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
             </g>
           </g>
         </svg>
@@ -2062,8 +2501,10 @@ function exportExplorerPng() {
 
         <div class="pc-legend">
           <span v-for="s in dutyChart.series" :key="s.pk">
-            <i :style="{ background: s.meta.color }"></i>{{ s.meta.short }} (★{{ s.sp.dutyDefault }}%)
+            <i class="lg-dash-swatch" :style="{ borderColor: s.meta.color }"></i>{{ s.meta.short }} (★{{ s.sp.dutyDefault }}%)
           </span>
+          <span class="lg-pred-rule">┄ 细虚线=机理预测</span>
+          <span class="lg-meas-rule">◆ 实板实测值 ({{ dutyChart.empDots.length }})</span>
           <span class="lg-sat">■ &gt;85% 饱和区</span>
         </div>
 
@@ -2108,35 +2549,70 @@ function exportExplorerPng() {
           />
 
           <g v-for="s in dutyChart.series" :key="'dl-' + s.pk">
-            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="2.2" :stroke-dasharray="s.meta.dash || 'none'" />
+            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.65" :stroke-dasharray="s.meta.dash || '4 3'" />
             <circle
               v-for="pt in s.coords"
               :key="s.pk + '-d-' + pt.d"
               :cx="pt.cx"
               :cy="pt.cy"
-              :r="pt.isRec ? 5.2 : 3.3"
-              :fill="pt.isRec ? '#f3e6c8' : s.meta.color"
+              :r="pt.isRec ? 4.9 : 2.9"
+              :fill="pt.isRec ? '#fef3c7' : '#ffffff'"
               :stroke="s.meta.color"
-              :stroke-width="pt.isRec ? 2.1 : 1.1"
+              :stroke-width="pt.isRec ? 2.1 : 1.4"
+            />
+          </g>
+
+          <g v-for="(ed, ei) in dutyChart.empDots" :key="'ded-' + ei">
+            <polygon
+              :points="`${ed.cx},${ed.cy - 7} ${ed.cx + 7},${ed.cy} ${ed.cx},${ed.cy + 7} ${ed.cx - 7},${ed.cy}`"
+              fill="#ffffff"
+              opacity="0.92"
+            />
+            <polygon
+              :points="`${ed.cx},${ed.cy - 5.6} ${ed.cx + 5.6},${ed.cy} ${ed.cx},${ed.cy + 5.6} ${ed.cx - 5.6},${ed.cy}`"
+              :fill="ed.color"
+              stroke="#0f172a"
+              stroke-width="1.4"
             />
           </g>
 
           <g v-if="dutyChart.crosshair" style="pointer-events: none">
-            <line :x1="dutyChart.crosshair.cx" :y1="dutyChart.crosshair.yTop" :x2="dutyChart.crosshair.cx" :y2="dutyChart.crosshair.yBot" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
-            <line :x1="dutyChart.crosshair.xStart" :y1="dutyChart.crosshair.cy" :x2="dutyChart.crosshair.xEnd" :y2="dutyChart.crosshair.cy" :stroke="dutyChart.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
-            <g v-for="pt in dutyChart.crosshair.points" :key="'dch-pt-' + pt.id">
-              <circle v-if="pt.isPrimary" :cx="dutyChart.crosshair.cx" :cy="pt.cy" r="5.2" fill="rgba(255,255,255,0.88)" :stroke="pt.color" stroke-width="1.5" />
-              <circle :cx="dutyChart.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 3.3 : 2.7" :fill="pt.color" stroke="#ffffff" stroke-width="0.9" />
-            </g>
-            <rect :x="dutyChart.crosshair.xPillX" :y="dutyChart.crosshair.yBot + 2" width="74" height="14" rx="2" fill="#1e293b" />
-            <text :x="dutyChart.crosshair.xPillX + 37" :y="dutyChart.crosshair.yBot + 12" text-anchor="middle" font-size="8.6" font-weight="700" fill="#f8fafc" font-family="Consolas, monospace">X={{ dutyChart.crosshair.xShort }}</text>
-            <rect x="2" :y="dutyChart.crosshair.yPillY" :width="dutyChart.padL - 4" height="14" rx="2" :fill="dutyChart.crosshair.color" />
+            <line :x1="dutyChart.crosshair.cx" :y1="dutyChart.crosshair.yTop" :x2="dutyChart.crosshair.cx" :y2="dutyChart.crosshair.yBot" :stroke="dutyChart.crosshair.dataKind === 'measured' ? '#15803d' : '#334155'" stroke-width="1.15" stroke-dasharray="3 2" />
+            <line :x1="dutyChart.crosshair.xStart" :y1="dutyChart.crosshair.cy" :x2="dutyChart.crosshair.xEnd" :y2="dutyChart.crosshair.cy" :stroke="dutyChart.crosshair.dataKind === 'measured' ? '#15803d' : dutyChart.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
+            <circle
+              v-if="dutyChart.crosshair.dataKind === 'measured'"
+              :cx="dutyChart.crosshair.cx"
+              :cy="dutyChart.crosshair.cy"
+              r="9"
+              fill="none"
+              stroke="#15803d"
+              stroke-width="1.7"
+            />
+            <template v-else>
+              <g v-for="pt in dutyChart.crosshair.points" :key="'dch-pt-' + pt.id">
+                <circle v-if="pt.isPrimary" :cx="dutyChart.crosshair.cx" :cy="pt.cy" r="5.2" fill="rgba(255,255,255,0.88)" :stroke="pt.color" stroke-width="1.5" />
+                <circle :cx="dutyChart.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 3.2 : 2.6" :fill="pt.color" stroke="#ffffff" stroke-width="0.9" />
+              </g>
+            </template>
+            <rect :x="dutyChart.crosshair.xPillX" :y="dutyChart.crosshair.yBot + 2" width="76" height="14" rx="2" :fill="dutyChart.crosshair.dataKind === 'measured' ? '#14532d' : '#1e293b'" />
+            <text :x="dutyChart.crosshair.xPillX + 38" :y="dutyChart.crosshair.yBot + 12" text-anchor="middle" font-size="8.6" font-weight="700" fill="#f8fafc" font-family="Consolas, monospace">X={{ dutyChart.crosshair.xShort }}</text>
+            <rect x="2" :y="dutyChart.crosshair.yPillY" :width="dutyChart.padL - 4" height="14" rx="2" :fill="dutyChart.crosshair.dataKind === 'measured' ? '#15803d' : dutyChart.crosshair.color" />
             <text :x="2 + (dutyChart.padL - 4) / 2" :y="dutyChart.crosshair.yPillY + 10" text-anchor="middle" font-size="8.4" font-weight="700" fill="#ffffff" font-family="Consolas, monospace">{{ dutyChart.crosshair.yShort }}</text>
-            <rect :x="dutyChart.crosshair.boxX" :y="dutyChart.crosshair.boxY" :width="dutyChart.crosshair.boxW" :height="dutyChart.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
-            <text :x="dutyChart.crosshair.boxX + 6" :y="dutyChart.crosshair.boxY + 13" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ dutyChart.crosshair.xHeader }}</text>
+            <rect :x="dutyChart.crosshair.boxX" :y="dutyChart.crosshair.boxY" :width="dutyChart.crosshair.boxW" :height="dutyChart.crosshair.boxH" rx="3" fill="rgba(255,255,255,0.97)" :stroke="dutyChart.crosshair.badgeStroke" stroke-width="1.15" />
+            <rect :x="dutyChart.crosshair.boxX + 5" :y="dutyChart.crosshair.boxY + 4.5" :width="dutyChart.crosshair.boxW - 10" height="15" rx="2.5" :fill="dutyChart.crosshair.badgeFill" :stroke="dutyChart.crosshair.badgeStroke" stroke-width="0.85" />
+            <text :x="dutyChart.crosshair.boxX + 10" :y="dutyChart.crosshair.boxY + 15" font-size="8.6" font-weight="700" :fill="dutyChart.crosshair.badgeText" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ dutyChart.crosshair.statusBadge }}</text>
+            <text :x="dutyChart.crosshair.boxX + 7" :y="dutyChart.crosshair.boxY + 30" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ dutyChart.crosshair.xHeader }}</text>
+            <text v-if="dutyChart.crosshair.subNote" :x="dutyChart.crosshair.boxX + 7" :y="dutyChart.crosshair.boxY + 42.5" font-size="8.2" font-weight="600" fill="#166534" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ dutyChart.crosshair.subNote }}</text>
             <g v-for="(pt, pi) in dutyChart.crosshair.points" :key="'dch-r-' + pt.id">
-              <rect :x="dutyChart.crosshair.boxX + 6" :y="dutyChart.crosshair.boxY + 18.5 + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
-              <text :x="dutyChart.crosshair.boxX + 15" :y="dutyChart.crosshair.boxY + 24.5 + pi * 13.5" font-size="8.8" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
+              <polygon
+                v-if="pt.isDiamond"
+                :points="`${dutyChart.crosshair.boxX + 10},${dutyChart.crosshair.boxY + (dutyChart.crosshair.subNote ? 49 : 36) - 1 + pi * 13.5} ${dutyChart.crosshair.boxX + 14},${dutyChart.crosshair.boxY + (dutyChart.crosshair.subNote ? 49 : 36) + 3 + pi * 13.5} ${dutyChart.crosshair.boxX + 10},${dutyChart.crosshair.boxY + (dutyChart.crosshair.subNote ? 49 : 36) + 7 + pi * 13.5} ${dutyChart.crosshair.boxX + 6},${dutyChart.crosshair.boxY + (dutyChart.crosshair.subNote ? 49 : 36) + 3 + pi * 13.5}`"
+                :fill="pt.color"
+                stroke="#0f172a"
+                stroke-width="0.9"
+              />
+              <rect v-else :x="dutyChart.crosshair.boxX + 7" :y="dutyChart.crosshair.boxY + (dutyChart.crosshair.subNote ? 49 : 36) + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
+              <text :x="dutyChart.crosshair.boxX + 17" :y="dutyChart.crosshair.boxY + (dutyChart.crosshair.subNote ? 49 : 36) + 6 + pi * 13.5" font-size="8.7" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? (pt.isDiamond ? '#14532d' : pt.color) : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
             </g>
           </g>
         </svg>
@@ -2173,8 +2649,10 @@ function exportExplorerPng() {
 
         <div class="pc-legend">
           <span v-for="s in coresOnlyChart.series" :key="s.pk">
-            <i :style="{ background: s.meta.color }"></i>{{ s.meta.short }}
+            <i class="lg-dash-swatch" :style="{ borderColor: s.meta.color }"></i>{{ s.meta.short }}
           </span>
+          <span class="lg-pred-rule">┄ 细虚线=机理预测</span>
+          <span class="lg-meas-rule">◆ 实板实测值 ({{ coresOnlyChart.empDots.length }})</span>
           <span v-if="coresOnlyChart.curX !== null" class="lg-cur">┆ 当前开启 {{ coresOnlyChart.activeCount }} 核</span>
         </div>
 
@@ -2207,39 +2685,65 @@ function exportExplorerPng() {
           />
 
           <g v-for="s in coresOnlyChart.series" :key="'col-' + s.pk">
-            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="2.3" :stroke-dasharray="s.meta.dash || 'none'" />
+            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.65" :stroke-dasharray="s.meta.dash || '4 3'" />
             <circle
               v-for="pt in s.coords"
               :key="s.pk + '-co-' + pt.nc"
               :cx="pt.cx"
               :cy="pt.cy"
-              r="4.2"
-              :fill="s.meta.color"
-              stroke="#ffffff"
-              stroke-width="1.2"
+              r="3.8"
+              fill="#ffffff"
+              :stroke="s.meta.color"
+              stroke-width="1.6"
             />
           </g>
 
           <g v-for="(ed, ei) in coresOnlyChart.empDots" :key="'coed-' + ei">
             <polygon
-              :points="`${ed.cx},${ed.cy - 4.8} ${ed.cx + 4.8},${ed.cy} ${ed.cx},${ed.cy + 4.8} ${ed.cx - 4.8},${ed.cy}`"
+              :points="`${ed.cx},${ed.cy - 7} ${ed.cx + 7},${ed.cy} ${ed.cx},${ed.cy + 7} ${ed.cx - 7},${ed.cy}`"
+              fill="#ffffff"
+              opacity="0.92"
+            />
+            <polygon
+              :points="`${ed.cx},${ed.cy - 5.6} ${ed.cx + 5.6},${ed.cy} ${ed.cx},${ed.cy + 5.6} ${ed.cx - 5.6},${ed.cy}`"
               :fill="ed.color"
               stroke="#0f172a"
-              stroke-width="1"
+              stroke-width="1.4"
             />
           </g>
 
           <g v-if="coresOnlyChart.crosshair" style="pointer-events: none">
-            <line :x1="coresOnlyChart.crosshair.cx" :y1="coresOnlyChart.crosshair.yTop" :x2="coresOnlyChart.crosshair.cx" :y2="coresOnlyChart.crosshair.yBot" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
-            <line :x1="coresOnlyChart.crosshair.xStart" :y1="coresOnlyChart.crosshair.cy" :x2="coresOnlyChart.crosshair.xEnd" :y2="coresOnlyChart.crosshair.cy" :stroke="coresOnlyChart.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
-            <g v-for="pt in coresOnlyChart.crosshair.points" :key="'coch-pt-' + pt.id">
-              <circle :cx="coresOnlyChart.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 4.4 : 3.1" :fill="pt.color" stroke="#ffffff" stroke-width="1" />
-            </g>
-            <rect :x="coresOnlyChart.crosshair.boxX" :y="coresOnlyChart.crosshair.boxY" :width="coresOnlyChart.crosshair.boxW" :height="coresOnlyChart.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
-            <text :x="coresOnlyChart.crosshair.boxX + 6" :y="coresOnlyChart.crosshair.boxY + 13" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ coresOnlyChart.crosshair.xHeader }}</text>
+            <line :x1="coresOnlyChart.crosshair.cx" :y1="coresOnlyChart.crosshair.yTop" :x2="coresOnlyChart.crosshair.cx" :y2="coresOnlyChart.crosshair.yBot" :stroke="coresOnlyChart.crosshair.dataKind === 'measured' ? '#15803d' : '#334155'" stroke-width="1.15" stroke-dasharray="3 2" />
+            <line :x1="coresOnlyChart.crosshair.xStart" :y1="coresOnlyChart.crosshair.cy" :x2="coresOnlyChart.crosshair.xEnd" :y2="coresOnlyChart.crosshair.cy" :stroke="coresOnlyChart.crosshair.dataKind === 'measured' ? '#15803d' : coresOnlyChart.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
+            <circle
+              v-if="coresOnlyChart.crosshair.dataKind === 'measured'"
+              :cx="coresOnlyChart.crosshair.cx"
+              :cy="coresOnlyChart.crosshair.cy"
+              r="9"
+              fill="none"
+              stroke="#15803d"
+              stroke-width="1.7"
+            />
+            <template v-else>
+              <g v-for="pt in coresOnlyChart.crosshair.points" :key="'coch-pt-' + pt.id">
+                <circle :cx="coresOnlyChart.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 4.2 : 3.0" :fill="pt.color" stroke="#ffffff" stroke-width="1" />
+              </g>
+            </template>
+            <rect :x="coresOnlyChart.crosshair.boxX" :y="coresOnlyChart.crosshair.boxY" :width="coresOnlyChart.crosshair.boxW" :height="coresOnlyChart.crosshair.boxH" rx="3" fill="rgba(255,255,255,0.97)" :stroke="coresOnlyChart.crosshair.badgeStroke" stroke-width="1.15" />
+            <rect :x="coresOnlyChart.crosshair.boxX + 5" :y="coresOnlyChart.crosshair.boxY + 4.5" :width="coresOnlyChart.crosshair.boxW - 10" height="15" rx="2.5" :fill="coresOnlyChart.crosshair.badgeFill" :stroke="coresOnlyChart.crosshair.badgeStroke" stroke-width="0.85" />
+            <text :x="coresOnlyChart.crosshair.boxX + 10" :y="coresOnlyChart.crosshair.boxY + 15" font-size="8.6" font-weight="700" :fill="coresOnlyChart.crosshair.badgeText" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ coresOnlyChart.crosshair.statusBadge }}</text>
+            <text :x="coresOnlyChart.crosshair.boxX + 7" :y="coresOnlyChart.crosshair.boxY + 30" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ coresOnlyChart.crosshair.xHeader }}</text>
+            <text v-if="coresOnlyChart.crosshair.subNote" :x="coresOnlyChart.crosshair.boxX + 7" :y="coresOnlyChart.crosshair.boxY + 42.5" font-size="8.2" font-weight="600" fill="#166534" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ coresOnlyChart.crosshair.subNote }}</text>
             <g v-for="(pt, pi) in coresOnlyChart.crosshair.points" :key="'coch-r-' + pt.id">
-              <rect :x="coresOnlyChart.crosshair.boxX + 6" :y="coresOnlyChart.crosshair.boxY + 18.5 + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
-              <text :x="coresOnlyChart.crosshair.boxX + 15" :y="coresOnlyChart.crosshair.boxY + 24.5 + pi * 13.5" font-size="8.8" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
+              <polygon
+                v-if="pt.isDiamond"
+                :points="`${coresOnlyChart.crosshair.boxX + 10},${coresOnlyChart.crosshair.boxY + (coresOnlyChart.crosshair.subNote ? 49 : 36) - 1 + pi * 13.5} ${coresOnlyChart.crosshair.boxX + 14},${coresOnlyChart.crosshair.boxY + (coresOnlyChart.crosshair.subNote ? 49 : 36) + 3 + pi * 13.5} ${coresOnlyChart.crosshair.boxX + 10},${coresOnlyChart.crosshair.boxY + (coresOnlyChart.crosshair.subNote ? 49 : 36) + 7 + pi * 13.5} ${coresOnlyChart.crosshair.boxX + 6},${coresOnlyChart.crosshair.boxY + (coresOnlyChart.crosshair.subNote ? 49 : 36) + 3 + pi * 13.5}`"
+                :fill="pt.color"
+                stroke="#0f172a"
+                stroke-width="0.9"
+              />
+              <rect v-else :x="coresOnlyChart.crosshair.boxX + 7" :y="coresOnlyChart.crosshair.boxY + (coresOnlyChart.crosshair.subNote ? 49 : 36) + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
+              <text :x="coresOnlyChart.crosshair.boxX + 17" :y="coresOnlyChart.crosshair.boxY + (coresOnlyChart.crosshair.subNote ? 49 : 36) + 6 + pi * 13.5" font-size="8.7" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? (pt.isDiamond ? '#14532d' : pt.color) : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
             </g>
           </g>
         </svg>
@@ -2278,7 +2782,9 @@ function exportExplorerPng() {
           <span v-for="pk in modeOnlyChart.prims" :key="'mlg-' + pk">
             <i :style="{ background: PRIM_META[pk].color }"></i>{{ PRIM_META[pk].short }}
           </span>
-          <span>★ 金色边框 = 该干扰类型首选模式</span>
+          <span class="lg-pred-rule">■ 柱形=机理预测</span>
+          <span class="lg-meas-rule">◆ 实板实测值 ({{ modeOnlyChart.empDots.length }})</span>
+          <span>★ 金色边框=首选模式</span>
         </div>
 
         <svg
@@ -2334,13 +2840,46 @@ function exportExplorerPng() {
             </g>
           </g>
 
+          <g v-for="(ed, ei) in modeOnlyChart.empDots" :key="'moed-' + ei">
+            <polygon
+              :points="`${ed.cx},${ed.cy - 7} ${ed.cx + 7},${ed.cy} ${ed.cx},${ed.cy + 7} ${ed.cx - 7},${ed.cy}`"
+              fill="#ffffff"
+              opacity="0.92"
+            />
+            <polygon
+              :points="`${ed.cx},${ed.cy - 5.6} ${ed.cx + 5.6},${ed.cy} ${ed.cx},${ed.cy + 5.6} ${ed.cx - 5.6},${ed.cy}`"
+              :fill="ed.color"
+              stroke="#0f172a"
+              stroke-width="1.4"
+            />
+          </g>
+
           <g v-if="modeOnlyChart.crosshair" style="pointer-events: none">
-            <line :x1="modeOnlyChart.crosshair.cx" :y1="modeOnlyChart.crosshair.yTop" :x2="modeOnlyChart.crosshair.cx" :y2="modeOnlyChart.crosshair.yBot" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
-            <rect :x="modeOnlyChart.crosshair.boxX" :y="modeOnlyChart.crosshair.boxY" :width="modeOnlyChart.crosshair.boxW" :height="modeOnlyChart.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
-            <text :x="modeOnlyChart.crosshair.boxX + 6" :y="modeOnlyChart.crosshair.boxY + 13" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ modeOnlyChart.crosshair.xHeader }}</text>
+            <line :x1="modeOnlyChart.crosshair.cx" :y1="modeOnlyChart.crosshair.yTop" :x2="modeOnlyChart.crosshair.cx" :y2="modeOnlyChart.crosshair.yBot" :stroke="modeOnlyChart.crosshair.dataKind === 'measured' ? '#15803d' : '#334155'" stroke-width="1.15" stroke-dasharray="3 2" />
+            <circle
+              v-if="modeOnlyChart.crosshair.dataKind === 'measured'"
+              :cx="modeOnlyChart.crosshair.cx"
+              :cy="modeOnlyChart.crosshair.cy"
+              r="9"
+              fill="none"
+              stroke="#15803d"
+              stroke-width="1.7"
+            />
+            <rect :x="modeOnlyChart.crosshair.boxX" :y="modeOnlyChart.crosshair.boxY" :width="modeOnlyChart.crosshair.boxW" :height="modeOnlyChart.crosshair.boxH" rx="3" fill="rgba(255,255,255,0.97)" :stroke="modeOnlyChart.crosshair.badgeStroke" stroke-width="1.15" />
+            <rect :x="modeOnlyChart.crosshair.boxX + 5" :y="modeOnlyChart.crosshair.boxY + 4.5" :width="modeOnlyChart.crosshair.boxW - 10" height="15" rx="2.5" :fill="modeOnlyChart.crosshair.badgeFill" :stroke="modeOnlyChart.crosshair.badgeStroke" stroke-width="0.85" />
+            <text :x="modeOnlyChart.crosshair.boxX + 10" :y="modeOnlyChart.crosshair.boxY + 15" font-size="8.6" font-weight="700" :fill="modeOnlyChart.crosshair.badgeText" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ modeOnlyChart.crosshair.statusBadge }}</text>
+            <text :x="modeOnlyChart.crosshair.boxX + 7" :y="modeOnlyChart.crosshair.boxY + 30" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ modeOnlyChart.crosshair.xHeader }}</text>
+            <text v-if="modeOnlyChart.crosshair.subNote" :x="modeOnlyChart.crosshair.boxX + 7" :y="modeOnlyChart.crosshair.boxY + 42.5" font-size="8.2" font-weight="600" fill="#166534" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ modeOnlyChart.crosshair.subNote }}</text>
             <g v-for="(pt, pi) in modeOnlyChart.crosshair.points" :key="'moch-r-' + pt.id">
-              <rect :x="modeOnlyChart.crosshair.boxX + 6" :y="modeOnlyChart.crosshair.boxY + 18.5 + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
-              <text :x="modeOnlyChart.crosshair.boxX + 15" :y="modeOnlyChart.crosshair.boxY + 24.5 + pi * 13.5" font-size="8.8" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
+              <polygon
+                v-if="pt.isDiamond"
+                :points="`${modeOnlyChart.crosshair.boxX + 10},${modeOnlyChart.crosshair.boxY + (modeOnlyChart.crosshair.subNote ? 49 : 36) - 1 + pi * 13.5} ${modeOnlyChart.crosshair.boxX + 14},${modeOnlyChart.crosshair.boxY + (modeOnlyChart.crosshair.subNote ? 49 : 36) + 3 + pi * 13.5} ${modeOnlyChart.crosshair.boxX + 10},${modeOnlyChart.crosshair.boxY + (modeOnlyChart.crosshair.subNote ? 49 : 36) + 7 + pi * 13.5} ${modeOnlyChart.crosshair.boxX + 6},${modeOnlyChart.crosshair.boxY + (modeOnlyChart.crosshair.subNote ? 49 : 36) + 3 + pi * 13.5}`"
+                :fill="pt.color"
+                stroke="#0f172a"
+                stroke-width="0.9"
+              />
+              <rect v-else :x="modeOnlyChart.crosshair.boxX + 7" :y="modeOnlyChart.crosshair.boxY + (modeOnlyChart.crosshair.subNote ? 49 : 36) + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
+              <text :x="modeOnlyChart.crosshair.boxX + 17" :y="modeOnlyChart.crosshair.boxY + (modeOnlyChart.crosshair.subNote ? 49 : 36) + 6 + pi * 13.5" font-size="8.7" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? (pt.isDiamond ? '#14532d' : pt.color) : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
             </g>
           </g>
         </svg>
@@ -2385,8 +2924,16 @@ function exportExplorerPng() {
             <text :x="xt.x" :y="strideChart.H - 11" text-anchor="middle" font-size="8.5" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
           </g>
           <g v-for="s in strideChart.series" :key="'qsl-' + s.pk">
-            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.9" :stroke-dasharray="s.meta.dash || 'none'" />
+            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.5" :stroke-dasharray="s.meta.dash || '4 3'" />
           </g>
+          <polygon
+            v-for="(ed, ei) in strideChart.empDots"
+            :key="'qsed-' + ei"
+            :points="`${ed.cx},${ed.cy - 4.8} ${ed.cx + 4.8},${ed.cy} ${ed.cx},${ed.cy + 4.8} ${ed.cx - 4.8},${ed.cy}`"
+            :fill="ed.color"
+            stroke="#0f172a"
+            stroke-width="1.1"
+          />
         </svg>
       </div>
 
@@ -2427,8 +2974,16 @@ function exportExplorerPng() {
             <text :x="xt.x" :y="wsChart.H - 11" text-anchor="middle" font-size="8.5" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
           </g>
           <g v-for="s in wsChart.series" :key="'qwl-' + s.pk">
-            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.9" :stroke-dasharray="s.meta.dash || 'none'" />
+            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.5" :stroke-dasharray="s.meta.dash || '4 3'" />
           </g>
+          <polygon
+            v-for="(ed, ei) in wsChart.empDots"
+            :key="'qwed-' + ei"
+            :points="`${ed.cx},${ed.cy - 4.8} ${ed.cx + 4.8},${ed.cy} ${ed.cx},${ed.cy + 4.8} ${ed.cx - 4.8},${ed.cy}`"
+            :fill="ed.color"
+            stroke="#0f172a"
+            stroke-width="1.1"
+          />
         </svg>
       </div>
 
@@ -2469,8 +3024,16 @@ function exportExplorerPng() {
             <text :x="xt.x" :y="dutyChart.H - 11" text-anchor="middle" font-size="8.5" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
           </g>
           <g v-for="s in dutyChart.series" :key="'qdl-' + s.pk">
-            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.9" :stroke-dasharray="s.meta.dash || 'none'" />
+            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.5" :stroke-dasharray="s.meta.dash || '4 3'" />
           </g>
+          <polygon
+            v-for="(ed, ei) in dutyChart.empDots"
+            :key="'qded-' + ei"
+            :points="`${ed.cx},${ed.cy - 4.8} ${ed.cx + 4.8},${ed.cy} ${ed.cx},${ed.cy + 4.8} ${ed.cx - 4.8},${ed.cy}`"
+            :fill="ed.color"
+            stroke="#0f172a"
+            stroke-width="1.1"
+          />
         </svg>
       </div>
 
@@ -2507,7 +3070,7 @@ function exportExplorerPng() {
             <text :x="ct.x" :y="coresAndModeChart.H - 11" text-anchor="middle" font-size="8.8" font-weight="700" fill="#1e293b" font-family="Consolas, monospace">{{ ct.label }}</text>
           </g>
           <g v-for="s in coresAndModeChart.coreSeries" :key="'qcsl-' + s.pk">
-            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.9" />
+            <path :d="s.path" fill="none" :stroke="s.meta.color" stroke-width="1.5" :stroke-dasharray="s.meta.dash || '4 3'" />
           </g>
           <g v-for="mb in coresAndModeChart.modeBars" :key="'qmb-' + mb.key">
             <text :x="mb.labelX" :y="coresAndModeChart.H - 11" text-anchor="middle" font-size="8.5" fill="#1e293b" font-weight="700" font-family="Consolas, monospace">{{ mb.label }}</text>
@@ -2850,6 +3413,30 @@ function exportExplorerPng() {
   border-radius: 2px;
   margin-right: 4px;
   vertical-align: middle;
+}
+.pc-legend i.lg-dash-swatch {
+  width: 16px;
+  height: 0;
+  border-radius: 0;
+  border-top: 2px dashed #334155;
+  background: transparent !important;
+  margin-right: 5px;
+}
+.lg-pred-rule {
+  color: #475569;
+  font-weight: 700;
+  background: #f1f5f9;
+  border: 1px dashed #94a3b8;
+  padding: 0 6px;
+  border-radius: 3px;
+}
+.lg-meas-rule {
+  color: #14532d;
+  font-weight: 700;
+  background: #dcfce7;
+  border: 1px solid #86efac;
+  padding: 0 6px;
+  border-radius: 3px;
 }
 .lg-band {
   color: #065f46;
