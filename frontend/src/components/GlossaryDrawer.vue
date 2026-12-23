@@ -90,6 +90,7 @@ watch(
   () => props.open,
   async (isOpen) => {
     if (isOpen) {
+      stopActiveLocate()
       selectionHit.value = null
       refreshPageScan()
       if (!openedBySelection.value) {
@@ -108,6 +109,7 @@ watch(
 watch(
   () => route.fullPath,
   async () => {
+    stopActiveLocate()
     if (props.open) {
       await nextTick()
       window.setTimeout(() => refreshPageScan(), 150)
@@ -166,11 +168,18 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 function handleKeydown(ev: KeyboardEvent) {
-  // Esc 关闭抽屉
-  if (ev.key === 'Escape' && props.open) {
-    ev.preventDefault()
-    emit('update:open', false)
-    return
+  // Esc 关闭定位追光框或关闭抽屉
+  if (ev.key === 'Escape') {
+    if (locateSession.value) {
+      ev.preventDefault()
+      stopActiveLocate()
+      return
+    }
+    if (props.open) {
+      ev.preventDefault()
+      emit('update:open', false)
+      return
+    }
   }
 
   // 全局组合快捷键：Alt + D (Dictionary) 或 Ctrl + /
@@ -211,66 +220,247 @@ function handleDocumentMouseUp(ev: MouseEvent) {
   selectionHit.value = { entry: hit, x, y }
 }
 
-let lastFlashedEl: HTMLElement | null = null
-let flashTimer: number | null = null
+interface LocateTargetHit {
+  el: Element
+  matchedToken: string
+  viaAttr: boolean
+}
 
-/**
- * 在当前主界面中定位并高亮闪烁包含该术语的元素
- */
-function locateTermOnPage(entry: GlossaryEntry) {
+const locateSession = ref<{
+  entry: GlossaryEntry
+  targets: LocateTargetHit[]
+  currentIndex: number
+} | null>(null)
+
+const spotlightRect = ref<{
+  top: number
+  left: number
+  width: number
+  height: number
+  tagAbove: boolean
+  visible: boolean
+} | null>(null)
+
+const locatePulseKey = ref(0)
+let trackRafId: number | null = null
+
+function isElementVisiblyRendered(el: Element): boolean {
+  if (el.closest('.glossary-drawer-wrap') || el.closest('.glossary-locator-hud')) return false
+  const rect = el.getBoundingClientRect()
+  if (rect.width < 2 || rect.height < 2) return false
+  const st = window.getComputedStyle(el)
+  if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false
+  return true
+}
+
+function syncSpotlightPosition() {
+  const sess = locateSession.value
+  if (!sess || !sess.targets.length) {
+    spotlightRect.value = null
+    return
+  }
+  const cur = sess.targets[sess.currentIndex]
+  if (!cur || !document.body.contains(cur.el)) {
+    spotlightRect.value = null
+    return
+  }
+  const r = cur.el.getBoundingClientRect()
+  const padX = 6
+  const padY = 4
+  const top = r.top - padY
+  const left = r.left - padX
+  const width = Math.max(24, r.width + padX * 2)
+  const height = Math.max(20, r.height + padY * 2)
+  const visible =
+    r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth
+  spotlightRect.value = {
+    top,
+    left,
+    width,
+    height,
+    tagAbove: top > 38,
+    visible,
+  }
+}
+
+function scheduleSpotlightSync() {
+  if (trackRafId !== null) cancelAnimationFrame(trackRafId)
+  trackRafId = requestAnimationFrame(() => {
+    trackRafId = null
+    syncSpotlightPosition()
+  })
+}
+
+function stopActiveLocate() {
+  locateSession.value = null
+  spotlightRect.value = null
+  if (trackRafId !== null) {
+    cancelAnimationFrame(trackRafId)
+    trackRafId = null
+  }
+}
+
+function tokenMatchesText(text: string, token: string): boolean {
+  const tk = token.trim()
+  if (!tk) return false
+  if (/^[a-z0-9_]+$/i.test(tk) && tk.length <= 4) {
+    const esc = tk.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp(`\\b${esc}\\b`, 'i').test(text)
+  }
+  return text.toLowerCase().includes(tk.toLowerCase())
+}
+
+function collectTermTargetsOnPage(entry: GlossaryEntry): LocateTargetHit[] {
   const hit = pageHitMap.value.get(entry.id)
-  const tokens = hit?.matchedTokens?.length
+  const rawTokens = hit?.matchedTokens?.length
     ? hit.matchedTokens
     : [entry.term.split('（')[0].trim(), ...entry.aliases]
+  const tokens = Array.from(new Set(rawTokens.map((t) => t.trim()).filter((t) => t.length >= 2)))
 
   const ws = (document.querySelector('.rvs-workspace') as HTMLElement | null) || document.body
-  const candidates = Array.from(
-    ws.querySelectorAll('h1, h2, h3, h4, th, td, label, strong, button, span, code, p, div'),
-  ) as HTMLElement[]
+  const selector =
+    'h1, h2, h3, h4, th, td, dt, dd, label, strong, b, em, code, button, a, small, span, p, li, summary, text, tspan, div'
+  const nodes = Array.from(ws.querySelectorAll(selector))
 
-  let bestEl: HTMLElement | null = null
-  let bestLen = Number.POSITIVE_INFINITY
+  const rawMatches: Array<LocateTargetHit & { textLen: number }> = []
 
-  for (const tok of tokens) {
-    const needle = tok.toLowerCase()
-    if (!needle) continue
-    for (const el of candidates) {
-      if (el.closest('.glossary-drawer-wrap') || el.offsetParent === null) continue
-      const txt = (el.innerText || '').trim()
-      if (!txt || txt.length > 260) continue
-      if (txt.toLowerCase().includes(needle) && txt.length < bestLen) {
-        bestEl = el
-        bestLen = txt.length
+  for (const el of nodes) {
+    if (!isElementVisiblyRendered(el)) continue
+    const isSvgText = el.tagName.toLowerCase() === 'text' || el.tagName.toLowerCase() === 'tspan'
+    if (isSvgText && el.tagName.toLowerCase() === 'text' && el.querySelector('tspan')) {
+      // 若 SVG text 含子 tspan，由更精确的子节点或自身匹配
+    }
+    const rawTxt = isSvgText
+      ? (el.textContent || '').trim()
+      : ((el as HTMLElement).innerText || el.textContent || '').trim()
+    if (!rawTxt || rawTxt.length > 180) continue
+    // 跳过包含大量块级子元素的宽泛外层 div，确保框在紧凑词组本身
+    if (el.tagName.toLowerCase() === 'div' && el.children.length > 3) continue
+
+    for (const tok of tokens) {
+      if (tokenMatchesText(rawTxt, tok)) {
+        rawMatches.push({ el, matchedToken: tok, viaAttr: false, textLen: rawTxt.length })
+        break
       }
     }
-    if (bestEl) break
   }
 
-  if (bestEl) {
-    if (lastFlashedEl) {
-      lastFlashedEl.classList.remove('glossary-locate-flash')
+  // 若正文与 SVG 均未命中（例如词条来自按钮 title 或悬停说明胶囊 data-hover-tip），回退匹配携带该属性的可见控件
+  if (rawMatches.length === 0) {
+    const attrNodes = Array.from(
+      ws.querySelectorAll('[data-hover-tip], [title], input[placeholder], textarea[placeholder]'),
+    )
+    for (const el of attrNodes) {
+      if (!isElementVisiblyRendered(el)) continue
+      const combined = [
+        el.getAttribute('data-hover-tip') || '',
+        el.getAttribute('title') || '',
+        el.getAttribute('placeholder') || '',
+      ]
+        .join(' ')
+        .toLowerCase()
+      for (const tok of tokens) {
+        if (tokenMatchesText(combined, tok)) {
+          rawMatches.push({ el, matchedToken: tok, viaAttr: true, textLen: combined.length })
+          break
+        }
+      }
     }
-    if (flashTimer !== null) {
-      window.clearTimeout(flashTimer)
+  }
+
+  // 过滤祖先/后代重复命中：若父元素与子元素同时命中，仅保留最紧凑的内层子元素
+  const filtered = rawMatches.filter(
+    (cand, i) =>
+      !rawMatches.some(
+        (other, j) =>
+          i !== j &&
+          cand.el !== other.el &&
+          cand.el.contains(other.el),
+      ),
+  )
+
+  // 按页面从上到下、从左到右阅读顺序排列，并去重相同坐标重叠节点
+  filtered.sort((a, b) => {
+    const ra = a.el.getBoundingClientRect()
+    const rb = b.el.getBoundingClientRect()
+    if (Math.abs(ra.top - rb.top) > 8) return ra.top - rb.top
+    return ra.left - rb.left
+  })
+
+  const deduped: LocateTargetHit[] = []
+  for (const item of filtered) {
+    const r = item.el.getBoundingClientRect()
+    const dup = deduped.some((prev) => {
+      const pr = prev.el.getBoundingClientRect()
+      return Math.abs(pr.top - r.top) < 4 && Math.abs(pr.left - r.left) < 6
+    })
+    if (!dup) {
+      deduped.push({ el: item.el, matchedToken: item.matchedToken, viaAttr: item.viaAttr })
     }
-    bestEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    bestEl.classList.add('glossary-locate-flash')
-    lastFlashedEl = bestEl
-    flashTimer = window.setTimeout(() => {
-      bestEl?.classList.remove('glossary-locate-flash')
-    }, 2000)
+  }
+  return deduped
+}
+
+function focusLocateIndex(idx: number) {
+  const sess = locateSession.value
+  if (!sess || !sess.targets.length) return
+  const total = sess.targets.length
+  const nextIdx = ((idx % total) + total) % total
+  sess.currentIndex = nextIdx
+  locatePulseKey.value += 1
+  const target = sess.targets[nextIdx]
+  target.el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+  syncSpotlightPosition()
+  // 平滑滚动过程中连续同步多次追光框位置，确保滚动停稳后零偏移
+  for (const delay of [80, 180, 320, 480]) {
+    window.setTimeout(() => syncSpotlightPosition(), delay)
+  }
+}
+
+/**
+ * 在当前主界面中定位并叠加高对比脉冲追光框（自动收起右侧遮挡抽屉，支持多处切换与一键返回词典）
+ */
+function locateTermOnPage(entry: GlossaryEntry) {
+  highlightedId.value = entry.id
+  const targets = collectTermTargetsOnPage(entry)
+  if (targets.length === 0) return
+
+  // 先关闭右侧 445px 全高词典抽屉与灰色遮罩，避免遮挡右侧图表/表格中的目标词
+  emit('update:open', false)
+
+  nextTick(() => {
+    locateSession.value = {
+      entry,
+      targets,
+      currentIndex: 0,
+    }
+    focusLocateIndex(0)
+  })
+}
+
+function reopenDrawerFromLocator() {
+  const entry = locateSession.value?.entry
+  stopActiveLocate()
+  if (entry) {
+    openForEntry(entry)
+  } else {
+    emit('update:open', true)
   }
 }
 
 onMounted(() => {
   document.addEventListener('mouseup', handleDocumentMouseUp)
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('scroll', scheduleSpotlightSync, true)
+  window.addEventListener('resize', scheduleSpotlightSync)
 })
 
 onUnmounted(() => {
   document.removeEventListener('mouseup', handleDocumentMouseUp)
   window.removeEventListener('keydown', handleKeydown)
-  if (flashTimer !== null) window.clearTimeout(flashTimer)
+  window.removeEventListener('scroll', scheduleSpotlightSync, true)
+  window.removeEventListener('resize', scheduleSpotlightSync)
+  stopActiveLocate()
 })
 
 defineExpose({
@@ -423,6 +613,78 @@ defineExpose({
         </div>
       </aside>
     </div>
+
+    <!-- 点击「定位本页」后的非遮挡高对比脉冲追光框 + 指示标签 + 底部浮动切换条 -->
+    <template v-if="locateSession && !open">
+      <div
+        v-if="spotlightRect && spotlightRect.visible"
+        :key="'sp-' + locatePulseKey"
+        class="glossary-spotlight-ring"
+        :style="{
+          top: `${spotlightRect.top}px`,
+          left: `${spotlightRect.left}px`,
+          width: `${spotlightRect.width}px`,
+          height: `${spotlightRect.height}px`,
+        }"
+      >
+        <span
+          class="gsr-callout-tag"
+          :class="spotlightRect.tagAbove ? 'above' : 'below'"
+        >
+          📍 {{ locateSession.targets[locateSession.currentIndex]?.matchedToken }}
+          <template v-if="locateSession.targets[locateSession.currentIndex]?.viaAttr">
+            (悬停说明)
+          </template>
+          · {{ locateSession.currentIndex + 1 }}/{{ locateSession.targets.length }}
+        </span>
+      </div>
+
+      <div class="glossary-locator-hud">
+        <div class="glh-info">
+          <span class="glh-badge">词条定位</span>
+          <strong>{{ locateSession.entry.term.split('（')[0] }}</strong>
+          <span class="glh-count">
+            第 {{ locateSession.currentIndex + 1 }} / {{ locateSession.targets.length }} 处
+          </span>
+        </div>
+        <div class="glh-actions">
+          <template v-if="locateSession.targets.length > 1">
+            <button
+              type="button"
+              class="glh-btn"
+              title="跳转到页面上一处出现位置"
+              @click="focusLocateIndex(locateSession.currentIndex - 1)"
+            >
+              ◀ 上一处
+            </button>
+            <button
+              type="button"
+              class="glh-btn primary"
+              title="跳转到页面下一处出现位置"
+              @click="focusLocateIndex(locateSession.currentIndex + 1)"
+            >
+              下一处 ▶
+            </button>
+          </template>
+          <button
+            type="button"
+            class="glh-btn"
+            title="重新展开术语词典抽屉"
+            @click="reopenDrawerFromLocator"
+          >
+            返回词典
+          </button>
+          <button
+            type="button"
+            class="glh-close"
+            title="关闭定位高亮 (Esc)"
+            @click="stopActiveLocate"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -751,5 +1013,150 @@ defineExpose({
 .gdi-note span {
   font-weight: 700;
   color: var(--rvs-accent);
+}
+
+/* ===== 定位本页：高对比琥珀金脉冲追光框 + 指示标签 + 底部轻量导航条 ===== */
+@keyframes glossarySpotlightPulse {
+  0% {
+    transform: scale(1.08);
+    box-shadow:
+      0 0 0 0 rgba(217, 119, 6, 0.58),
+      0 0 0 5px rgba(251, 191, 36, 0.28);
+  }
+  55% {
+    transform: scale(1);
+    box-shadow:
+      0 0 0 8px rgba(217, 119, 6, 0),
+      0 0 0 4px rgba(251, 191, 36, 0.34);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow:
+      0 0 0 0 rgba(217, 119, 6, 0),
+      0 0 0 4px rgba(251, 191, 36, 0.28);
+  }
+}
+
+.glossary-spotlight-ring {
+  position: fixed;
+  z-index: 3300;
+  pointer-events: none;
+  border: 2.5px solid #d97706;
+  border-radius: 5px;
+  background: rgba(254, 243, 199, 0.26);
+  box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.28);
+  animation: glossarySpotlightPulse 0.95s ease-out 2;
+}
+
+.gsr-callout-tag {
+  position: absolute;
+  left: -2px;
+  white-space: nowrap;
+  background: #b45309;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  padding: 2px 8px;
+  border-radius: 3px;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.22);
+}
+
+.gsr-callout-tag.above {
+  bottom: calc(100% + 5px);
+}
+
+.gsr-callout-tag.below {
+  top: calc(100% + 5px);
+}
+
+.glossary-locator-hud {
+  position: fixed;
+  right: 20px;
+  bottom: 18px;
+  z-index: 3350;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1px solid #475569;
+  border-left: 4px solid #f59e0b;
+  border-radius: 6px;
+  padding: 8px 12px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28);
+}
+
+.glh-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+}
+
+.glh-badge {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.glh-info strong {
+  color: #ffffff;
+  font-size: 12.5px;
+}
+
+.glh-count {
+  color: #cbd5e1;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 11.5px;
+}
+
+.glh-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.glh-btn {
+  background: #334155;
+  color: #f1f5f9;
+  border: 1px solid #475569;
+  border-radius: 4px;
+  padding: 3.5px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.glh-btn:hover {
+  background: #475569;
+}
+
+.glh-btn.primary {
+  background: #d97706;
+  border-color: #f59e0b;
+  color: #ffffff;
+}
+
+.glh-btn.primary:hover {
+  background: #b45309;
+}
+
+.glh-close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 14px;
+  cursor: pointer;
+  padding: 2px 5px;
+}
+
+.glh-close:hover {
+  color: #ffffff;
 }
 </style>
