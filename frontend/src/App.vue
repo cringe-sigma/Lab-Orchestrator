@@ -151,7 +151,7 @@ interface NavSubLink {
 interface NavPrimaryItem {
   id: string
   label: string
-  icon: 'hub' | 'batch' | 'search' | 'arch' | 'chart' | 'board' | 'more'
+  icon: 'hub' | 'batch' | 'search' | 'multiboard' | 'arch' | 'chart' | 'board' | 'more'
   to: any
   summary: string
   match: () => boolean
@@ -189,8 +189,16 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
     label: '最坏干扰搜索',
     icon: 'search',
     to: { path: '/contention', query: { tab: 'autotune' } },
-    summary: '管理 C 测试程序库，自动搜索产生最大延时的多核干扰组合',
+    summary: '单板内管理 C 测试程序库，自动搜索产生最大延时的多核干扰组合',
     match: () => route.path === '/contention' && route.query.tab === 'autotune',
+  },
+  {
+    id: 'multiboard',
+    label: '多板协同测试',
+    icon: 'multiboard',
+    to: { path: '/contention', query: { tab: 'multiboard' } },
+    summary: '最高层跨板分布式系统测试：将多块单板多核节点串联为流水线/DAG，评估端到端总时延',
+    match: () => route.path === '/contention' && route.query.tab === 'multiboard',
   },
   {
     id: 'arch',
@@ -225,13 +233,13 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
   },
   {
     id: 'results',
-    label: '结果与多板',
+    label: '测试结果与数据',
     icon: 'chart',
     to: { path: '/contention', query: { tab: 'analytics', layer: 'wcet_timing' } },
-    summary: '执行耗时分布、PMU 性能计数、历史数据图表与多板协同测试',
+    summary: '查看执行耗时分布、PMU 硬件性能计数图表与全部历史实验数据',
     match: () =>
       route.path === '/contention' &&
-      ['analytics', 'workbook', 'multiboard'].includes(String(route.query.tab || '')),
+      ['analytics', 'workbook'].includes(String(route.query.tab || '')),
     children: [
       {
         id: 'analytics',
@@ -256,12 +264,6 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
         label: '历史数据与图表',
         to: { path: '/contention', query: { tab: 'workbook' } },
         match: () => route.path === '/contention' && route.query.tab === 'workbook',
-      },
-      {
-        id: 'multiboard',
-        label: '多板协同测试',
-        to: { path: '/contention', query: { tab: 'multiboard' } },
-        match: () => route.path === '/contention' && route.query.tab === 'multiboard',
       },
     ],
   },
@@ -642,14 +644,23 @@ const activeBreadcrumb = computed(() => {
                     <line x1="16.2" y1="16.2" x2="21" y2="21" />
                   </svg>
 
-                  <!-- 4. 程序与拓扑：极简代码尖括号图标 -->
+                  <!-- 4. 多板协同测试：极简跨节点分布式拓扑图标 -->
+                  <svg v-else-if="it.icon === 'multiboard'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2.5" y="4" width="6.5" height="5.5" rx="1.2" />
+                    <rect x="2.5" y="14.5" width="6.5" height="5.5" rx="1.2" />
+                    <rect x="15" y="9.2" width="6.5" height="5.5" rx="1.2" />
+                    <path d="M9 6.8 H12 V12 H15" />
+                    <path d="M9 17.2 H12 V12" />
+                  </svg>
+
+                  <!-- 5. 程序与拓扑：极简代码尖括号图标 -->
                   <svg v-else-if="it.icon === 'arch'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="8 7 3 12 8 17" />
                     <polyline points="16 7 21 12 16 17" />
                     <line x1="13.5" y1="5" x2="10.5" y2="19" />
                   </svg>
 
-                  <!-- 5. 结果与多板：极简三柱统计图标 -->
+                  <!-- 6. 测试结果与数据：极简三柱统计图标 -->
                   <svg v-else-if="it.icon === 'chart'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <line x1="6" y1="20" x2="6" y2="13" />
                     <line x1="12" y1="20" x2="12" y2="5" />
