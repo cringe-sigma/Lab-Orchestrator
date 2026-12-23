@@ -469,46 +469,139 @@ function selectPathNode(node: 'schemes' | 'victim' | 'cores' | 'timing') {
 
 function handleApplyVisualScheme(schemeKey: string) {
   const llc = boardLlcKb.value || 1024
-  if (schemeKey === 'hetero_triad') {
-    handleApplyFramework('mucotest')
-  } else if (schemeKey === 'single_llc') {
+  if (schemeKey === 'paired_3phase') {
     rounds.value = 6
-    interferers.value.forEach((ic, idx) => {
-      ic.source_mode = 'synthetic'
-      if (idx === 0) {
-        ic.enabled = true
+    interferers.value.forEach((ic) => {
+      ic.enabled = true
+      if (ic.primitive === 'real_prog' || ic.primitive === 'shell_cmd') {
+        ic.source_mode = 'synthetic'
         ic.primitive = 'cache'
         ic.working_set_kb = llc
         ic.stride_bytes = 64
         ic.access_mode = 'write'
         ic.duty_pct = 100
-      } else {
-        ic.enabled = false
       }
     })
-    schemeNameLock.value = null
-    appliedTuneToast.value = `✓ 已选方案：单核共享缓存写入 (${llc}KiB 独核隔离压测)`
-  } else if (schemeKey === 'dram_row_storm') {
-    handleApplyFramework('polyrhythm')
-  } else if (schemeKey === 'tlb_page_walk') {
+    schemeNameLock.value = { name: `${victimShortDisplay.value} · 三阶段配对基准测试`, sig: currentConfigIntentSig.value }
+    runName.value = `${victimShortDisplay.value} · 三阶段配对基准测试`
+    appliedTuneToast.value = '✓ 已选方案：三阶段配对基准方案（单核基线 → 同步开销校准 → 多核并发 → 净延时）'
+  } else if (schemeKey === 'channel_isolation') {
+    rounds.value = 6
+    interferers.value.forEach((ic, idx) => {
+      ic.source_mode = 'synthetic'
+      ic.enabled = idx === 0
+      ic.primitive = 'cache'
+      ic.working_set_kb = llc
+      ic.stride_bytes = 64
+      ic.access_mode = 'write'
+      ic.duty_pct = 100
+    })
+    schemeNameLock.value = { name: `${victimShortDisplay.value} · 逐通道单独排查 (4步)`, sig: currentConfigIntentSig.value }
+    runName.value = `${victimShortDisplay.value} · 逐通道单独排查 (4步)`
+    appliedTuneToast.value = '✓ 已选方案：逐通道单独排查方案（缓存 → 主存 → DRAM跨行 → TLB页表，共4步顺序排查）'
+  } else if (schemeKey === 'core_scaling') {
+    rounds.value = 6
+    interferers.value.forEach((ic, idx) => {
+      ic.enabled = idx === 0
+    })
+    schemeNameLock.value = { name: `${victimShortDisplay.value} · 干扰核数递增 (1→3核)`, sig: currentConfigIntentSig.value }
+    runName.value = `${victimShortDisplay.value} · 干扰核数递增 (1→3核)`
+    appliedTuneToast.value = '✓ 已选方案：干扰核数递增方案（按 +1核 → +2核 → +3核 阶梯顺序加压）'
+  } else if (schemeKey === 'duty_sweep') {
     rounds.value = 6
     interferers.value.forEach((ic) => {
       ic.enabled = true
       ic.source_mode = 'synthetic'
-      ic.primitive = 'tlb'
-      ic.working_set_kb = Math.max(2048, llc * 2)
-      ic.stride_bytes = 4096
-      ic.access_mode = 'read_write'
-      ic.duty_pct = 100
+      ic.primitive = 'tim_duty_mixer'
+      ic.working_set_kb = llc * 2
+      ic.stride_bytes = 64
+      ic.access_mode = 'write'
+      ic.duty_pct = 25
     })
-    schemeNameLock.value = null
-    appliedTuneToast.value = '✓ 已选方案：TLB 跨页表访问干扰 (4096B 页面步长 · 512~1024 页)'
-  } else if (schemeKey === 'duty_coherency') {
-    handleApplyFramework('tim')
-  } else if (schemeKey === 'ptr_chase_tail') {
+    schemeNameLock.value = { name: `${victimShortDisplay.value} · 占空比梯度加压 (25%→100%)`, sig: currentConfigIntentSig.value }
+    runName.value = `${victimShortDisplay.value} · 占空比梯度加压 (25%→100%)`
+    appliedTuneToast.value = '✓ 已选方案：占空比梯度加压方案（按 25% → 50% → 75% → 100% 顺序步进加压）'
+  } else if (schemeKey === 'hetero_parallel') {
+    collectPmu.value = true
+    handleApplyFramework('mucotest')
+  } else if (schemeKey === 'steady_loop') {
     handleApplyFramework('slow_steady')
-  } else if (schemeKey === 'real_corun') {
+    rounds.value = 12
+    appliedTuneToast.value = '✓ 已选方案：多轮循环稳态统计方案（预热轮 + 12轮单核⇄并发交替循环 + P95收敛检验）'
+  } else if (schemeKey === 'real_corun_verify') {
     handleApplyFramework('real_corun')
+  }
+}
+
+function handleLaunchSequenceScheme(schemeKey: string) {
+  const llc = boardLlcKb.value || 1024
+  const baseIfs = interferers.value.map((c) => ({ ...c }))
+  const mkStep = (idx: number, label: string, mutator: (list: CoreInterfererSpec[]) => void): BatchQueuedConfig => {
+    const cloned = baseIfs.map((c) => ({ ...c }))
+    mutator(cloned)
+    return {
+      id: `seq_${schemeKey}_${Date.now()}_${idx}`,
+      label,
+      source_tag: 'SCHEME_SEQ',
+      interferers: cloned,
+    }
+  }
+
+  let seq: BatchQueuedConfig[] = []
+  if (schemeKey === 'channel_isolation') {
+    const chs = [
+      { label: '步骤1 · 仅开启共享缓存写入', prim: 'cache', ws: llc, st: 64, md: 'write' },
+      { label: '步骤2 · 仅开启主存连续带宽', prim: 'memory', ws: llc * 2, st: 64, md: 'write' },
+      { label: '步骤3 · 仅开启 DRAM 跨行冲突', prim: 'row_buffer', ws: llc * 2, st: 8192, md: 'random' },
+      { label: '步骤4 · 仅开启 TLB 跨页表访问', prim: 'tlb', ws: Math.max(2048, llc * 2), st: 4096, md: 'read_write' },
+    ]
+    seq = chs.map((ch, i) =>
+      mkStep(i + 1, ch.label, (list) => {
+        list.forEach((ic, cIdx) => {
+          ic.enabled = cIdx === 0
+          ic.source_mode = 'synthetic'
+          ic.primitive = ch.prim
+          ic.working_set_kb = ch.ws
+          ic.stride_bytes = ch.st
+          ic.access_mode = ch.md
+          ic.duty_pct = 100
+        })
+      }),
+    )
+  } else if (schemeKey === 'core_scaling') {
+    seq = [1, 2, 3].map((nCores) =>
+      mkStep(nCores, `步骤${nCores} · +${nCores}核并发干扰`, (list) => {
+        list.forEach((ic, cIdx) => {
+          ic.enabled = cIdx < nCores
+          if (ic.primitive === 'real_prog' || ic.primitive === 'shell_cmd') {
+            ic.source_mode = 'synthetic'
+            ic.primitive = 'cache'
+            ic.working_set_kb = llc
+            ic.stride_bytes = 64
+          }
+        })
+      }),
+    )
+  } else if (schemeKey === 'duty_sweep') {
+    seq = [25, 50, 75, 100].map((dt, i) =>
+      mkStep(i + 1, `步骤${i + 1} · ${dt}% 占空比带宽注入`, (list) => {
+        list.forEach((ic) => {
+          ic.enabled = true
+          ic.source_mode = 'synthetic'
+          ic.primitive = 'tim_duty_mixer'
+          ic.working_set_kb = llc * 2
+          ic.stride_bytes = 64
+          ic.access_mode = 'write'
+          ic.duty_pct = dt
+        })
+      }),
+    )
+  }
+
+  if (seq.length > 0) {
+    batchQueue.value = seq
+    studioTab.value = 'batch'
+    appliedTuneToast.value = `✓ 已载入 ${seq.length} 步顺序测试方案，点击「开始批量测试」即可按序自动执行`
   }
 }
 
@@ -4887,7 +4980,7 @@ function exportSelectedCsv() {
           @click="selectPathNode('cores')"
         >
           <span class="dpt-step-idx">3</span>
-          <span>逐核微调</span>
+          <span>干扰负载</span>
         </button>
         <span class="dpt-track-line"></span>
         <button
@@ -5055,6 +5148,8 @@ function exportSelectedCsv() {
           @set-core-source-mode="({ coreId, sourceMode }) => setCoreSourceMode(coreId, sourceMode)"
           @apply-role-template="handleApplyRoleTemplate"
           @apply-param-scale="handleApplyParamScale"
+          @inject-workload-prim="(pk) => handleInjectInterfererPrim({ primKey: pk, scope: 'all' })"
+          @launch-sequence-scheme="handleLaunchSequenceScheme"
           @edit-program-code="jumpToEditProgramInLibrary"
           @inspect-core-code="(target) => openCodeStageForCore(target)"
           @jump-view="(v) => { if (v === 'timing') selectPathNode('timing'); else if (v === 'code_cfg') openCodeStageForCore(inspectedCoreId); else switchStageView(v) }"

@@ -47,6 +47,8 @@ const emit = defineEmits<{
   (e: 'set-core-source-mode', payload: { coreId: number; sourceMode: 'real' | 'synthetic' }): void
   (e: 'apply-role-template', tplKey: 'std_1v3i' | 'unsat_1v1i' | 'unsat_1v2i' | 'swap_v_i'): void
   (e: 'apply-param-scale', payload: { param: 'ws' | 'stride' | 'duty' | 'mode'; value: number | string }): void
+  (e: 'inject-workload-prim', primKey: string): void
+  (e: 'launch-sequence-scheme', schemeKey: string): void
   (e: 'edit-program-code', progKey?: string): void
   (e: 'inspect-core-code', coreId: number | 'gcc_opt'): void
   (e: 'jump-view', view: 'timing' | 'code_cfg' | 'topology' | 'charts' | 'cli'): void
@@ -59,7 +61,7 @@ const emit = defineEmits<{
 const schemeGalleryTab = ref<'featured' | 'saved'>('featured')
 const victimGalleryTab = ref<'real' | 'synthetic'>('real')
 const victimSearch = ref('')
-const activeSelectedSchemeKey = ref<string>('hetero_triad')
+const activeSelectedSchemeKey = ref<string>('paired_3phase')
 const expandedCardRemarks = ref<Record<string, boolean>>({})
 const hoveredCardKey = ref<string | null>(null)
 const jumpMenuOpen = ref(false)
@@ -103,6 +105,7 @@ interface FeaturedVisualScheme {
   key: string
   title: string
   badge: string
+  stepCount?: number
   recommended?: boolean
   hoverSummary: string
   detailDesc: string
@@ -111,91 +114,88 @@ interface FeaturedVisualScheme {
 
 const FEATURED_SCHEMES = computed<FeaturedVisualScheme[]>(() => [
   {
-    key: 'hetero_triad',
-    title: '多通道异构混合干扰',
-    badge: '3核分流 · 推荐首选',
+    key: 'paired_3phase',
+    title: '三阶段配对基准方案',
+    badge: '单次标准流程 · 推荐首选',
     recommended: true,
-    hoverSummary: `CPU1 共享缓存写入 (${props.llcKb}K) + CPU2 DRAM 跨行冲突 (${twoLlc.value}K) + CPU3 TLB 跨页访问\n同时覆盖三类共享存储瓶颈，且避免单一内存队列过早堵死`,
-    detailDesc: `3 颗干扰核分别向共享末级缓存 (${props.llcKb}KiB)、DRAM 存储体行缓冲 (8KiB 跨行) 与 TLB 页表缓存 (512 页) 施压，一次测试即可暴露多维共享存储敏感度。`,
-    remark: '备注：跨通道异构防带宽饱和测试思路（参考 MuCoTest 方法）',
+    hoverSummary:
+      '执行顺序：① 单核独立测基线 → ② 空载同步测屏障开销 → ③ 多核并发跑干扰 → ④ 扣除开销算净延时\n干扰核具体跑哪类干扰负载，可按需点下方「选干扰负载」自由切换',
+    detailDesc:
+      '严格按「单核独立运行 → 空载屏障同步开销校准 → 多核并发施压」三阶段顺序配对循环采样，自动扣除线程同步自身开销，得出纯净的多核共享资源争用延时。',
+    remark: '备注：适合绝大多数日常单组干扰测量；默认运行 6 轮三阶段配对',
   },
   {
-    key: 'single_llc',
-    title: '单核共享缓存写入',
-    badge: '单通道隔离 · LLC',
-    hoverSummary: `仅开启 CPU1 对 ${props.llcKb}KiB 共享缓存连续写入，其余后台核静默休眠\n用于单独量化共享末级缓存容量替换与脏行写回对被测程序的影响`,
-    detailDesc: `仅激活 1 颗干扰核按 64B 缓存行步长持续写入 1×LLC (${props.llcKb}KiB)，其余核心保持静默，纯净隔离共享末级缓存争用延时。`,
-    remark: '备注：单通道独立隔离表征基线',
+    key: 'channel_isolation',
+    title: '逐通道单独排查方案',
+    badge: '4步顺序序列 · 定位主因',
+    stepCount: 4,
+    hoverSummary:
+      '执行顺序：① 仅开启共享缓存干扰 → ② 仅开启主存带宽干扰 → ③ 仅开启 DRAM 跨行 → ④ 仅开启 TLB 页表\n每次只激活一类共享硬件通道，按序跑完自动对比谁是最大减速主因',
+    detailDesc:
+      '将多类共享资源拆分为 4 个独立顺序步骤依次执行，每一步只单独注入一种硬件通道干扰（缓存 / 主存带宽 / DRAM 行缓冲 / TLB 页表），排除多通道同时开启的交叉混淆。',
+    remark: '备注：点击右下角按钮将自动生成 4 步有序排查队列执行',
   },
   {
-    key: 'dram_row_storm',
-    title: 'DRAM 跨行访问冲突',
-    badge: '全核满载 · 最坏耗时',
-    hoverSummary: `3 颗后台核以 2×LLC (${twoLlc.value}K) 大工作集按 8KiB 步长跨行交替读写\n高频触发同存储体行预充电与重新激活，冲击实测最坏执行时间 (WCET)`,
-    detailDesc: `全部后台干扰核穿透片上缓存，在同一 DRAM 存储体的不同物理行之间高频乒乓切换，测量受测任务在极端行冲突下的最坏耗时边界。`,
-    remark: '备注：全核同构峰值压力测试思路（参考 PolyRhythm 方法）',
+    key: 'core_scaling',
+    title: '干扰核数递增方案',
+    badge: '3步阶梯序列 · 1→2→3核',
+    stepCount: 3,
+    hoverSummary:
+      '执行顺序：① 0核单核基线 → ② +1核并发干扰 → ③ +2核并发干扰 → ④ +3核全满载干扰\n保持干扰类型不变，按并发核数阶梯递增执行，观察耗时非线性拐点',
+    detailDesc:
+      '固定被测程序与单核干扰参数，按「1 核干扰 → 2 核干扰 → 3 核满载」顺序分步加压测试，直观描绘共享缓存或内存控制器随并发核心数增加的饱和拐点。',
+    remark: '备注：可在「选干扰负载」中指定阶梯递增所使用的干扰类型',
   },
   {
-    key: 'tlb_page_walk',
-    title: 'TLB 跨页表访问干扰',
-    badge: '512~1024页 · 地址转换',
-    hoverSummary: `以 4096B 页面步长跨越数百张物理内存页高频读写\n制造大量 TLB 缺失并激活硬件多级页表遍历争用`,
-    detailDesc: `每步跳过整张 4KiB 页面触碰首条缓存行，击穿二阶 TLB 页表缓存容量并产生持续的 MMU 硬件页表遍历流量。`,
-    remark: '备注：面向页表敏感型与稀疏跨页寻址任务的专项压测',
+    key: 'duty_sweep',
+    title: '占空比梯度加压方案',
+    badge: '4步带宽序列 · 25%→100%',
+    stepCount: 4,
+    hoverSummary:
+      '执行顺序：① 25% 轻度占空比 → ② 50% 中度占空比 → ③ 75% 高压占空比 → ④ 100% 持续满载\n由轻到重逐步提高共享总线占用率，精准定位未堵死区间的敏感阈值',
+    detailDesc:
+      '通过周期性「访存突发 + 静默留白」控制后台干扰带宽比例，按 25% → 50% → 75% → 100% 四个梯度依次运行，避免一上来 100% 满载掩盖中间耦合细节。',
+    remark: '备注：自动配置 4 组占空比梯度序列依次测试对比',
   },
   {
-    key: 'duty_coherency',
-    title: '75% 占空比与原子锁干扰',
-    badge: '占空比可控 · 总线监听',
-    hoverSummary: `CPU1 75% 占空比混合访存 + CPU2 多核原子锁一致性争用 + CPU3 留白\n可控带宽注入比例，精准观察未死锁区间的耦合减速拐点`,
-    detailDesc: `以 75% 突发脉冲 + 25% 静默窗口控制共享带宽占用比例，叠加跨核共享缓存行原子锁监听广播，避免 100% 满载掩蔽细节。`,
-    remark: '备注：单/多通道占空比耦合评估思路（参考 TIM 方法）',
+    key: 'hetero_parallel',
+    title: '多通道异构并行方案',
+    badge: '三核异构分流 + PMU归因',
+    hoverSummary:
+      '执行顺序：① 单核测基线 → ② 三颗后台核同步分流施压（核1缓存 + 核2主存 + 核3页表）→ ③ 独立采集 PMU 计数\n一次运行同时覆盖三类共享瓶颈，且避免单一队列过早堵死',
+    detailDesc:
+      '先完成单核基线计时，随后在 3 颗干扰核上同步并行注入不同通道负载（缓存 + 主存跨行 + 页表），并在计时结束后独立运行硬件性能计数器归因分析。',
+    remark: '备注：自动勾选 PMU 硬件计数器采集，适合快速综合摸底',
   },
   {
-    key: 'ptr_chase_tail',
-    title: '随机链表指针长尾压测',
-    badge: '抑制预取 · 10轮稳态',
-    hoverSummary: `后台核运行随机单环链表指针解引用，彻底绕过硬件步长预取器\n自动采用 10 轮配对采样检验 P95 长尾延迟与置信区间收敛性`,
-    detailDesc: `通过洗牌单环指针链使下一次访存地址严格依赖当前读取结果，硬件顺序预取完全失效，专门暴露缓存缺失队列与长尾抖动。`,
-    remark: '备注：反预取随机访存与分位数稳态检验思路（参考 Slow & Steady 方法）',
+    key: 'steady_loop',
+    title: '多轮循环稳态统计方案',
+    badge: '预热 + 12轮交替循环',
+    hoverSummary:
+      '执行顺序：① 预热轮清冷启动抖动 → ② 连续 12 轮「单核 ⇄ 多核」交替循环采样 → ③ 统计 P95 与最坏耗时收敛性\n专门用于抑制随机波动、获取高置信度的最坏执行时间边界',
+    detailDesc:
+      '先运行预热轮消除指令与数据冷缓存偏差，再执行 12 轮单核与并发交替配对循环，配合反硬件预取访存检验 P95 分位数与最坏耗时上界是否稳定收敛。',
+    remark: '备注：默认自动将配对循环轮次设为 12 轮',
   },
   {
-    key: 'real_corun',
-    title: '多核真实业务程序共跑',
-    badge: '全核真实 C 程序',
-    hoverSummary: `被测核与全部后台核心均运行真实嵌入式 C 程序（视差滑窗 + 稀疏图 + 日志拷贝 + 数据流）\n模拟真实车载/机器人多任务同板混部场景`,
-    detailDesc: `将视觉感知、图遍历、数据库日志拷贝与传感器流合成四类真实嵌入式任务同时部署在 CPU 0~3 上，评估实际业务混部下的截止期余量。`,
-    remark: '备注：支持在「逐核微调」中为每个核心自由更换任意真实程序',
+    key: 'real_corun_verify',
+    title: '真实多业务共跑验收方案',
+    badge: '真实程序混部 + 时限判定',
+    hoverSummary:
+      '执行顺序：① 被测业务单核计时 → ② 其余核心并发挂载真实业务程序共跑 → ③ 校验最坏耗时是否满足实时截止期\n面向真实车载/机器人多任务同板部署前的时限达标验收',
+    detailDesc:
+      '先测量目标业务程序单核独立耗时，再在其余 CPU 核心同时运行真实 C 业务程序（图遍历、日志提交、连续数据流），直接检验混部后的截止期余量（Deadline Slack）。',
+    remark: '备注：可在「选干扰负载」中为各核自由指定任意真实业务程序',
   },
 ])
 
-// 自动识别当前配置最匹配的方案卡片高亮状态
-const detectedActiveSchemeKey = computed(() => {
-  const act = props.interferers.filter((c) => c.enabled && c.core_id !== victimCid.value)
-  if (act.length > 0 && act.every((c) => c.source_mode === 'real' || c.primitive === 'real_prog')) {
-    return 'real_corun'
-  }
-  if (act.length === 1 && act[0].primitive === 'cache') return 'single_llc'
-  if (act.length >= 2 && act.every((c) => c.primitive === 'row_buffer')) return 'dram_row_storm'
-  if (act.length >= 1 && act.every((c) => c.primitive === 'tlb')) return 'tlb_page_walk'
-  if (act.some((c) => c.primitive === 'tim_duty_mixer')) return 'duty_coherency'
-  if (act.some((c) => c.primitive === 'ss_ptr_chase') && !act.some((c) => c.primitive === 'cache')) {
-    return 'ptr_chase_tail'
-  }
-  const primSet = new Set(act.map((c) => c.primitive))
-  if (primSet.has('cache') && primSet.has('row_buffer') && primSet.has('tlb')) {
-    return 'hetero_triad'
-  }
-  return activeSelectedSchemeKey.value
-})
+const activeSchemeObj = computed(
+  () => FEATURED_SCHEMES.value.find((s) => s.key === activeSelectedSchemeKey.value) || FEATURED_SCHEMES.value[0],
+)
 
-const activeSchemeDisplayTitle = computed(() => {
-  const found = FEATURED_SCHEMES.value.find((s) => s.key === detectedActiveSchemeKey.value)
-  if (found) return found.title
-  const act = props.interferers.filter((c) => c.enabled && c.core_id !== victimCid.value)
-  if (act.length === 0) return '无干扰独立基线'
-  return `${act.length}核自定义干扰`
-})
+const detectedActiveSchemeKey = computed(() => activeSelectedSchemeKey.value)
+
+const activeSchemeDisplayTitle = computed(() => activeSchemeObj.value?.title || '三阶段配对基准方案')
 
 function selectFeaturedScheme(key: string) {
   activeSelectedSchemeKey.value = key
@@ -326,7 +326,7 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
       <header class="duo-hero-head">
         <div>
           <h1>挑选多核干扰测试方案</h1>
-          <p>点击中心示例图即可选定方案；可直接开始测试，也可通过下方选项按需换程序、改单核参数或跳转代码与拓扑</p>
+          <p>每个方案代表一套完整的测试执行顺序流程；选定后可直接开始，也可在下方按需更换被测程序或具体干扰负载</p>
         </div>
         <div class="duo-pill-tabs">
           <button
@@ -419,6 +419,9 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
                   variant="saved"
                   :llc-kb="sc.ref_llc_kb || llcKb"
                   :saved-cores="savedSchemeVisualModel(sc)"
+                  :is-suite="sc.scheme_type === 'suite'"
+                  :suite-count="sc.config_count || 1"
+                  :rounds="sc.rounds || 6"
                 />
               </div>
               <div class="dsc-footer">
@@ -580,22 +583,44 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
       </div>
     </section>
 
-    <!-- ==================== 节点 ③：中心四核可视化微调面板（按需打开，平时不占视野） ==================== -->
+    <!-- ==================== 节点 ③：干扰负载选择与逐核参数微调（TLB跨页/缓存写入/DRAM跨行等具体干扰负载归口于此） ==================== -->
     <section v-else class="duo-center-container">
       <header class="duo-hero-head">
         <div>
-          <h1>逐核负载与访存参数微调</h1>
-          <p>仅在需要单独调整某颗 CPU 核心的角色、工作集、步长或占空比时使用；改完可随时返回或直接开始测试</p>
+          <h1>选择具体干扰负载与逐核参数</h1>
+          <p>在这里指定干扰核具体注入哪类共享资源负载（如缓存写入、DRAM 跨行、TLB 跨页表访问）及各核参数</p>
         </div>
         <div class="duo-pill-tabs">
           <button type="button" @click="emit('apply-role-template', 'std_1v3i')">1被测+3干扰</button>
-          <button type="button" @click="emit('apply-role-template', 'unsat_1v1i')">1+1单通道</button>
+          <button type="button" @click="emit('apply-role-template', 'unsat_1v1i')">1+1单核干扰</button>
           <button type="button" @click="emit('apply-role-template', 'swap_v_i')">⇄ 角色互换</button>
           <button type="button" class="ghost-act" @click="emit('update:hubNode', 'schemes')">
-            ← 返回方案示例图
+            ← 返回测试方案
           </button>
         </div>
       </header>
+
+      <!-- 一键切换具体干扰负载类型（原先误放在方案层的具体硬件干扰项归口到这里） -->
+      <div class="duo-quick-rulers">
+        <div class="dqr-group">
+          <span>一键设干扰负载</span>
+          <button
+            v-for="wp in [
+              { key: 'cache', label: '共享缓存写入' },
+              { key: 'memory', label: '主存连续带宽' },
+              { key: 'row_buffer', label: 'DRAM 跨行冲突' },
+              { key: 'tlb', label: 'TLB 跨页表访问' },
+              { key: 'ss_ptr_chase', label: '随机链表指针' },
+              { key: 'bus_coherency', label: '原子锁总线争用' },
+            ]"
+            :key="wp.key"
+            type="button"
+            @click="emit('inject-workload-prim', wp.key)"
+          >
+            {{ wp.label }}
+          </button>
+        </div>
+      </div>
 
       <!-- 快捷全局干扰强度标尺 -->
       <div class="duo-quick-rulers">
@@ -816,7 +841,7 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
             :class="{ active: hubNode === 'cores' }"
             @click="emit('update:hubNode', hubNode === 'cores' ? 'schemes' : 'cores')"
           >
-            逐核改参数
+            选干扰负载
           </button>
           <button type="button" class="dbd-jump-btn" @click="emit('jump-view', 'code_cfg')">
             代码与控制流
@@ -878,6 +903,15 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
             <span>PMU</span>
           </label>
           <button
+            v-if="activeSchemeObj?.stepCount"
+            type="button"
+            class="dbd-run-btn"
+            @click="emit('launch-sequence-scheme', activeSchemeObj.key)"
+          >
+            ▶ 按序执行方案 ({{ activeSchemeObj.stepCount }}步)
+          </button>
+          <button
+            v-else
             type="button"
             class="dbd-run-btn"
             :disabled="launching || !board"
