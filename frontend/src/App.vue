@@ -385,7 +385,16 @@ const activeBreadcrumb = computed(() => {
           {{ sidebarCollapsed ? '▸ 导航' : '▾ 导航' }}
         </button>
         <router-link to="/dashboard" class="tb-brand">
-          <span class="tb-mark">LO</span>
+          <span class="tb-mark" aria-hidden="true">
+            <svg viewBox="0 0 20 20" fill="none" class="tb-mark-svg">
+              <rect x="2.5" y="2.5" width="15" height="15" rx="2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.35" />
+              <rect x="5" y="5" width="4" height="4" rx="0.8" fill="currentColor" />
+              <rect x="11" y="5" width="4" height="4" rx="0.8" stroke="currentColor" stroke-width="1.2" />
+              <rect x="5" y="11" width="4" height="4" rx="0.8" stroke="currentColor" stroke-width="1.2" />
+              <rect x="11" y="11" width="4" height="4" rx="0.8" stroke="currentColor" stroke-width="1.2" />
+              <path d="M7 1v1.5M13 1v1.5M7 17.5V19M13 17.5V19M1 7h1.5M1 13h1.5M17.5 7H19M17.5 13H19" stroke="currentColor" stroke-width="1.2" stroke-linecap="square" />
+            </svg>
+          </span>
           <span class="tb-name">Lab-Orchestrator</span>
         </router-link>
         <span class="tb-sep">|</span>
@@ -608,13 +617,76 @@ const activeBreadcrumb = computed(() => {
                 :title="it.summary"
               >
                 <span class="duo-icon" :class="it.icon">
-                  <svg v-if="it.icon === 'hub'" viewBox="0 0 20 20" fill="none"><rect x="2.5" y="2.5" width="6.2" height="6.2" rx="1.8" stroke="currentColor" stroke-width="1.7"/><rect x="11.3" y="2.5" width="6.2" height="6.2" rx="1.8" stroke="currentColor" stroke-width="1.7"/><rect x="2.5" y="11.3" width="6.2" height="6.2" rx="1.8" stroke="currentColor" stroke-width="1.7"/><circle cx="14.4" cy="14.4" r="3.2" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.7"/></svg>
-                  <svg v-else-if="it.icon === 'batch'" viewBox="0 0 20 20" fill="none"><rect x="2.5" y="3.5" width="15" height="3.5" rx="1.2" stroke="currentColor" stroke-width="1.6"/><rect x="2.5" y="9.2" width="15" height="3.5" rx="1.2" stroke="currentColor" stroke-width="1.6"/><path d="M2.5 16h9.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-                  <svg v-else-if="it.icon === 'search'" viewBox="0 0 20 20" fill="none"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.7"/><path d="M13.3 13.3L17.2 17.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M6.8 9.4l1.6 1.6 3-3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                  <svg v-else-if="it.icon === 'arch'" viewBox="0 0 20 20" fill="none"><rect x="6" y="6" width="8" height="8" rx="1.6" stroke="currentColor" stroke-width="1.7"/><path d="M8 2.5v3.5M12 2.5v3.5M8 14v3.5M12 14v3.5M2.5 8H6M2.5 12H6M14 8h3.5M14 12h3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                  <svg v-else-if="it.icon === 'chart'" viewBox="0 0 20 20" fill="none"><path d="M3 16.5h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><rect x="4.5" y="9.5" width="2.6" height="5" rx="0.8" fill="currentColor" fill-opacity="0.25" stroke="currentColor" stroke-width="1.4"/><rect x="9" y="5.5" width="2.6" height="9" rx="0.8" fill="currentColor" fill-opacity="0.25" stroke="currentColor" stroke-width="1.4"/><rect x="13.5" y="7.5" width="2.6" height="7" rx="0.8" fill="currentColor" fill-opacity="0.25" stroke="currentColor" stroke-width="1.4"/></svg>
-                  <svg v-else-if="it.icon === 'board'" viewBox="0 0 20 20" fill="none"><rect x="2.5" y="4" width="15" height="12" rx="2" stroke="currentColor" stroke-width="1.7"/><circle cx="6.2" cy="8" r="1.2" fill="currentColor"/><path d="M9.5 8h5M5.5 12.2h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                  <svg v-else viewBox="0 0 20 20" fill="none"><circle cx="5" cy="10" r="1.6" fill="currentColor"/><circle cx="10" cy="10" r="1.6" fill="currentColor"/><circle cx="15" cy="10" r="1.6" fill="currentColor"/></svg>
+                  <!-- 1. 干扰方案中心：Visio 四核 SoC 芯片阵列 + 中央正交互连矩阵 -->
+                  <svg v-if="it.icon === 'hub'" viewBox="0 0 24 24" fill="none">
+                    <rect x="2" y="2" width="20" height="20" rx="2.2" class="vi-frame" />
+                    <rect x="4.5" y="4.5" width="5.5" height="5.5" rx="1" class="vi-solid" />
+                    <rect x="14" y="4.5" width="5.5" height="5.5" rx="1" class="vi-tint" />
+                    <rect x="4.5" y="14" width="5.5" height="5.5" rx="1" class="vi-tint" />
+                    <rect x="14" y="14" width="5.5" height="5.5" rx="1" class="vi-cont" />
+                    <path d="M10 7.25h4M7.25 10v4M16.75 10v4M10 16.75h4M12 7.25v9.5" class="vi-wire" />
+                    <circle cx="12" cy="12" r="1.6" class="vi-solid" />
+                  </svg>
+
+                  <!-- 2. 批量干扰测试：Visio M×N 正交交叉矩阵表与热点格 -->
+                  <svg v-else-if="it.icon === 'batch'" viewBox="0 0 24 24" fill="none">
+                    <rect x="2.2" y="3" width="19.6" height="18" rx="2" class="vi-frame" />
+                    <rect x="2.2" y="3" width="19.6" height="4.2" rx="1.5" class="vi-solid" />
+                    <line x1="8.8" y1="7.2" x2="8.8" y2="21" class="vi-rule" />
+                    <line x1="15.2" y1="7.2" x2="15.2" y2="21" class="vi-rule" />
+                    <line x1="2.2" y1="11.8" x2="21.8" y2="11.8" class="vi-rule" />
+                    <line x1="2.2" y1="16.4" x2="21.8" y2="16.4" class="vi-rule" />
+                    <rect x="10" y="8.3" width="4" height="2.4" rx="0.5" class="vi-tint" />
+                    <rect x="16.4" y="12.9" width="4" height="2.4" rx="0.5" class="vi-cont" />
+                    <rect x="3.5" y="17.5" width="4" height="2.4" rx="0.5" class="vi-tint" />
+                  </svg>
+
+                  <!-- 3. 最坏干扰搜索：Visio 阶梯寻优坐标轴 + 极值准星 -->
+                  <svg v-else-if="it.icon === 'search'" viewBox="0 0 24 24" fill="none">
+                    <rect x="2" y="2" width="20" height="20" rx="2.2" class="vi-frame" />
+                    <path d="M5.2 5.5v13.3h13.5" class="vi-wire" />
+                    <path d="M6.5 16.2H9.8V13H13.2V9.6H16.8" class="vi-wire-strong" />
+                    <circle cx="16.8" cy="9.6" r="2.7" class="vi-cont" />
+                    <path d="M16.8 5.5v1.4M16.8 12.3v1.4M12.7 9.6h1.4M19.5 9.6h1.4" class="vi-cont-wire" />
+                  </svg>
+
+                  <!-- 4. 程序与拓扑：Visio 16引脚 QFP 处理器封装与片上缓存核 -->
+                  <svg v-else-if="it.icon === 'arch'" viewBox="0 0 24 24" fill="none">
+                    <path d="M7.5 1.8v2.7M12 1.8v2.7M16.5 1.8v2.7M7.5 19.5v2.7M12 19.5v2.7M16.5 19.5v2.7M1.8 7.5h2.7M1.8 12h2.7M1.8 16.5h2.7M19.5 7.5h2.7M19.5 12h2.7M19.5 16.5h2.7" class="vi-wire" />
+                    <rect x="4.5" y="4.5" width="15" height="15" rx="2" class="vi-frame" />
+                    <rect x="7.2" y="7.2" width="9.6" height="5.2" rx="1" class="vi-tint" />
+                    <rect x="7.2" y="13.8" width="9.6" height="3" rx="0.8" class="vi-solid" />
+                  </svg>
+
+                  <!-- 5. 结果与多板：Visio 耗时直方分布图 + WCET 截止界碑线 -->
+                  <svg v-else-if="it.icon === 'chart'" viewBox="0 0 24 24" fill="none">
+                    <rect x="2" y="2" width="20" height="20" rx="2.2" class="vi-frame" />
+                    <path d="M4.5 18.5h15" class="vi-wire" />
+                    <rect x="5.5" y="12.5" width="2.6" height="6" rx="0.5" class="vi-tint" />
+                    <rect x="9.3" y="8.2" width="2.6" height="10.3" rx="0.5" class="vi-solid" />
+                    <rect x="13.1" y="10.5" width="2.6" height="8" rx="0.5" class="vi-tint" />
+                    <line x1="17.8" y1="5.2" x2="17.8" y2="18.5" class="vi-cont-dash" />
+                    <rect x="16.3" y="5" width="3" height="2.2" rx="0.4" class="vi-cont" />
+                  </svg>
+
+                  <!-- 6. 开发板与预约：Visio 嵌入式 PCB 板卡（主控 SoC + GPIO 排针 + 网口） -->
+                  <svg v-else-if="it.icon === 'board'" viewBox="0 0 24 24" fill="none">
+                    <rect x="2" y="3.5" width="20" height="17" rx="2" class="vi-frame" />
+                    <rect x="2.1" y="6.5" width="3.4" height="5.5" rx="0.6" class="vi-tint" />
+                    <rect x="8.2" y="8" width="7.2" height="7.2" rx="1.1" class="vi-solid" />
+                    <path d="M7.2 5.8h11.5M7.2 7.1h11.5" class="vi-wire" stroke-dasharray="1.4 1.4" />
+                    <circle cx="18.5" cy="16.8" r="1.4" class="vi-cont" />
+                  </svg>
+
+                  <!-- 7. 更多工具：Visio 工程命令行终端与寄存器工具箱 -->
+                  <svg v-else viewBox="0 0 24 24" fill="none">
+                    <rect x="2" y="3" width="20" height="18" rx="2" class="vi-frame" />
+                    <line x1="2" y1="7.2" x2="22" y2="7.2" class="vi-rule" />
+                    <circle cx="5" cy="5.1" r="0.9" class="vi-solid" />
+                    <circle cx="7.8" cy="5.1" r="0.9" class="vi-wire-dot" />
+                    <path d="M5.8 11.2L8.8 13.6L5.8 16" class="vi-wire-strong" />
+                    <line x1="10.8" y1="16" x2="17.5" y2="16" class="vi-wire-strong" />
+                  </svg>
                 </span>
                 <span class="duo-lbl">{{ it.label }}</span>
               </router-link>
@@ -1135,17 +1207,72 @@ body {
 }
 
 .duo-icon {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--rvs-text-muted);
+  color: var(--rvs-accent);
 }
 .duo-icon svg {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
+}
+.tb-mark-svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+/* Visio 导航模具图标分层配色（100% 跟随当前网页配色主题变量） */
+.duo-icon .vi-frame {
+  fill: var(--rvs-bg-panel);
+  stroke: var(--rvs-border-strong);
+  stroke-width: 1.3;
+}
+.duo-nav-pill.active .duo-icon .vi-frame,
+.duo-nav-pill:hover .duo-icon .vi-frame {
+  stroke: var(--rvs-accent);
+}
+.duo-icon .vi-solid {
+  fill: var(--rvs-accent);
+}
+.duo-icon .vi-tint {
+  fill: var(--rvs-accent-soft);
+  stroke: var(--rvs-accent-bright);
+  stroke-width: 1.15;
+}
+.duo-icon .vi-cont {
+  fill: var(--rvs-contention-soft);
+  stroke: var(--rvs-contention);
+  stroke-width: 1.15;
+}
+.duo-icon .vi-wire {
+  stroke: var(--rvs-accent-bright);
+  stroke-width: 1.25;
+  stroke-linecap: square;
+}
+.duo-icon .vi-wire-strong {
+  stroke: var(--rvs-accent);
+  stroke-width: 1.5;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+}
+.duo-icon .vi-cont-wire {
+  stroke: var(--rvs-contention);
+  stroke-width: 1.2;
+}
+.duo-icon .vi-cont-dash {
+  stroke: var(--rvs-contention);
+  stroke-width: 1.3;
+  stroke-dasharray: 2 1.5;
+}
+.duo-icon .vi-rule {
+  stroke: var(--rvs-border-strong);
+  stroke-width: 1.05;
+}
+.duo-icon .vi-wire-dot {
+  fill: var(--rvs-accent-mid);
 }
 .duo-nav-pill.active .duo-icon,
 .duo-nav-pill:hover .duo-icon {

@@ -9,6 +9,7 @@ import type {
 } from '../api/client'
 import { getPrimitiveParamSpec } from '../utils/primitiveRanges'
 import { resolveProgramMeta } from '../utils/programLibraryFilter'
+import VisioSchematics from './VisioSchematics.vue'
 
 export type HubNodeKey = 'schemes' | 'victim' | 'cores'
 
@@ -363,151 +364,9 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           @mouseleave="hoveredCardKey = null"
           @click="selectFeaturedScheme(sc.key)"
         >
-          <!-- 卡片中心：专属硬件争用路径 SVG 示例图 -->
+          <!-- 卡片中心：Visio 工程级微架构争用框图（自动跟随网页当前配色方案） -->
           <div class="dsc-diagram-box">
-            <!-- 1. 多通道异构混合干扰示例图 -->
-            <svg v-if="sc.key === 'hetero_triad'" viewBox="0 0 260 124" class="dsc-svg">
-              <rect x="6" y="8" width="60" height="22" rx="5" fill="#0f5c4d" />
-              <text x="36" y="22.5" text-anchor="middle" class="svg-c-vic">★C0 被测</text>
-              <rect x="6" y="37" width="60" height="20" rx="5" fill="#e6f2ef" stroke="#2f6f62" stroke-width="1.2" />
-              <text x="36" y="50.5" text-anchor="middle" class="svg-c-if">C1 缓存写</text>
-              <rect x="6" y="63" width="60" height="20" rx="5" fill="#fdf1e6" stroke="#c25e00" stroke-width="1.2" />
-              <text x="36" y="76.5" text-anchor="middle" class="svg-c-amber">C2 跨行</text>
-              <rect x="6" y="89" width="60" height="20" rx="5" fill="#f1eef9" stroke="#5e548e" stroke-width="1.2" />
-              <text x="36" y="102.5" text-anchor="middle" class="svg-c-violet">C3 TLB跨页</text>
-
-              <!-- 分流争用连线 -->
-              <path d="M66 19 C96 19, 102 25, 130 25" stroke="#0f5c4d" stroke-width="2" fill="none" />
-              <path d="M66 19 C96 19, 102 61, 130 61" stroke="#0f5c4d" stroke-width="1.5" stroke-dasharray="3 2" fill="none" />
-              <path d="M66 47 C96 47, 102 29, 130 29" stroke="#2f6f62" stroke-width="2" fill="none" />
-              <path d="M66 73 C98 73, 102 64, 130 64" stroke="#c25e00" stroke-width="2" fill="none" />
-              <path d="M66 99 C98 99, 102 97, 130 97" stroke="#5e548e" stroke-width="2" fill="none" />
-
-              <!-- 右侧三大共享存储层次模块 -->
-              <rect x="130" y="13" width="122" height="25" rx="5" fill="#eaf7f4" stroke="#14846e" stroke-width="1.5" />
-              <text x="191" y="29" text-anchor="middle" class="svg-hw-ttl">共享缓存 LLC ({{ llcKb }}K)</text>
-              <rect x="130" y="48" width="122" height="25" rx="5" fill="#fdf3e7" stroke="#c25e00" stroke-width="1.5" />
-              <text x="191" y="64" text-anchor="middle" class="svg-hw-amber">DRAM 存储体行缓冲</text>
-              <rect x="130" y="83" width="122" height="25" rx="5" fill="#f3f0fa" stroke="#5e548e" stroke-width="1.5" />
-              <text x="191" y="99" text-anchor="middle" class="svg-hw-violet">TLB 页表与遍历器</text>
-            </svg>
-
-            <!-- 2. 单核共享缓存写入示例图 -->
-            <svg v-else-if="sc.key === 'single_llc'" viewBox="0 0 260 124" class="dsc-svg">
-              <rect x="8" y="14" width="60" height="23" rx="5" fill="#0f5c4d" />
-              <text x="38" y="29" text-anchor="middle" class="svg-c-vic">★C0 被测</text>
-              <rect x="8" y="45" width="60" height="23" rx="5" fill="#e6f2ef" stroke="#14846e" stroke-width="1.4" />
-              <text x="38" y="60" text-anchor="middle" class="svg-c-if">C1 连续写</text>
-              <rect x="8" y="77" width="60" height="32" rx="5" fill="#f1f5f4" stroke="#cbd8d4" stroke-dasharray="3 2" />
-              <text x="38" y="96.5" text-anchor="middle" class="svg-c-idle">C2/C3 静默</text>
-
-              <path d="M68 25 L122 36" stroke="#0f5c4d" stroke-width="2" />
-              <path d="M68 56 L122 52" stroke="#14846e" stroke-width="2.2" />
-
-              <!-- 共享 LLC 缓存块矩阵 -->
-              <rect x="122" y="14" width="128" height="95" rx="7" fill="#f7fbfa" stroke="#14846e" stroke-width="1.5" />
-              <text x="186" y="30" text-anchor="middle" class="svg-hw-ttl">共享 LLC 缓存组替换</text>
-              <g transform="translate(134, 39)">
-                <rect v-for="i in 12" :key="i" :x="((i - 1) % 4) * 26" :y="Math.floor((i - 1) / 4) * 20" width="22" height="15" rx="3" :fill="i % 3 === 0 ? '#0f5c4d' : '#f0b27a'" :opacity="i % 3 === 0 ? 0.85 : 0.78" />
-              </g>
-            </svg>
-
-            <!-- 3. DRAM 跨行访问冲突示例图 -->
-            <svg v-else-if="sc.key === 'dram_row_storm'" viewBox="0 0 260 124" class="dsc-svg">
-              <rect x="8" y="12" width="58" height="22" rx="5" fill="#0f5c4d" />
-              <text x="37" y="26.5" text-anchor="middle" class="svg-c-vic">★C0 被测</text>
-              <rect x="8" y="40" width="58" height="68" rx="6" fill="#fdf3e7" stroke="#c25e00" stroke-width="1.4" />
-              <text x="37" y="65" text-anchor="middle" class="svg-c-amber">C1~C3</text>
-              <text x="37" y="83" text-anchor="middle" class="svg-c-amber">满载跨行</text>
-              <text x="37" y="99" text-anchor="middle" font-size="9.5" fill="#9a4a00">+8KiB 步长</text>
-
-              <path d="M66 23 L120 35" stroke="#0f5c4d" stroke-width="1.8" />
-              <path d="M66 64 L120 42" stroke="#c25e00" stroke-width="2.1" />
-              <path d="M66 82 L120 90" stroke="#c25e00" stroke-width="2.1" />
-
-              <rect x="120" y="12" width="130" height="100" rx="7" fill="#fffaf4" stroke="#c25e00" stroke-width="1.5" />
-              <text x="185" y="28" text-anchor="middle" class="svg-hw-amber">同存储体跨行乒乓切换</text>
-              <rect x="132" y="36" width="106" height="22" rx="4" fill="#fde3c8" stroke="#c25e00" />
-              <text x="185" y="50.5" text-anchor="middle" font-size="10" font-weight="700" fill="#7c3a00">物理行 Row A (激活)</text>
-              <text x="185" y="72" text-anchor="middle" font-size="10.5" font-weight="800" fill="#b9382c">⇅ 预充电冲突</text>
-              <rect x="132" y="80" width="106" height="22" rx="4" fill="#fde3c8" stroke="#c25e00" />
-              <text x="185" y="94.5" text-anchor="middle" font-size="10" font-weight="700" fill="#7c3a00">物理行 Row B (切换)</text>
-            </svg>
-
-            <!-- 4. TLB 跨页表访问示例图 -->
-            <svg v-else-if="sc.key === 'tlb_page_walk'" viewBox="0 0 260 124" class="dsc-svg">
-              <g v-for="(pg, idx) in ['页 0', '页 128', '页 256', '页 512']" :key="pg" :transform="`translate(${10 + idx * 32}, ${76 - idx * 18})`">
-                <rect width="46" height="22" rx="4" fill="#f3f0fa" stroke="#5e548e" stroke-width="1.3" />
-                <text x="23" y="14.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#473e72">{{ pg }}</text>
-              </g>
-              <path d="M33 76 Q55 52 66 58 T98 40 T130 22" stroke="#5e548e" stroke-width="2" fill="none" stroke-dasharray="3 2" />
-              <text x="64" y="111" text-anchor="middle" font-size="9.8" font-weight="700" fill="#5e548e">+4096B 跨页步进</text>
-
-              <rect x="156" y="16" width="94" height="40" rx="6" fill="#fbeee9" stroke="#b9382c" stroke-width="1.4" />
-              <text x="203" y="34" text-anchor="middle" font-size="10" font-weight="700" fill="#992b20">TLB 缓存未命中</text>
-              <text x="203" y="48" text-anchor="middle" font-size="9" fill="#b9382c">容量溢出替换</text>
-              <path d="M203 56 L203 70" stroke="#5e548e" stroke-width="1.8" />
-              <rect x="156" y="70" width="94" height="38" rx="6" fill="#f3f0fa" stroke="#5e548e" stroke-width="1.4" />
-              <text x="203" y="87" text-anchor="middle" font-size="10" font-weight="700" fill="#473e72">MMU 多级页表</text>
-              <text x="203" y="100" text-anchor="middle" font-size="9" fill="#5e548e">4级内存查表争用</text>
-            </svg>
-
-            <!-- 5. 75% 占空比与原子锁干扰示例图 -->
-            <svg v-else-if="sc.key === 'duty_coherency'" viewBox="0 0 260 124" class="dsc-svg">
-              <!-- 上半：75% PWM 占空比脉冲波 -->
-              <rect x="10" y="12" width="240" height="48" rx="6" fill="#f4faf8" stroke="#8fc7ba" />
-              <text x="20" y="27" font-size="9.8" font-weight="700" fill="#0f5c4d">75% 访存突发 + 25% 静默窗口 (防总线堵死)</text>
-              <path
-                d="M20 50 L20 34 L72 34 L72 50 L92 50 L92 34 L144 34 L144 50 L164 50 L164 34 L216 34 L216 50 L238 50"
-                fill="none"
-                stroke="#14846e"
-                stroke-width="2.4"
-              />
-              <!-- 下半：一致性原子锁环 -->
-              <rect x="10" y="68" width="68" height="42" rx="6" fill="#0f5c4d" />
-              <text x="44" y="87" text-anchor="middle" class="svg-c-vic">★C0 被测</text>
-              <text x="44" y="101" text-anchor="middle" font-size="8.8" fill="#cdeee7">监听延迟</text>
-
-              <rect x="96" y="68" width="76" height="42" rx="6" fill="#e7f1f8" stroke="#2b5f82" stroke-width="1.4" />
-              <text x="134" y="87" text-anchor="middle" font-size="10" font-weight="700" fill="#1e4966">原子锁总线</text>
-              <text x="134" y="101" text-anchor="middle" font-size="8.8" fill="#2b5f82">共享行失效广播</text>
-
-              <rect x="186" y="68" width="64" height="42" rx="6" fill="#f1f5f4" stroke="#cbd8d4" stroke-dasharray="3 2" />
-              <text x="218" y="92" text-anchor="middle" class="svg-c-idle">C3 留白</text>
-              <path d="M78 89 L96 89" stroke="#2b5f82" stroke-width="2" />
-            </svg>
-
-            <!-- 6. 随机链表指针长尾压测示例图 -->
-            <svg v-else-if="sc.key === 'ptr_chase_tail'" viewBox="0 0 260 124" class="dsc-svg">
-              <text x="14" y="22" font-size="10" font-weight="700" fill="#7c4a15">随机单环链表跳转（抑制硬件预取）</text>
-              <g v-for="(nd, i) in [{x:18,y:40,t:'N0'},{x:92,y:32,t:'N7'},{x:172,y:42,t:'N2'},{x:54,y:82,t:'N9'},{x:136,y:84,t:'N4'},{x:206,y:80,t:'N5'}]" :key="i">
-                <rect :x="nd.x" :y="nd.y" width="38" height="24" rx="12" fill="#fdf3e7" stroke="#b45309" stroke-width="1.5" />
-                <text :x="nd.x + 19" :y="nd.y + 15.5" text-anchor="middle" font-size="10" font-weight="700" fill="#7c3a00">{{ nd.t }}</text>
-              </g>
-              <path d="M56 50 L92 44 M130 44 L172 52 M191 66 L215 80 M206 92 L174 94 M136 95 L92 94 M54 88 L35 64" stroke="#c25e00" stroke-width="1.7" fill="none" />
-            </svg>
-
-            <!-- 7. 多核真实业务程序共跑示例图 -->
-            <svg v-else viewBox="0 0 260 124" class="dsc-svg">
-              <g
-                v-for="(ap, idx) in [
-                  { c: '★C0 双目视差滑窗', bg: '#0f5c4d', fg: '#ffffff' },
-                  { c: 'C1 稀疏图广度遍历', bg: '#e6f2ef', fg: '#134e42' },
-                  { c: 'C2 日志页批量拷贝', bg: '#fdf3e7', fg: '#854200' },
-                  { c: 'C3 传感器连续流', bg: '#eef2f9', fg: '#28466e' },
-                ]"
-                :key="ap.c"
-                :transform="`translate(10, ${10 + idx * 27})`"
-              >
-                <rect width="122" height="22" rx="5" :fill="ap.bg" />
-                <text x="61" y="14.5" text-anchor="middle" font-size="9.8" font-weight="700" :fill="ap.fg">{{ ap.c }}</text>
-                <path d="M122 11 L156 11" stroke="#64827b" stroke-width="1.6" />
-              </g>
-              <rect x="156" y="14" width="94" height="96" rx="8" fill="#eaf7f4" stroke="#14846e" stroke-width="1.6" />
-              <text x="203" y="48" text-anchor="middle" class="svg-hw-ttl">多任务并发</text>
-              <text x="203" y="66" text-anchor="middle" font-size="9.5" fill="#355e55">共享 LLC + 总线</text>
-              <text x="203" y="84" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f5c4d">真实混部余量</text>
-            </svg>
+            <VisioSchematics mode="scheme" :variant="sc.key" :llc-kb="llcKb" />
           </div>
 
           <!-- 卡片底部：仅保留清晰方案名 + 可选展开键 -->
@@ -555,37 +414,12 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
               @click="emit('apply-saved-scheme', sc)"
             >
               <div class="dsc-diagram-box">
-                <svg viewBox="0 0 260 124" class="dsc-svg">
-                  <rect x="10" y="10" width="66" height="22" rx="5" fill="#0f5c4d" />
-                  <text x="43" y="24.5" text-anchor="middle" class="svg-c-vic">★C0 被测</text>
-                  <g
-                    v-for="(mc, idx) in savedSchemeVisualModel(sc)"
-                    :key="mc.cid"
-                    :transform="`translate(10, ${38 + idx * 26})`"
-                  >
-                    <rect
-                      width="66"
-                      height="21"
-                      rx="5"
-                      :fill="mc.enabled ? '#eaf7f4' : '#f3f6f5'"
-                      :stroke="mc.enabled ? '#14846e' : '#cbd8d4'"
-                    />
-                    <text x="33" y="14" text-anchor="middle" font-size="9.6" font-weight="700" :fill="mc.enabled ? '#0f5c4d' : '#829690'">
-                      C{{ mc.cid }} {{ mc.short }}
-                    </text>
-                  </g>
-                  <path d="M76 21 L144 36 M76 48 L144 38 M76 74 L144 68 M76 100 L144 96" stroke="#538d80" stroke-width="1.6" fill="none" />
-                  <rect x="144" y="16" width="106" height="92" rx="7" fill="#f5fbf9" stroke="#14846e" stroke-width="1.4" />
-                  <text x="197" y="46" text-anchor="middle" class="svg-hw-ttl">
-                    {{ sc.scheme_type === 'suite' ? `测试集 (${sc.config_count}组)` : `${sc.active_cores}核并发方案` }}
-                  </text>
-                  <text x="197" y="68" text-anchor="middle" font-size="9.5" fill="#466961">
-                    LLC {{ sc.ref_llc_kb }}K · {{ sc.rounds }}轮
-                  </text>
-                  <text x="197" y="88" text-anchor="middle" font-size="9.2" fill="#0f5c4d" font-weight="700">
-                    点击载入当前台
-                  </text>
-                </svg>
+                <VisioSchematics
+                  mode="saved"
+                  variant="saved"
+                  :llc-kb="sc.ref_llc_kb || llcKb"
+                  :saved-cores="savedSchemeVisualModel(sc)"
+                />
               </div>
               <div class="dsc-footer">
                 <div class="dsc-title-row">
@@ -682,57 +516,11 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           @click="emit('pick-victim-real', lp.key)"
         >
           <div class="dsc-diagram-box sm">
-            <!-- 2D 滑窗 / 卷积 -->
-            <svg v-if="progVisualKind(lp.key) === 'sliding2d' || progVisualKind(lp.key) === 'stencil'" viewBox="0 0 240 96" class="dsc-svg">
-              <g transform="translate(24, 14)">
-                <rect v-for="i in 18" :key="i" :x="((i - 1) % 6) * 20" :y="Math.floor((i - 1) / 6) * 22" width="17" height="18" rx="3" fill="#e7f3f0" stroke="#9fc5bc" />
-                <rect x="20" y="0" width="57" height="62" rx="4" fill="rgba(15,92,77,0.14)" stroke="#0f5c4d" stroke-width="2" />
-                <path d="M82 31 L126 31" stroke="#0f5c4d" stroke-width="2" />
-              </g>
-              <text x="188" y="45" text-anchor="middle" class="svg-hw-ttl">二维邻域滑窗</text>
-              <text x="188" y="64" text-anchor="middle" font-size="9.5" fill="#4f645f">{{ lp.working_set_kb }}KiB 缓存复用</text>
-            </svg>
-
-            <!-- 矩阵分块 / FFT -->
-            <svg v-else-if="progVisualKind(lp.key) === 'matrix' || progVisualKind(lp.key) === 'fft'" viewBox="0 0 240 96" class="dsc-svg">
-              <rect x="20" y="20" width="46" height="46" rx="5" fill="#eaf7f4" stroke="#14846e" stroke-width="1.5" />
-              <text x="43" y="47" text-anchor="middle" font-size="11" font-weight="800" fill="#0f5c4d">A</text>
-              <text x="77" y="47" text-anchor="middle" font-size="12" font-weight="800" fill="#4f645f">×</text>
-              <rect x="88" y="20" width="46" height="46" rx="5" fill="#fdf3e7" stroke="#c25e00" stroke-width="1.5" />
-              <text x="111" y="47" text-anchor="middle" font-size="11" font-weight="800" fill="#854200">B</text>
-              <path d="M140 43 L162 43" stroke="#0f5c4d" stroke-width="1.8" />
-              <rect x="166" y="20" width="52" height="46" rx="5" fill="#0f5c4d" />
-              <text x="192" y="47" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">局部复用</text>
-            </svg>
-
-            <!-- 图指针遍历 / B树索引 -->
-            <svg v-else-if="progVisualKind(lp.key) === 'graph' || progVisualKind(lp.key) === 'btree'" viewBox="0 0 240 96" class="dsc-svg">
-              <circle cx="42" cy="48" r="14" fill="#0f5c4d" />
-              <text x="42" y="52" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">根</text>
-              <circle cx="110" cy="26" r="13" fill="#fdf3e7" stroke="#c25e00" stroke-width="1.5" />
-              <circle cx="110" cy="70" r="13" fill="#fdf3e7" stroke="#c25e00" stroke-width="1.5" />
-              <circle cx="184" cy="24" r="13" fill="#eaf7f4" stroke="#14846e" stroke-width="1.5" />
-              <circle cx="184" cy="72" r="13" fill="#eaf7f4" stroke="#14846e" stroke-width="1.5" />
-              <path d="M56 43 L97 29 M56 53 L97 67 M123 26 L171 24 M123 68 L171 28 M123 72 L171 72" stroke="#537a71" stroke-width="1.6" />
-            </svg>
-
-            <!-- 跨页哈希 / WAL页拷贝 -->
-            <svg v-else-if="progVisualKind(lp.key) === 'page_hash' || progVisualKind(lp.key) === 'wal_copy'" viewBox="0 0 240 96" class="dsc-svg">
-              <g v-for="idx in 4" :key="idx" :transform="`translate(${14 + (idx - 1) * 54}, 24)`">
-                <rect width="46" height="48" rx="5" fill="#f3f0fa" stroke="#5e548e" stroke-width="1.4" />
-                <text x="23" y="22" text-anchor="middle" font-size="9.5" font-weight="700" fill="#473e72">4K页</text>
-                <text x="23" y="38" text-anchor="middle" font-size="8.8" fill="#5e548e">#{{ idx * 128 }}</text>
-              </g>
-              <path d="M37 22 Q90 4 145 22 Q175 8 199 22" fill="none" stroke="#c25e00" stroke-width="1.8" stroke-dasharray="3 2" />
-            </svg>
-
-            <!-- 连续流 / 环形缓冲 / 自定义 -->
-            <svg v-else viewBox="0 0 240 96" class="dsc-svg">
-              <rect x="18" y="24" width="204" height="18" rx="9" fill="#eaf7f4" stroke="#14846e" stroke-width="1.4" />
-              <rect x="24" y="28" width="136" height="10" rx="5" fill="#14846e" />
-              <rect x="18" y="54" width="204" height="18" rx="9" fill="#fdf3e7" stroke="#c25e00" stroke-width="1.4" />
-              <rect x="56" y="58" width="142" height="10" rx="5" fill="#c25e00" />
-            </svg>
+            <VisioSchematics
+              mode="program"
+              :variant="progVisualKind(lp.key)"
+              :workset-kb="lp.working_set_kb"
+            />
           </div>
 
           <div class="dsc-footer">
@@ -766,15 +554,19 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
         </article>
       </div>
 
-      <!-- 合成微基准探针网格 -->
+      <!-- 合成微基准探针网格（同步配备 Visio 硬件探针框图） -->
       <div v-else class="duo-visual-grid">
         <article
           v-for="pb in SYNTHETIC_VICTIM_PROBES"
           :key="pb.key"
           class="duo-scheme-card compact"
           :class="{ selected: victimIsSynthetic && victim.kind === pb.key }"
+          :data-hover-tip="pb.desc"
           @click="emit('pick-victim-synthetic', pb.key)"
         >
+          <div class="dsc-diagram-box sm">
+            <VisioSchematics mode="probe" :variant="pb.key" :workset-kb="llcKb" />
+          </div>
           <div class="dsc-footer">
             <div class="dsc-title-row">
               <span class="dsc-check" :class="{ on: victimIsSynthetic && victim.kind === pb.key }">
@@ -783,7 +575,6 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
               <strong class="dsc-name">{{ pb.name }}</strong>
             </div>
             <span class="dsc-sub-pill">{{ pb.badge }}</span>
-            <p class="dsc-probe-desc">{{ pb.desc }}</p>
           </div>
         </article>
       </div>
@@ -1211,66 +1002,15 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
 }
 
 .dsc-diagram-box {
-  background: #ffffff;
-  border: 1px solid var(--rvs-border);
-  border-radius: 12px;
-  height: 132px;
+  width: 100%;
+  border-radius: 6px;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 4px 6px;
-  overflow: hidden;
 }
 .dsc-diagram-box.sm {
-  height: 100px;
-}
-html[data-lab-dark='1'] .dsc-diagram-box {
-  background: #13221f;
-}
-.dsc-svg {
   width: 100%;
-  height: 100%;
-}
-
-.svg-c-vic {
-  font-size: 9.8px;
-  font-weight: 800;
-  fill: #ffffff;
-}
-.svg-c-if {
-  font-size: 9.6px;
-  font-weight: 700;
-  fill: #0f5c4d;
-}
-.svg-c-amber {
-  font-size: 9.6px;
-  font-weight: 700;
-  fill: #8c4100;
-}
-.svg-c-violet {
-  font-size: 9.4px;
-  font-weight: 700;
-  fill: #473e72;
-}
-.svg-c-idle {
-  font-size: 9.5px;
-  font-weight: 600;
-  fill: #7f948e;
-}
-.svg-hw-ttl {
-  font-size: 10px;
-  font-weight: 800;
-  fill: #0f5c4d;
-}
-.svg-hw-amber {
-  font-size: 10px;
-  font-weight: 800;
-  fill: #8c4100;
-}
-.svg-hw-violet {
-  font-size: 10px;
-  font-weight: 800;
-  fill: #473e72;
 }
 
 .dsc-footer {
@@ -1331,7 +1071,8 @@ html[data-lab-dark='1'] .dsc-diagram-box {
   border-radius: 999px;
 }
 .duo-scheme-card.selected .dsc-sub-pill {
-  background: #ffffff;
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-accent-border);
   color: var(--rvs-accent);
 }
 

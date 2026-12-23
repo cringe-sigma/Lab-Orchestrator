@@ -6,6 +6,7 @@ import {
   contentionApi,
   type BoardData,
 } from '../api/client'
+import VisioSchematics from '../components/VisioSchematics.vue'
 
 const boards = ref<BoardData[]>([])
 const contentionCount = ref(0)
@@ -112,60 +113,7 @@ onMounted(fetchOverview)
         :class="{ primary: card.key === 'schemes' }"
       >
         <div class="dec-art">
-          <!-- 1) 干扰方案中心示意图 -->
-          <svg v-if="card.key === 'schemes'" viewBox="0 0 220 96" class="dec-svg">
-            <rect x="12" y="10" width="44" height="24" rx="5" fill="#dcefe7" stroke="#1f6f54" stroke-width="1.6" />
-            <text x="34" y="25" text-anchor="middle" font-size="9.5" font-weight="800" fill="#16523d">★C0 被测</text>
-            <rect x="64" y="10" width="44" height="24" rx="5" fill="#f7e8e4" stroke="#b8533c" stroke-width="1.4" />
-            <text x="86" y="25" text-anchor="middle" font-size="9" font-weight="700" fill="#983b28">C1 缓存</text>
-            <rect x="116" y="10" width="44" height="24" rx="5" fill="#faefd9" stroke="#b97a22" stroke-width="1.4" />
-            <text x="138" y="25" text-anchor="middle" font-size="9" font-weight="700" fill="#8e5a10">C2 跨行</text>
-            <rect x="168" y="10" width="40" height="24" rx="5" fill="#ece8f8" stroke="#6852a3" stroke-width="1.4" />
-            <text x="188" y="25" text-anchor="middle" font-size="9" font-weight="700" fill="#513c88">C3 TLB</text>
-            <path d="M34 34 V56 M86 34 V56 M138 34 V56 M188 34 V56" stroke="#7d9489" stroke-width="1.6" stroke-dasharray="3 2" />
-            <rect x="18" y="56" width="184" height="28" rx="7" fill="#eaf3ee" stroke="#2c7a5f" stroke-width="1.6" />
-            <text x="110" y="74" text-anchor="middle" font-size="10" font-weight="800" fill="#1c5843">共享 LLC · 总线 · DRAM 争用</text>
-          </svg>
-
-          <!-- 2) 批量干扰测试示意图 -->
-          <svg v-else-if="card.key === 'batch'" viewBox="0 0 220 96" class="dec-svg">
-            <g v-for="r in [0, 1, 2]" :key="'br' + r">
-              <g v-for="c in [0, 1, 2, 3]" :key="'bc' + c">
-                <rect
-                  :x="24 + c * 44"
-                  :y="12 + r * 25"
-                  width="36"
-                  height="19"
-                  rx="4"
-                  :fill="r === 1 && c === 2 ? '#eab5a8' : (r + c) % 2 === 0 ? '#dcefe7' : '#edf3f0'"
-                  :stroke="r === 1 && c === 2 ? '#b8533c' : '#8fb3a2'"
-                  stroke-width="1.3"
-                />
-              </g>
-            </g>
-            <text x="130" y="50" text-anchor="middle" font-size="8.8" font-weight="800" fill="#7f2b1a">2.4×</text>
-          </svg>
-
-          <!-- 3) 最坏干扰搜索示意图 -->
-          <svg v-else-if="card.key === 'autotune'" viewBox="0 0 220 96" class="dec-svg">
-            <line x1="22" y1="78" x2="198" y2="78" stroke="#9eb3a8" stroke-width="1.4" />
-            <line x1="22" y1="16" x2="22" y2="78" stroke="#9eb3a8" stroke-width="1.4" />
-            <path d="M 28 70 Q 66 64, 96 44 T 156 26 L 190 22" fill="none" stroke="#1f6f54" stroke-width="2.4" />
-            <circle cx="96" cy="44" r="3.5" fill="#1f6f54" />
-            <circle cx="156" cy="26" r="4" fill="#b8533c" />
-            <circle cx="190" cy="22" r="5" fill="#b8533c" stroke="#ffffff" stroke-width="1.5" />
-            <text x="164" y="16" font-size="9" font-weight="800" fill="#983b28">★最坏点</text>
-          </svg>
-
-          <!-- 4) 耗时分布与 WCET 示意图 -->
-          <svg v-else viewBox="0 0 220 96" class="dec-svg">
-            <line x1="18" y1="78" x2="202" y2="78" stroke="#9eb3a8" stroke-width="1.4" />
-            <path d="M 26 78 Q 48 24, 70 78" fill="rgba(31,111,84,0.22)" stroke="#1f6f54" stroke-width="2" />
-            <path d="M 88 78 Q 126 18, 174 78" fill="rgba(184,83,60,0.20)" stroke="#b8533c" stroke-width="2" />
-            <line x1="178" y1="16" x2="178" y2="78" stroke="#b8533c" stroke-width="1.6" stroke-dasharray="3 2" />
-            <text x="50" y="22" text-anchor="middle" font-size="8.8" font-weight="700" fill="#1f6f54">Solo</text>
-            <text x="176" y="14" text-anchor="end" font-size="8.8" font-weight="800" fill="#983b28">WCET</text>
-          </svg>
+          <VisioSchematics mode="dashboard" :variant="card.key" />
         </div>
 
         <div class="dec-body">
@@ -353,19 +301,12 @@ onMounted(fetchOverview)
   background: var(--rvs-accent-soft, #eef6f2);
 }
 .dec-art {
-  background: var(--rvs-bg-sub, #f4f8f5);
-  border: 1px solid var(--rvs-border, #dce6e0);
-  border-radius: 12px;
-  padding: 8px 10px;
+  width: 100%;
+  border-radius: 6px;
+  overflow: hidden;
   display: flex;
   justify-content: center;
   align-items: center;
-}
-.dec-svg {
-  width: 100%;
-  max-width: 250px;
-  height: 92px;
-  display: block;
 }
 .dec-title-row {
   display: flex;

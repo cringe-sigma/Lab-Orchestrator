@@ -5903,8 +5903,8 @@ function exportSelectedCsv() {
             <div class="sl-topo-grid">
               <div class="sl-topo-svg-col">
                 <svg viewBox="0 0 460 316" class="soc-svg interactive-topo-svg">
-                  <rect x="4" y="4" width="452" height="308" rx="2" fill="#fbfcfd" stroke="#dce4ec" stroke-width="1" @click.self="selectedTopoNode = 'all'" />
-                  <text x="16" y="22" fill="#64748b" font-size="9.8" font-weight="600" font-family="Consolas, 'Microsoft YaHei', monospace">
+                  <rect x="4" y="4" width="452" height="308" rx="2" fill="var(--rvs-bg-panel, #fbfcfd)" stroke="var(--rvs-border, #dce4ec)" stroke-width="1" @click.self="selectedTopoNode = 'all'" />
+                  <text x="16" y="22" fill="var(--rvs-text-muted, #64748b)" font-size="9.8" font-weight="600" font-family="Consolas, 'Microsoft YaHei', monospace">
                     点击物理核或共享硬件层可高亮访存路径 · 线宽与色阶对应资源使用程度
                   </text>
 
@@ -5920,17 +5920,17 @@ function exportSelectedCsv() {
                         width="99"
                         height="58"
                         rx="2"
-                        :fill="selectedTopoNode === `cpu${cid}` ? '#e2efec' : '#eff5f4'"
-                        stroke="#386b5e"
+                        fill="var(--rvs-accent-soft, #eff5f4)"
+                        stroke="var(--rvs-accent, #0f5c4d)"
                         :stroke-width="selectedTopoNode === `cpu${cid}` ? 2.0 : 1.45"
                       />
-                      <text x="49.5" y="17" text-anchor="middle" fill="#2d574c" font-size="10.4" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
+                      <text x="49.5" y="17" text-anchor="middle" fill="var(--rvs-accent, #0f5c4d)" font-size="10.4" font-weight="700" font-family="Consolas, 'Microsoft YaHei', monospace">
                         ★CPU {{ cid }} [被测]
                       </text>
-                      <text x="49.5" y="33" text-anchor="middle" fill="#1e293b" font-size="9.2" font-weight="600">
+                      <text x="49.5" y="33" text-anchor="middle" fill="var(--rvs-text-main, #1e293b)" font-size="9.2" font-weight="600">
                         {{ victimShortDisplay.slice(0, 12) }}
                       </text>
-                      <text x="49.5" y="47" text-anchor="middle" fill="#526071" font-size="8.6" font-family="Consolas, monospace">
+                      <text x="49.5" y="47" text-anchor="middle" fill="var(--rvs-text-muted, #526071)" font-size="8.6" font-family="Consolas, monospace">
                         {{ victim.working_set_kb }}K · {{ victimIsSyntheticMode ? '探针' : '真实' }}
                       </text>
                     </g>
@@ -5946,8 +5946,8 @@ function exportSelectedCsv() {
                         width="99"
                         height="58"
                         rx="2"
-                        :fill="selectedTopoNode === `cpu${cid}` ? '#e5eef5' : getInterfererForCore(cid)?.enabled ? '#f3f7fa' : '#f8fafc'"
-                        :stroke="getInterfererForCore(cid)?.enabled || selectedTopoNode === `cpu${cid}` ? '#2f5568' : '#cbd5e1'"
+                        :fill="selectedTopoNode === `cpu${cid}` ? 'var(--rvs-accent-soft)' : getInterfererForCore(cid)?.enabled ? 'var(--rvs-bg-panel)' : 'var(--rvs-bg-sub)'"
+                        :stroke="getInterfererForCore(cid)?.enabled || selectedTopoNode === `cpu${cid}` ? 'var(--rvs-accent-bright)' : 'var(--rvs-border-strong)'"
                         :stroke-width="selectedTopoNode === `cpu${cid}` ? 2.0 : getInterfererForCore(cid)?.enabled ? 1.35 : 1"
                         :stroke-dasharray="getInterfererForCore(cid)?.enabled ? 'none' : '3 2'"
                       />
@@ -5955,7 +5955,7 @@ function exportSelectedCsv() {
                         x="49.5"
                         y="17"
                         text-anchor="middle"
-                        :fill="getInterfererForCore(cid)?.enabled ? '#2f5568' : '#94a3b8'"
+                        :fill="getInterfererForCore(cid)?.enabled ? 'var(--rvs-accent-bright)' : 'var(--rvs-text-muted)'"
                         font-size="10.4"
                         font-weight="700"
                         font-family="Consolas, monospace"
@@ -5966,7 +5966,7 @@ function exportSelectedCsv() {
                         x="49.5"
                         y="33"
                         text-anchor="middle"
-                        :fill="getInterfererForCore(cid)?.enabled ? '#1e293b' : '#94a3b8'"
+                        :fill="getInterfererForCore(cid)?.enabled ? 'var(--rvs-text-main)' : 'var(--rvs-text-muted)'"
                         font-size="9.2"
                         font-weight="600"
                       >
@@ -5978,7 +5978,7 @@ function exportSelectedCsv() {
                             : '空闲'
                         }}
                       </text>
-                      <text x="49.5" y="47" text-anchor="middle" fill="#64748b" font-size="8.6" font-family="Consolas, monospace">
+                      <text x="49.5" y="47" text-anchor="middle" fill="var(--rvs-text-muted)" font-size="8.6" font-family="Consolas, monospace">
                         {{
                           getInterfererForCore(cid)?.enabled
                             ? isInterfererRealMode(getInterfererForCore(cid))
@@ -5993,7 +5993,7 @@ function exportSelectedCsv() {
                       <path
                         v-if="liveTopoModel.corePaths[`cpu${cid}`]?.includes('tlb')"
                         :d="`M ${65 + cid * 109} 90 L ${65 + cid * 109} 110 L ${52 + cid * 24} 110 L ${52 + cid * 24} 142`"
-                        :stroke="cid === victimCoreId ? '#386b5e' : '#526b7d'"
+                        :stroke="cid === victimCoreId ? 'var(--rvs-accent)' : 'var(--rvs-accent-bright)'"
                         :stroke-dasharray="cid === victimCoreId ? 'none' : '3 2'"
                         :stroke-width="coreWireWidth(cid, 'tlb')"
                         :opacity="isTopoCoreHighlighted(cid) ? 0.85 : 0.18"
@@ -6001,7 +6001,7 @@ function exportSelectedCsv() {
                       />
                       <path
                         :d="`M ${65 + cid * 109} 90 L ${65 + cid * 109} 124 L ${215 + cid * 36} 124 L ${215 + cid * 36} 142`"
-                        :stroke="cid === victimCoreId ? '#386b5e' : '#2f5568'"
+                        :stroke="cid === victimCoreId ? 'var(--rvs-accent)' : 'var(--rvs-accent-bright)'"
                         :stroke-width="coreWireWidth(cid, 'llc')"
                         :opacity="isTopoCoreHighlighted(cid) ? 0.92 : 0.18"
                         fill="none"
