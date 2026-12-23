@@ -1247,6 +1247,7 @@ def generate_contention_c_source(spec: ContentionExperimentSpec) -> str:
         for idx, c in enumerate(sorted_cores)
     )
     num_workers = len(sorted_cores)
+    use_thread_cputime = 0 if getattr(spec.victim, "kind", "") == "shell_cmd" else 1
 
     return f"""/*
  * Lab-Orchestrator Auto-Generated Multicore Contention Runner (C11, PMU-Free)
@@ -1293,7 +1294,12 @@ static void pin_current_thread(int core_id) {{
 
 static double now_ms(void) {{
     struct timespec ts;
+#if {use_thread_cputime}
+    /* 用户态 C 被测函数无阻塞系统调用：使用线程在核执行时钟，完整计入全部缓存/总线/DRAM 停顿周期，同时排除外部无关进程分时抢占离核时间 */
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+#else
     clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+#endif
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
 }}
 
@@ -1377,28 +1383,36 @@ int main(int argc, char **argv) {{
     memset(workers, 0, sizeof(workers));
 {worker_init_entries}
 
+    int active_worker_cnt = 0;
     for (int i = 0; i < {num_workers}; ++i) {{
-        pthread_create(&workers[i].tid, NULL, worker_entry, &workers[i]);
+        if (workers[i].enabled) {{
+            active_worker_cnt++;
+            pthread_create(&workers[i].tid, NULL, worker_entry, &workers[i]);
+        }}
     }}
 
-    while (g_ready_workers < {num_workers}) {{
+    while (g_ready_workers < active_worker_cnt) {{
         struct timespec ts = {{0, 1000000}};
         nanosleep(&ts, NULL);
     }}
     for (int i = 0; i < {num_workers}; ++i) {{
-        if (!workers[i].buf) return 2;
+        if (workers[i].enabled && !workers[i].buf) return 2;
     }}
 
     /* 预热 Core 0 被测缓冲区页映射，消除首次缺页异常干扰 */
     g_prevent_opt += run_victim_core0(vbuf, vlen);
 
     if (pmu_mode == 2) {{
-        __atomic_store_n(&g_phase, 2, __ATOMIC_SEQ_CST);
-        struct timespec wu = {{0, 8000000}};
-        nanosleep(&wu, NULL);
+        if (active_worker_cnt > 0) {{
+            __atomic_store_n(&g_phase, 2, __ATOMIC_SEQ_CST);
+            struct timespec wu = {{0, 8000000}};
+            nanosleep(&wu, NULL);
+        }}
         for (int k = 0; k < 2; ++k) g_prevent_opt += run_victim_core0(vbuf, vlen);
         __atomic_store_n(&g_phase, -1, __ATOMIC_SEQ_CST);
-        for (int i = 0; i < {num_workers}; ++i) {{ pthread_join(workers[i].tid, NULL); free(workers[i].buf); }}
+        for (int i = 0; i < {num_workers}; ++i) {{
+            if (workers[i].enabled) {{ pthread_join(workers[i].tid, NULL); free(workers[i].buf); }}
+        }}
         free(vbuf);
         return 0;
     }}
@@ -1416,30 +1430,40 @@ int main(int argc, char **argv) {{
         g_prevent_opt += run_victim_core0(vbuf, vlen);
         double solo_ms = now_ms() - t0;
 
-        /* 2. Idle-Background 后台空转开销基线 */
-        __atomic_store_n(&g_phase, 1, __ATOMIC_SEQ_CST);
-        nanosleep(&settle, NULL);
-        double t1 = now_ms();
-        g_prevent_opt += run_victim_core0(vbuf, vlen);
-        double idle_bg_ms = now_ms() - t1;
-        double overhead_ms = idle_bg_ms > solo_ms ? (idle_bg_ms - solo_ms) : 0.0;
+        double idle_bg_ms = solo_ms;
+        double overhead_ms = 0.0;
+        double corun_ms = solo_ms;
+        double net_delay_ms = 0.0;
+        double slowdown = 1.0;
 
-        /* 3. Co-Run 并发共享存储争用实测 */
-        __atomic_store_n(&g_phase, 2, __ATOMIC_SEQ_CST);
-        struct timespec warmup = {{0, 8000000}}; /* 8ms 让后台核打满各自访存通道 */
-        nanosleep(&warmup, NULL);
-        double t2 = now_ms();
-        g_prevent_opt += run_victim_core0(vbuf, vlen);
-        double corun_ms = now_ms() - t2;
+        /* 仅当至少有 1 个后台干扰核启用时，才测量多线程空转阶段与并发争用阶段（纯单核独立基线无同步开销） */
+        if (active_worker_cnt > 0) {{
+            /* 2. Idle-Background 后台空转开销基线（保留带符号原始差值供后端无偏均值估计，避免单侧截断把随机抖动放大为正开销） */
+            __atomic_store_n(&g_phase, 1, __ATOMIC_SEQ_CST);
+            nanosleep(&settle, NULL);
+            double t1 = now_ms();
+            g_prevent_opt += run_victim_core0(vbuf, vlen);
+            idle_bg_ms = now_ms() - t1;
+            overhead_ms = idle_bg_ms - solo_ms;
 
-        __atomic_store_n(&g_phase, 0, __ATOMIC_SEQ_CST);
-        while (__atomic_load_n(&g_active_corun, __ATOMIC_SEQ_CST) > 0) {{
-            struct timespec wait_drain = {{0, 500000}};
-            nanosleep(&wait_drain, NULL);
+            /* 3. Co-Run 并发共享存储争用实测 */
+            __atomic_store_n(&g_phase, 2, __ATOMIC_SEQ_CST);
+            struct timespec warmup = {{0, 8000000}}; /* 8ms 让后台核打满各自访存通道 */
+            nanosleep(&warmup, NULL);
+            double t2 = now_ms();
+            g_prevent_opt += run_victim_core0(vbuf, vlen);
+            corun_ms = now_ms() - t2;
+
+            __atomic_store_n(&g_phase, 0, __ATOMIC_SEQ_CST);
+            while (__atomic_load_n(&g_active_corun, __ATOMIC_SEQ_CST) > 0) {{
+                struct timespec wait_drain = {{0, 500000}};
+                nanosleep(&wait_drain, NULL);
+            }}
+            double baseline_ms = idle_bg_ms > solo_ms ? idle_bg_ms : solo_ms;
+            net_delay_ms = corun_ms > baseline_ms ? (corun_ms - baseline_ms) : 0.0;
+            if (overhead_ms < 0.0) overhead_ms = 0.0;
+            slowdown = solo_ms > 0.0001 ? (corun_ms / solo_ms) : 1.0;
         }}
-        double net_delay_ms = corun_ms - overhead_ms - solo_ms;
-        if (net_delay_ms < 0.0) net_delay_ms = 0.0;
-        double slowdown = solo_ms > 0.0001 ? (corun_ms / solo_ms) : 1.0;
         double temp_c = read_chip_temp_c();
 
         printf("__MUCO_ROUND__ {{\\"round\\":%d,\\"solo_ms\\":%.4f,\\"idle_bg_ms\\":%.4f,\\"overhead_ms\\":%.4f,\\"corun_ms\\":%.4f,\\"net_delay_ms\\":%.4f,\\"slowdown\\":%.4f,\\"temp_c\\":%.1f}}\\n",
@@ -1449,8 +1473,10 @@ int main(int argc, char **argv) {{
 
     __atomic_store_n(&g_phase, -1, __ATOMIC_SEQ_CST);
     for (int i = 0; i < {num_workers}; ++i) {{
-        pthread_join(workers[i].tid, NULL);
-        free(workers[i].buf);
+        if (workers[i].enabled) {{
+            pthread_join(workers[i].tid, NULL);
+            free(workers[i].buf);
+        }}
     }}
     free(vbuf);
     return 0;
@@ -1483,24 +1509,26 @@ def _normal_two_sided_p(t_abs: float, df: int) -> float:
     return max(0.0, min(1.0, math.erfc(z / math.sqrt(2.0))))
 
 
-def compute_contention_summary(rounds_data: list[dict[str, Any]]) -> dict[str, Any]:
+def compute_contention_summary(
+    rounds_data: list[dict[str, Any]],
+    has_active_interferers: bool = True,
+) -> dict[str, Any]:
     if not rounds_data:
         return {}
 
     solos = [float(r["solo_ms"]) for r in rounds_data]
-    overheads = [float(r["overhead_ms"]) for r in rounds_data]
+    idle_bgs = [float(r.get("idle_bg_ms", r["solo_ms"])) for r in rounds_data]
     coruns = [float(r["corun_ms"]) for r in rounds_data]
-    net_delays = [float(r["net_delay_ms"]) for r in rounds_data]
+    raw_pair_diffs = [coruns[i] - solos[i] for i in range(len(rounds_data))]
     temps = [float(r["temp_c"]) for r in rounds_data if float(r.get("temp_c", -1)) > 0]
 
-    # 按净干扰延迟排序做配对去极值（确保同一轮配对关系不拆散）
-    _, dropped_idx = _trimmed_slice(net_delays)
+    # 按配对并发差值排序做配对去极值（确保同一轮 Solo / Idle-BG / Co-Run 配对关系不拆散）
+    _, dropped_idx = _trimmed_slice(raw_pair_diffs)
     kept_indices = [i for i in range(len(rounds_data)) if i not in dropped_idx]
 
     k_solo = [solos[i] for i in kept_indices]
-    k_ovh = [overheads[i] for i in kept_indices]
+    k_idle_bg = [idle_bgs[i] for i in kept_indices]
     k_corun = [coruns[i] for i in kept_indices]
-    k_net = [net_delays[i] for i in kept_indices]
 
     def _mean(arr: list[float]) -> float:
         return sum(arr) / len(arr) if arr else 0.0
@@ -1512,9 +1540,17 @@ def compute_contention_summary(rounds_data: list[dict[str, Any]]) -> dict[str, A
         return math.sqrt(sum((x - m) ** 2 for x in arr) / (len(arr) - 1))
 
     m_solo = _mean(k_solo)
-    m_ovh = _mean(k_ovh)
+    m_idle_bg = _mean(k_idle_bg)
     m_corun = _mean(k_corun)
-    m_net = _mean(k_net)
+    # 无偏估计同步开销：先求去极值均值再相减（避免逐轮 max(0, X-Y) 单侧截断把随机抖动放大为假同步开销）；0 干扰核独立基线严格为 0
+    if not has_active_interferers:
+        m_ovh = 0.0
+        m_net = 0.0
+        k_net = [0.0 for _ in kept_indices]
+    else:
+        m_ovh = max(0.0, m_idle_bg - m_solo)
+        m_net = max(0.0, m_corun - m_solo - m_ovh)
+        k_net = [max(0.0, k_corun[j] - max(k_solo[j], k_idle_bg[j])) for j in range(len(kept_indices))]
     sd_net = _std(k_net)
 
     n_k = len(k_net)
@@ -1738,7 +1774,9 @@ async def launch_contention_measurement(
                     await bg_db.commit()
                     return
 
-                summary = compute_contention_summary(rounds_parsed)
+                vcid_eff = max(0, int(getattr(spec.victim, "core_id", 0)))
+                has_active_bg = any(c.enabled and c.core_id != vcid_eff for c in spec.interferers)
+                summary = compute_contention_summary(rounds_parsed, has_active_interferers=has_active_bg)
                 if pmu_corun:
                     summary["pmu_events"] = pmu_corun
                     summary["pmu_solo_events"] = pmu_solo
