@@ -10,6 +10,7 @@ import type {
 import { getPrimitiveParamSpec } from '../utils/primitiveRanges'
 import { resolveProgramMeta } from '../utils/programLibraryFilter'
 import VisioSchematics from './VisioSchematics.vue'
+import VictimCodeCfgDrawer from './VictimCodeCfgDrawer.vue'
 
 export type HubNodeKey = 'rig' | 'victim' | 'cores' | 'schemes'
 
@@ -61,7 +62,7 @@ const emit = defineEmits<{
 }>()
 
 const schemeGalleryTab = ref<'recommended' | 'all' | 'custom'>('recommended')
-const victimGalleryTab = ref<'real' | 'synthetic'>('real')
+const victimGalleryTab = ref<'all' | 'synthetic' | 'real'>('all')
 const victimSearch = ref('')
 // 默认不强制锁定任何预设方案：进入实验台即为自由配置模式，方案完全作为可选快捷模板
 const activeSelectedSchemeKey = ref<string | null>(null)
@@ -358,14 +359,108 @@ function progVisualKind(key: string): string {
   return 'custom'
 }
 
-const SYNTHETIC_VICTIM_PROBES = [
-  { key: 'ss_ptr_chase', name: '随机链表指针探针', badge: '缺失延迟敏感', desc: '单环随机指针解引用，绕过硬件顺序预取，直测缓存与主存访问延迟' },
-  { key: 'cache', name: '共享缓存写入探针', badge: 'LLC 容量敏感', desc: '按 64B 步长循环读写工作集，精确测量共享末级缓存替换影响' },
-  { key: 'row_buffer', name: 'DRAM 跨行延迟探针', badge: '行缓冲冲突敏感', desc: '按 8KiB 跨行步长交替访存，测量 DRAM 同存储体行激活争用' },
-  { key: 'tlb', name: 'TLB 跨页访问探针', badge: '页表缓存敏感', desc: '按 4KiB 页面步长跳跃访问数百页，测量页表缓存替换与遍历延迟' },
-  { key: 'memory', name: '主存连续带宽探针', badge: '总线带宽敏感', desc: '超 LLC 大工作集连续流式访存，测量片上内存控制器队列阻塞' },
-  { key: 'asm_micro', name: '缓存行强制刷回探针', badge: '一致性刷回敏感', desc: 'ARM64 显式缓存清理失效指令序列，测量总线写回通路延迟' },
+interface SyntheticVictimItem {
+  key: string
+  name: string
+  badge: string
+  resources: string[]
+  desc: string
+}
+
+const SYNTHETIC_VICTIM_PROBES: SyntheticVictimItem[] = [
+  {
+    key: 'cache',
+    name: '共享缓存写入合成程序',
+    badge: '64B 步长循环读写',
+    resources: ['Shared LLC', '脏行回写'],
+    desc: '按 64B 缓存行步长循环扫描可调工作集，可控测试共享末级缓存替换敏感度',
+  },
+  {
+    key: 'row_buffer',
+    name: 'DRAM 跨行冲突合成程序',
+    badge: '≥8KiB 双区乒乓跨行',
+    resources: ['DRAM 行缓冲', '主存控制器'],
+    desc: '将缓冲区拆分为前后双半区交替读写，直测同存储体 DRAM 行激活与预充电惩罚',
+  },
+  {
+    key: 'tlb',
+    name: 'TLB 跨页表跳跃合成程序',
+    badge: '4096B 跨物理页步进',
+    resources: ['dTLB 页表', 'MMU 页表遍历'],
+    desc: '固定以 4KiB 物理页步长跨数百页跳跃访存，直测页表缓存击穿与多级页表遍历延迟',
+  },
+  {
+    key: 'ss_ptr_chase',
+    name: '随机链表指针追逐合成程序',
+    badge: '单环依赖解引用 · 反预取',
+    resources: ['Shared LLC', '缓存缺失延迟'],
+    desc: '前后访存存在严格指针数据依赖，彻底规避硬件顺序预取器，纯净测量各级存储真实延迟',
+  },
+  {
+    key: 'memory',
+    name: '主存连续带宽流合成程序',
+    badge: '超 LLC 连续流式读写',
+    resources: ['主存带宽', '片上总线'],
+    desc: '以超末级缓存容量的大数组连续突发读写，测试内存控制器请求队列排队延迟',
+  },
+  {
+    key: 'bus_coherency',
+    name: '多核原子锁总线争用合成程序',
+    badge: '原子读改写一致性请求',
+    resources: ['总线一致性', 'Shared LLC'],
+    desc: '高频执行跨核共享缓存行原子累加操作，测量片上一致性窥探仲裁延迟',
+  },
+  {
+    key: 'tim_duty_mixer',
+    name: '占空比受控混合访存合成程序',
+    badge: '突发访存 + 静默周期可调',
+    resources: ['主存带宽', 'DRAM 行缓冲'],
+    desc: '按设定占空比交替执行跨行访存突发与空转留白，用于受控带宽比例下的实时响应测量',
+  },
+  {
+    key: 'asm_micro',
+    name: '缓存行强制刷回合成程序',
+    badge: 'ARM64 dc civac + dsb',
+    resources: ['总线一致性', '回写队列'],
+    desc: '直接通过底层缓存清理失效指令将脏缓存行强制推向全局一致性点，测试确定性写回阻塞',
+  },
 ]
+
+const filteredSyntheticPrograms = computed(() => {
+  const kw = victimSearch.value.trim().toLowerCase()
+  if (!kw) return SYNTHETIC_VICTIM_PROBES
+  return SYNTHETIC_VICTIM_PROBES.filter((pb) =>
+    `${pb.name} ${pb.key} ${pb.badge} ${pb.desc} ${pb.resources.join(' ')} 合成`
+      .toLowerCase()
+      .includes(kw),
+  )
+})
+
+function syntheticDefaultSpec(primKey: string) {
+  return getPrimitiveParamSpec(primKey, props.llcKb)
+}
+
+function isSyntheticItemSelected(primKey: string): boolean {
+  return victimIsSynthetic.value && props.victim.kind === primKey
+}
+
+function onUpdateSyntheticVictimParam(
+  primKey: string,
+  payload: {
+    field: 'working_set_kb' | 'stride_bytes' | 'access_mode' | 'duty_pct' | 'iterations'
+    value: number | string
+  },
+) {
+  if (!isSyntheticItemSelected(primKey)) {
+    emit('pick-victim-synthetic', primKey)
+  }
+  ;(props.victim as any)[payload.field] = payload.value
+}
+
+function openVictimSelector(tab: 'all' | 'synthetic' | 'real' = 'all') {
+  victimGalleryTab.value = tab
+  emit('update:hubNode', 'victim')
+}
 
 const victimIsSynthetic = computed(
   () =>
@@ -447,11 +542,28 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
 
       <!-- 三张并列平级的中心模块卡：1.被测任务  2.并发干扰(可0干扰)  3.快捷方案模板(完全可选) -->
       <div class="rig-cards-grid">
-        <!-- 模块 A：被测任务 -->
-        <article class="rig-facet-card" @click="emit('update:hubNode', 'victim')">
+        <!-- 模块 A：被测任务（支持合成程序与真实测试程序） -->
+        <article class="rig-facet-card" @click="openVictimSelector('all')">
           <div class="rfc-top">
             <span class="rfc-badge primary">★ CPU {{ victimCid }} · 被测任务</span>
-            <span class="rfc-meta">GCC {{ victim.compile_flags || '-O2' }}</span>
+            <div class="rfc-mini-seg" @click.stop>
+              <button
+                type="button"
+                :class="{ on: victimIsSynthetic }"
+                title="点击从合成程序列表中选择被测任务"
+                @click="openVictimSelector('synthetic')"
+              >
+                合成程序
+              </button>
+              <button
+                type="button"
+                :class="{ on: !victimIsSynthetic }"
+                title="点击从真实业务程序列表中选择被测任务"
+                @click="openVictimSelector('real')"
+              >
+                真实程序
+              </button>
+            </div>
           </div>
           <div class="dsc-diagram-box">
             <VisioSchematics
@@ -462,11 +574,16 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           </div>
           <div class="rfc-body">
             <strong>{{ victimTitle }}</strong>
-            <span>工作集 {{ victim.working_set_kb }} KiB · 每轮 {{ victim.iterations }} 次迭代</span>
+            <span>
+              {{ victimIsSynthetic ? '合成程序' : '真实程序' }} · 工作集 {{ victim.working_set_kb }} KiB ·
+              <template v-if="victimIsSynthetic">步长 {{ victim.stride_bytes || 64 }} B</template>
+              <template v-else>每轮 {{ victim.iterations }} 次迭代</template>
+              · GCC {{ victim.compile_flags || '-O2' }}
+            </span>
           </div>
           <div class="rfc-actions" @click.stop>
-            <button type="button" class="rfc-link-btn" @click="emit('update:hubNode', 'victim')">
-              更换被测程序 →
+            <button type="button" class="rfc-link-btn" @click="openVictimSelector('all')">
+              选合成 / 真实程序 →
             </button>
             <button type="button" class="rfc-sub-btn" @click="emit('jump-view', 'code_cfg')">
               源码与控制流
@@ -854,27 +971,34 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
       </div>
     </section>
 
-    <!-- ==================== 节点 ②：中心被测程序示例图选择台（按需跳转） ==================== -->
+    <!-- ==================== 并列选配页：选择被测核程序（简洁列表 + 按需展开论文代码块与控制流结构图） ==================== -->
     <section v-else-if="hubNode === 'victim'" class="duo-center-container">
       <header class="duo-hero-head">
         <div>
           <h1>选择被测核 (★CPU {{ victimCid }}) 程序</h1>
-          <p>点击中心访存结构示例图即可切换被测任务；需要修改源码或打 @param 标签可一键跳至对照编辑器</p>
+          <p>可选合成程序（微基准控制变量）或真实业务程序；点击行即可选中，点右侧「代码结构图 ▸」按需展开论文级代码块与循环控制流图</p>
         </div>
         <div class="duo-pill-tabs">
           <button
             type="button"
-            :class="{ active: victimGalleryTab === 'real' }"
-            @click="victimGalleryTab = 'real'"
+            :class="{ active: victimGalleryTab === 'all' }"
+            @click="victimGalleryTab = 'all'"
           >
-            真实测试程序 ({{ cLibraryPrograms.length }})
+            全部 ({{ SYNTHETIC_VICTIM_PROBES.length + cLibraryPrograms.length }})
           </button>
           <button
             type="button"
             :class="{ active: victimGalleryTab === 'synthetic' }"
             @click="victimGalleryTab = 'synthetic'"
           >
-            合成硬件探针 ({{ SYNTHETIC_VICTIM_PROBES.length }})
+            合成程序 ({{ SYNTHETIC_VICTIM_PROBES.length }})
+          </button>
+          <button
+            type="button"
+            :class="{ active: victimGalleryTab === 'real' }"
+            @click="victimGalleryTab = 'real'"
+          >
+            真实程序 ({{ cLibraryPrograms.length }})
           </button>
           <select
             :value="victim.compile_flags || '-O2'"
@@ -883,104 +1007,209 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
             @change="emit('set-victim-opt', ($event.target as HTMLSelectElement).value)"
           >
             <option value="-O0">GCC -O0</option>
+            <option value="-O1">GCC -O1</option>
             <option value="-O2">GCC -O2</option>
             <option value="-O3">GCC -O3</option>
           </select>
-          <button type="button" class="ghost-act" @click="emit('edit-program-code')">
-            对照改源码 →
+          <button type="button" class="ghost-act" @click="emit('update:hubNode', 'rig')">
+            ← 返回实验台
           </button>
         </div>
       </header>
 
-      <div v-if="victimGalleryTab === 'real'" class="duo-search-row">
+      <div class="duo-search-row">
         <input
           v-model="victimSearch"
           type="text"
           class="duo-search-inp"
-          placeholder="搜索被测程序名称、分类或敏感硬件资源（如：滑窗、图遍历、TLB、DRAM）..."
+          placeholder="搜索合成程序或真实程序名称、访存特征、敏感硬件资源（如：合成、跨行、TLB、指针、滑窗、图遍历）..."
         />
-        <button type="button" class="duo-pill-btn" @click="emit('update:hubNode', 'rig')">
-          ← 选好返回实验台
+        <button type="button" class="duo-pill-btn" @click="emit('edit-program-code')">
+          对照编辑源码 →
         </button>
       </div>
 
-      <!-- 真实程序示例图卡片 -->
-      <div v-if="victimGalleryTab === 'real'" class="duo-visual-grid">
-        <article
-          v-for="lp in filteredRealPrograms"
-          :key="lp.key"
-          class="duo-scheme-card compact"
-          :class="{
-            selected: isVictimProgramSelected(lp),
-            expanded: !!expandedCardRemarks[`vp:${lp.key}`],
-          }"
-          :data-hover-tip="expandedCardRemarks[`vp:${lp.key}`] ? '' : `${lp.name}\n工作集 ${lp.working_set_kb}KiB · 影响资源: ${resolveProgramMeta(lp).sharedResources.join(' / ')}`"
-          @mouseenter="hoveredCardKey = `vp:${lp.key}`"
-          @mouseleave="hoveredCardKey = null"
-          @click="emit('pick-victim-real', lp.key)"
+      <!-- 简洁统一列表：不预铺大图，点击行选中，按需展开论文级代码块 + Fig.1 控制流与缓存块复用结构图 -->
+      <div class="victim-list-wrap">
+        <!-- 分组一：合成程序列表 (8项微基准受控程序) -->
+        <div
+          v-if="(victimGalleryTab === 'all' || victimGalleryTab === 'synthetic') && filteredSyntheticPrograms.length > 0"
+          class="vlist-group"
         >
-          <div class="dsc-diagram-box sm">
-            <VisioSchematics
-              mode="program"
-              :variant="progVisualKind(lp.key)"
-              :workset-kb="lp.working_set_kb"
-            />
+          <div class="vlist-group-hd">
+            <strong>合成程序（受控微基准 · {{ filteredSyntheticPrograms.length }} 项）</strong>
+            <span>单变量精准控制工作集、步长与读写方式，适合定性/定量剥离单类共享资源延迟</span>
           </div>
 
-          <div class="dsc-footer">
-            <div class="dsc-title-row">
-              <span class="dsc-check" :class="{ on: isVictimProgramSelected(lp) }">
-                {{ isVictimProgramSelected(lp) ? '✓' : '' }}
-              </span>
-              <strong class="dsc-name">{{ lp.name.split(' ')[0] }}</strong>
-              <button
-                type="button"
-                class="dsc-exp-btn"
-                @click.stop="toggleRemark(`vp:${lp.key}`)"
-              >
-                {{ expandedCardRemarks[`vp:${lp.key}`] ? '▾' : '▸' }}
-              </button>
-            </div>
-            <span class="dsc-sub-pill">
-              {{ lp.working_set_kb }}KiB · {{ resolveProgramMeta(lp).sharedResources.slice(0, 2).join(' / ') }}
-            </span>
+          <div class="vlist-rows">
+            <article
+              v-for="pb in filteredSyntheticPrograms"
+              :key="'syn-' + pb.key"
+              class="vlist-item"
+              :class="{
+                selected: isSyntheticItemSelected(pb.key),
+                expanded: !!expandedCardRemarks[`syn:${pb.key}`],
+              }"
+              @mouseenter="hoveredCardKey = `syn:${pb.key}`"
+              @mouseleave="hoveredCardKey = null"
+            >
+              <div class="vli-main-row" @click="emit('pick-victim-synthetic', pb.key)">
+                <span class="dsc-check" :class="{ on: isSyntheticItemSelected(pb.key) }">
+                  {{ isSyntheticItemSelected(pb.key) ? '✓' : '' }}
+                </span>
 
-            <div v-if="expandedCardRemarks[`vp:${lp.key}`]" class="dsc-remark-box" @click.stop>
-              <p>{{ lp.description || lp.name }}</p>
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 6px">
-                <small>{{ resolveProgramMeta(lp).author }} · {{ resolveProgramMeta(lp).progType }}</small>
-                <button type="button" class="dsc-inline-link" @click="emit('edit-program-code', lp.key)">
-                  编辑代码 →
-                </button>
+                <div class="vli-title-col">
+                  <div class="vli-name-line">
+                    <strong class="vli-name">{{ pb.name }}</strong>
+                    <span class="vli-kind-tag synth">合成程序</span>
+                    <span class="vli-spec-pill">
+                      {{
+                        isSyntheticItemSelected(pb.key)
+                          ? `${victim.working_set_kb} KiB · 步长 ${victim.stride_bytes || 64}B`
+                          : `默认 ${syntheticDefaultSpec(pb.key).wsDefault} KiB · 步长 ${syntheticDefaultSpec(pb.key).strideDefault}B`
+                      }}
+                    </span>
+                  </div>
+                  <span class="vli-desc">{{ pb.desc }}</span>
+                </div>
+
+                <div class="vli-res-col">
+                  <span v-for="res in pb.resources" :key="res" class="vli-res-chip">{{ res }}</span>
+                </div>
+
+                <div class="vli-act-col" @click.stop>
+                  <button
+                    type="button"
+                    class="vli-cfg-btn"
+                    :class="{ open: !!expandedCardRemarks[`syn:${pb.key}`] }"
+                    title="展开或收起论文级 C 代码块与循环控制流结构图 (Alt+E)"
+                    @click="toggleRemark(`syn:${pb.key}`)"
+                  >
+                    {{ expandedCardRemarks[`syn:${pb.key}`] ? '收起结构图 ▾' : '代码结构图 ▸' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="vli-edit-btn"
+                    title="将该合成程序载入被测核并打开源码编辑器自定义修改"
+                    @click="emit('pick-victim-synthetic', pb.key); emit('inspect-core-code', victimCid)"
+                  >
+                    改代码
+                  </button>
+                </div>
               </div>
-            </div>
-          </div>
-        </article>
-      </div>
 
-      <!-- 合成微基准探针网格（同步配备 Visio 硬件探针框图） -->
-      <div v-else class="duo-visual-grid">
-        <article
-          v-for="pb in SYNTHETIC_VICTIM_PROBES"
-          :key="pb.key"
-          class="duo-scheme-card compact"
-          :class="{ selected: victimIsSynthetic && victim.kind === pb.key }"
-          :data-hover-tip="pb.desc"
-          @click="emit('pick-victim-synthetic', pb.key)"
+              <!-- 按需展开：论文级带 U_x / b_i 标注代码块 + Fig. 1 控制流与数据块复用结构图 -->
+              <VictimCodeCfgDrawer
+                v-if="expandedCardRemarks[`syn:${pb.key}`]"
+                :uid-key="`syn-${pb.key}`"
+                :program-title="pb.name"
+                :is-synthetic="true"
+                :synthetic-kind="pb.key"
+                :working-set-kb="isSyntheticItemSelected(pb.key) ? victim.working_set_kb : syntheticDefaultSpec(pb.key).wsDefault"
+                :stride-bytes="isSyntheticItemSelected(pb.key) ? victim.stride_bytes || 64 : syntheticDefaultSpec(pb.key).strideDefault"
+                :access-mode="isSyntheticItemSelected(pb.key) ? victim.access_mode || 'write' : syntheticDefaultSpec(pb.key).modeDefault"
+                :duty-pct="isSyntheticItemSelected(pb.key) ? victim.duty_pct || 100 : syntheticDefaultSpec(pb.key).dutyDefault"
+                :iterations="isSyntheticItemSelected(pb.key) ? victim.iterations : 8"
+                :llc-kb="llcKb"
+                :is-selected="isSyntheticItemSelected(pb.key)"
+                @select-program="emit('pick-victim-synthetic', pb.key)"
+                @edit-code="emit('pick-victim-synthetic', pb.key); emit('inspect-core-code', victimCid)"
+                @update-synthetic-param="(p) => onUpdateSyntheticVictimParam(pb.key, p)"
+              />
+            </article>
+          </div>
+        </div>
+
+        <!-- 分组二：真实测试程序列表 (业务算法与基准库) -->
+        <div
+          v-if="(victimGalleryTab === 'all' || victimGalleryTab === 'real') && filteredRealPrograms.length > 0"
+          class="vlist-group"
         >
-          <div class="dsc-diagram-box sm">
-            <VisioSchematics mode="probe" :variant="pb.key" :workset-kb="llcKb" />
+          <div class="vlist-group-hd">
+            <strong>真实测试程序（业务与算法基准库 · {{ filteredRealPrograms.length }} 项）</strong>
+            <span>包含图像滑窗、矩阵运算、图遍历、页表散列等真实 C 程序，支持 @param 标签扩展参数</span>
           </div>
-          <div class="dsc-footer">
-            <div class="dsc-title-row">
-              <span class="dsc-check" :class="{ on: victimIsSynthetic && victim.kind === pb.key }">
-                {{ victimIsSynthetic && victim.kind === pb.key ? '✓' : '' }}
-              </span>
-              <strong class="dsc-name">{{ pb.name }}</strong>
-            </div>
-            <span class="dsc-sub-pill">{{ pb.badge }}</span>
+
+          <div class="vlist-rows">
+            <article
+              v-for="lp in filteredRealPrograms"
+              :key="'real-' + lp.key"
+              class="vlist-item"
+              :class="{
+                selected: isVictimProgramSelected(lp),
+                expanded: !!expandedCardRemarks[`vp:${lp.key}`],
+              }"
+              @mouseenter="hoveredCardKey = `vp:${lp.key}`"
+              @mouseleave="hoveredCardKey = null"
+            >
+              <div class="vli-main-row" @click="emit('pick-victim-real', lp.key)">
+                <span class="dsc-check" :class="{ on: isVictimProgramSelected(lp) }">
+                  {{ isVictimProgramSelected(lp) ? '✓' : '' }}
+                </span>
+
+                <div class="vli-title-col">
+                  <div class="vli-name-line">
+                    <strong class="vli-name">{{ lp.name.split(' ')[0] }}</strong>
+                    <span class="vli-kind-tag real">真实程序</span>
+                    <span class="vli-spec-pill">
+                      {{ lp.working_set_kb }} KiB · {{ lp.default_iters || 4 }} 次迭代
+                    </span>
+                    <span v-if="lp.compat?.run_status === 'verified'" class="vli-verified-tag">
+                      ✓ 已实板验证
+                    </span>
+                  </div>
+                  <span class="vli-desc">{{ lp.description || lp.name }}</span>
+                </div>
+
+                <div class="vli-res-col">
+                  <span
+                    v-for="res in resolveProgramMeta(lp).sharedResources.slice(0, 2)"
+                    :key="res"
+                    class="vli-res-chip"
+                  >
+                    {{ res }}
+                  </span>
+                </div>
+
+                <div class="vli-act-col" @click.stop>
+                  <button
+                    type="button"
+                    class="vli-cfg-btn"
+                    :class="{ open: !!expandedCardRemarks[`vp:${lp.key}`] }"
+                    title="展开或收起论文级 C 代码块与循环控制流结构图 (Alt+E)"
+                    @click="toggleRemark(`vp:${lp.key}`)"
+                  >
+                    {{ expandedCardRemarks[`vp:${lp.key}`] ? '收起结构图 ▾' : '代码结构图 ▸' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="vli-edit-btn"
+                    title="打开左右对照源码编辑器修改此程序或添加 @param 参数标签"
+                    @click="emit('edit-program-code', lp.key)"
+                  >
+                    改代码
+                  </button>
+                </div>
+              </div>
+
+              <!-- 按需展开：真实 C 程序的论文级代码块 + Fig. 1 控制流与缓存块复用结构图 -->
+              <VictimCodeCfgDrawer
+                v-if="expandedCardRemarks[`vp:${lp.key}`]"
+                :uid-key="`real-${lp.key}`"
+                :program-title="lp.name.split(' ')[0]"
+                :is-synthetic="false"
+                :c-code="lp.c_code || ''"
+                :working-set-kb="isVictimProgramSelected(lp) ? victim.working_set_kb : lp.working_set_kb"
+                :iterations="isVictimProgramSelected(lp) ? victim.iterations : lp.default_iters || 4"
+                :llc-kb="llcKb"
+                :is-selected="isVictimProgramSelected(lp)"
+                :tag-values="isVictimProgramSelected(lp) ? victim.tag_params || null : null"
+                @select-program="emit('pick-victim-real', lp.key)"
+                @edit-code="emit('edit-program-code', lp.key)"
+              />
+            </article>
           </div>
-        </article>
+        </div>
       </div>
     </section>
 
@@ -1809,6 +2038,171 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
   display: flex;
   gap: 10px;
   align-items: center;
+}
+
+/* 被测核程序统一简洁列表（支持合成程序与真实程序同列浏览 + 按需展开论文代码块与控制流图） */
+.victim-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.vlist-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vlist-group-hd {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 0 4px;
+}
+.vlist-group-hd strong {
+  font-size: 13.4px;
+  font-weight: 800;
+  color: var(--rvs-text-main);
+}
+.vlist-group-hd span {
+  font-size: 11.8px;
+  color: var(--rvs-text-muted);
+}
+.vlist-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vlist-item {
+  background: var(--rvs-bg-panel);
+  border: 1.5px solid var(--rvs-border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.vlist-item:hover {
+  border-color: var(--rvs-accent-bright);
+}
+.vlist-item.selected {
+  border-color: var(--rvs-accent-bright);
+  box-shadow: 0 0 0 3px var(--rvs-accent-soft);
+}
+.vli-main-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+}
+@media (max-width: 900px) {
+  .vli-main-row {
+    flex-wrap: wrap;
+  }
+}
+.vli-title-col {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.vli-name-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.vli-name {
+  font-size: 14.2px;
+  font-weight: 800;
+  color: var(--rvs-text-main);
+}
+.vli-kind-tag {
+  font-size: 10.8px;
+  font-weight: 700;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+}
+.vli-kind-tag.synth {
+  background: var(--rvs-accent-soft);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+  border: 1px solid var(--rvs-accent-border);
+}
+.vli-kind-tag.real {
+  background: var(--rvs-bg-sub);
+  color: var(--rvs-text-muted);
+  border: 1px solid var(--rvs-border);
+}
+.vli-spec-pill {
+  font-size: 11.2px;
+  font-family: Consolas, 'Microsoft YaHei', sans-serif;
+  color: var(--rvs-text-muted);
+  background: var(--rvs-bg-sub);
+  padding: 1.5px 8px;
+  border-radius: 999px;
+}
+.vli-verified-tag {
+  font-size: 10.8px;
+  font-weight: 700;
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+}
+.vli-desc {
+  font-size: 12px;
+  color: var(--rvs-text-muted);
+  line-height: 1.4;
+}
+.vli-res-col {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.vli-res-chip {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--rvs-text-muted);
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border);
+  padding: 2px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.vli-act-col {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.vli-cfg-btn {
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border-strong);
+  color: var(--rvs-text-main);
+  font-size: 11.8px;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vli-cfg-btn:hover,
+.vli-cfg-btn.open {
+  background: var(--rvs-accent-soft);
+  border-color: var(--rvs-accent-bright);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+}
+.vli-edit-btn {
+  background: transparent;
+  border: 1px solid var(--rvs-border);
+  color: var(--rvs-text-muted);
+  font-size: 11.6px;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vli-edit-btn:hover {
+  border-color: var(--rvs-accent-bright);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
 }
 .duo-search-inp {
   flex: 1;

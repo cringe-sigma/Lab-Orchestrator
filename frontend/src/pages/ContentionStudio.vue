@@ -17,6 +17,7 @@ const ParamImpactExplorer = defineAsyncComponent(() => import('../components/Par
 const SchemeLibraryDrawer = defineAsyncComponent(() => import('../components/SchemeLibraryDrawer.vue'))
 import CenteredVisualHub, { type HubNodeKey } from '../components/CenteredVisualHub.vue'
 import { getPrimitiveParamSpec, type PrimitiveParamSpec } from '../utils/primitiveRanges'
+import { synthesizePrimitiveCCode } from '../utils/cCfgAnalyzer'
 import { buildDefaultTagValues, parseCodeParamTags } from '../utils/codeParamTags'
 import {
   SHARED_RESOURCE_OPTIONS,
@@ -1149,6 +1150,14 @@ const cpu0ActiveTagSummary = computed(() => {
     pointer_chase_lat: { author: '内置模板', progType: '随机指针追踪型', res: ['DRAM 行缓冲', 'Shared LLC'] },
     stream_triad: { author: '内置模板', progType: '顺序带宽流密集型', res: ['主存带宽', 'Shared LLC'] },
     page_table_walk: { author: '内置模板', progType: '跨页随机探测型', res: ['dTLB 页表', 'DRAM 行缓冲'] },
+    cache: { author: '合成程序', progType: '共享缓存循环微基准', res: ['Shared LLC', '脏行回写'] },
+    row_buffer: { author: '合成程序', progType: 'DRAM 跨行冲突微基准', res: ['DRAM 行缓冲', '主存带宽'] },
+    tlb: { author: '合成程序', progType: 'TLB 跨页跳跃微基准', res: ['dTLB 页表', 'DRAM 行缓冲'] },
+    ss_ptr_chase: { author: '合成程序', progType: '反预取随机指针微基准', res: ['Shared LLC', 'DRAM 行缓冲'] },
+    memory: { author: '合成程序', progType: '超缓存连续带宽微基准', res: ['主存带宽', 'Shared LLC'] },
+    bus_coherency: { author: '合成程序', progType: '跨核原子锁一致性微基准', res: ['总线一致性', 'Shared LLC'] },
+    tim_duty_mixer: { author: '合成程序', progType: '受控占空比混合微基准', res: ['主存带宽', 'DRAM 行缓冲'] },
+    asm_micro: { author: '合成程序', progType: 'ARM64 缓存行强制刷回', res: ['总线一致性', 'Shared LLC'] },
     custom_c: { author: '用户定制', progType: '自定义 C 片段', res: ['Shared LLC'] },
     shell_cmd: { author: '板端目标', progType: '板端可执行程序', res: ['Shared LLC', '主存带宽'] },
   }
@@ -1230,6 +1239,8 @@ function applyVictimSyntheticProbe(primKey: string) {
   victim.value.access_mode = sp.modeDefault
   victim.value.duty_pct = sp.dutyDefault
   victim.value.iterations = primKey === 'tlb' || primKey === 'bus_coherency' ? 4 : 8
+  schemeNameLock.value = null
+  appliedTuneToast.value = `✓ 已选择合成程序「${primShortLabel[primKey] || primKey}」作为 ★CPU ${victimCoreId.value} 被测任务`
 }
 
 function setVictimCore(targetCid: number) {
@@ -1712,6 +1723,15 @@ function insertTagLineToInterferer(ic: CoreInterfererSpec, line: string) {
 
 const victimEffectiveCode = computed(() => {
   if (victim.value.kind === 'custom_c') return victim.value.custom_c_code
+  if (victim.value.source_mode === 'synthetic' || SYNTHETIC_PRIM_KEYS.includes(victim.value.kind)) {
+    return synthesizePrimitiveCCode(victim.value.kind, {
+      workingSetKb: victim.value.working_set_kb,
+      strideBytes: victim.value.stride_bytes,
+      accessMode: victim.value.access_mode,
+      dutyPct: victim.value.duty_pct,
+      iterations: victim.value.iterations,
+    })
+  }
   if (victim.value.kind === 'sliding_window_2d') {
     return `size_t width = 256, rows = (vlen / 2) / width;
 for (size_t r = 1; r + 2 < rows; ++r) {

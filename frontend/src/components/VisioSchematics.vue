@@ -373,7 +373,46 @@ const activeSavedCoreCount = computed(() => props.savedCores.filter((c) => c.ena
         <path d="M 131 30 V 17 H 205 V 28" fill="none" class="vf-edge" :marker-end="`url(#${uid}-arr)`" />
       </g>
 
-      <!-- 其余连续流 / 缓存 / 跨行 / 刷回 -->
+      <!-- 合成程序：DRAM 跨行乒乓冲突 -->
+      <g v-else-if="variant === 'row_buffer'">
+        <rect x="20" y="22" width="76" height="22" rx="4" class="vf-node-tint" />
+        <text x="58" y="37" text-anchor="middle" class="vf-sub-accent">半区 A (Row 1)</text>
+        <rect x="20" y="54" width="76" height="22" rx="4" class="vf-node-tint" />
+        <text x="58" y="69" text-anchor="middle" class="vf-sub-accent">半区 B (Row 2)</text>
+        <path d="M 98 33 H 136 M 98 65 H 136" fill="none" class="vf-edge" />
+        <rect x="140" y="26" width="102" height="46" rx="5" class="vf-node-solid" />
+        <text x="191" y="46" text-anchor="middle" class="vf-title-inv">DRAM 跨行乒乓</text>
+        <text x="191" y="61" text-anchor="middle" class="vf-sub-inv">{{ worksetKb }} KiB</text>
+      </g>
+
+      <!-- 合成程序：共享缓存写入 / 强制刷回 / 原子锁一致性 -->
+      <g v-else-if="variant === 'cache' || variant === 'asm_micro' || variant === 'bus_coherency'">
+        <rect x="22" y="26" width="82" height="44" rx="5" class="vf-node-tint" />
+        <text x="63" y="46" text-anchor="middle" class="vf-title-accent">
+          {{ variant === 'bus_coherency' ? '原子读改写' : variant === 'asm_micro' ? 'dc civac' : '+64B 步进' }}
+        </text>
+        <text x="63" y="60" text-anchor="middle" class="vf-sub-muted">{{ worksetKb }} KiB</text>
+        <line x1="108" y1="48" x2="142" y2="48" class="vf-edge" :marker-end="`url(#${uid}-arr)`" />
+        <rect x="146" y="26" width="96" height="44" rx="5" class="vf-node-solid" />
+        <text x="194" y="46" text-anchor="middle" class="vf-title-inv">
+          {{ variant === 'bus_coherency' ? '一致性仲裁' : variant === 'asm_micro' ? '缓存强制刷回' : '共享 LLC 扫描' }}
+        </text>
+        <text x="194" y="60" text-anchor="middle" class="vf-sub-inv">合成微基准</text>
+      </g>
+
+      <!-- 合成程序：占空比受控混合访存 -->
+      <g v-else-if="variant === 'tim_duty_mixer'">
+        <rect x="22" y="30" width="66" height="38" rx="5" class="vf-node-tint" />
+        <text x="55" y="53" text-anchor="middle" class="vf-title-accent">访存突发</text>
+        <line x1="90" y1="49" x2="108" y2="49" class="vf-edge" :marker-end="`url(#${uid}-arr)`" />
+        <rect x="111" y="30" width="54" height="38" rx="5" class="vf-node-dashed" />
+        <text x="138" y="53" text-anchor="middle" class="vf-sub-muted">静默周期</text>
+        <line x1="167" y1="49" x2="183" y2="49" class="vf-edge" :marker-end="`url(#${uid}-arr)`" />
+        <rect x="186" y="30" width="58" height="38" rx="5" class="vf-node-solid" />
+        <text x="215" y="53" text-anchor="middle" class="vf-title-inv">占空比流</text>
+      </g>
+
+      <!-- 其余连续流 / 主存连续带宽 -->
       <g v-else>
         <rect x="24" y="26" width="84" height="44" rx="5" class="vf-node-tint" />
         <text x="66" y="52" text-anchor="middle" class="vf-title-accent">数据缓冲区</text>
