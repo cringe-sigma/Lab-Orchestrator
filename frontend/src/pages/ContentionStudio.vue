@@ -59,6 +59,8 @@ const studioTab = ref<StudioTabKey>(
   resolveTabFromQuery(route.query.tab),
 )
 const hubNode = ref<HubNodeKey>('rig')
+const activeVisualSchemeKey = ref<string | null>(null)
+const toastJumpLinks = ref<Array<{ label: string; node: HubNodeKey }>>([])
 interface GuideStepItem {
   num: number
   key: string
@@ -477,19 +479,29 @@ function handleSetSoloOnly() {
   interferers.value.forEach((ic) => {
     ic.enabled = false
   })
+  activeVisualSchemeKey.value = null
   schemeNameLock.value = null
   if (!runNameManuallyEdited.value) {
     runName.value = autoIntentRunName.value
   }
-  appliedTuneToast.value = `✓ 已切换为纯单核基线模式（后台干扰核全部静默，仅测量 ★CPU ${victimCoreId.value} 独立执行时间）`
+  toastJumpLinks.value = [{ label: '选程序 →', node: 'victim' }]
+  appliedTuneToast.value = `✓ 已切换为纯单核基线模式（后台核全部静默，仅测量 ★CPU ${victimCoreId.value}）`
 }
 
 function handleClearScheme() {
+  activeVisualSchemeKey.value = null
   schemeNameLock.value = null
   if (!runNameManuallyEdited.value) {
     runName.value = autoIntentRunName.value
   }
-  appliedTuneToast.value = '已退出预设方案模板，恢复为自由测试配置模式'
+  if (hubNode.value === 'schemes') {
+    selectPathNode('rig')
+  }
+  toastJumpLinks.value = [
+    { label: '配干扰 →', node: 'cores' },
+    { label: '选程序 →', node: 'victim' },
+  ]
+  appliedTuneToast.value = '✓ 已切换为自由测试模式'
 }
 
 function handleApplyVisualScheme(schemeKey: string) {
@@ -555,6 +567,13 @@ function handleApplyVisualScheme(schemeKey: string) {
     appliedTuneToast.value = '✓ 已选方案：多轮循环稳态统计方案（预热轮 + 12轮单核⇄并发交替循环 + P95收敛检验）'
   } else if (schemeKey === 'real_corun_verify') {
     handleApplyFramework('real_corun')
+  }
+  toastJumpLinks.value = [
+    { label: '配干扰 →', node: 'cores' },
+    { label: '换方案 →', node: 'schemes' },
+  ]
+  if (hubNode.value === 'schemes') {
+    selectPathNode('rig')
   }
 }
 
@@ -631,6 +650,10 @@ function handleLaunchSequenceScheme(schemeKey: string) {
 }
 
 function handleApplySavedSchemeFromCard(sc: ContentionSchemeItem) {
+  toastJumpLinks.value = [
+    { label: '配干扰 →', node: 'cores' },
+    { label: '换方案 →', node: 'schemes' },
+  ]
   if (sc.scheme_type === 'suite') {
     const cfgs = Array.isArray(sc.payload?.configs) ? sc.payload.configs : []
     if (cfgs.length > 0 && Array.isArray(cfgs[0].interferers)) {
@@ -641,9 +664,10 @@ function handleApplySavedSchemeFromCard(sc: ContentionSchemeItem) {
         interferers: cfgs[0].interferers,
       })
       if (cfgs.length > 1) {
-        appliedTuneToast.value = `✓ 已载入套件「${sc.name}」首组配置（共 ${cfgs.length} 组；打开方案库可一键整套送入批量测试）`
+        appliedTuneToast.value = `✓ 已载入套件「${sc.name}」首组配置（共 ${cfgs.length} 组）`
       }
     }
+    if (hubNode.value === 'schemes') selectPathNode('rig')
     return
   }
   handleApplySavedSingleScheme({
@@ -654,6 +678,7 @@ function handleApplySavedSchemeFromCard(sc: ContentionSchemeItem) {
     interferers: sc.payload?.interferers || [],
     overrideFullCSource: sc.payload?.override_full_c_source,
   })
+  if (hubNode.value === 'schemes') selectPathNode('rig')
 }
 
 const SUB_TAB_DISPLAY_TITLE: Record<StudioTabKey, string> = {
@@ -1100,7 +1125,14 @@ function handleApplyVictimFromLibrary(payload: {
   if (payload.key) quickLibImportKey.value = payload.key
   importedVictimTitle.value = shortName
   schemeNameLock.value = null
-  appliedTuneToast.value = `已将真实程序「${shortName}」及其 @param 标签参数载入 ★CPU ${victimCoreId.value} 受测核`
+  toastJumpLinks.value =
+    hubNode.value === 'victim'
+      ? [
+          { label: '回实验台 →', node: 'rig' },
+          { label: '配干扰 →', node: 'cores' },
+        ]
+      : [{ label: '配干扰 →', node: 'cores' }]
+  appliedTuneToast.value = `✓ 已选真实程序「${shortName}」载入 ★CPU ${victimCoreId.value}`
 }
 
 // 全核共享程序库无框内联多维检索与收藏选择器（支持任意 CPU 作为被测或干扰时直接选程序！）
@@ -1240,7 +1272,14 @@ function applyVictimSyntheticProbe(primKey: string) {
   victim.value.duty_pct = sp.dutyDefault
   victim.value.iterations = primKey === 'tlb' || primKey === 'bus_coherency' ? 4 : 8
   schemeNameLock.value = null
-  appliedTuneToast.value = `✓ 已选择合成程序「${primShortLabel[primKey] || primKey}」作为 ★CPU ${victimCoreId.value} 被测任务`
+  toastJumpLinks.value =
+    hubNode.value === 'victim'
+      ? [
+          { label: '回实验台 →', node: 'rig' },
+          { label: '配干扰 →', node: 'cores' },
+        ]
+      : [{ label: '配干扰 →', node: 'cores' }]
+  appliedTuneToast.value = `✓ 已选合成程序「${primShortLabel[primKey] || primKey}」载入 ★CPU ${victimCoreId.value}`
 }
 
 function setVictimCore(targetCid: number) {
@@ -5141,8 +5180,21 @@ function exportSelectedCsv() {
     </header>
 
     <div v-if="appliedTuneToast" class="sl-notice ok">
-      <span>{{ appliedTuneToast }}</span>
-      <button type="button" @click="appliedTuneToast = ''">✕</button>
+      <div class="sl-notice-main">
+        <span>{{ appliedTuneToast }}</span>
+        <div v-if="toastJumpLinks.length > 0" class="sl-notice-jumps">
+          <button
+            v-for="jl in toastJumpLinks"
+            :key="jl.node"
+            type="button"
+            class="sl-notice-jump-btn"
+            @click="selectPathNode(jl.node); toastJumpLinks = []"
+          >
+            {{ jl.label }}
+          </button>
+        </div>
+      </div>
+      <button type="button" @click="appliedTuneToast = ''; toastJumpLinks = []">✕</button>
     </div>
     <div v-if="errorBanner" class="sl-notice err">
       <span>{{ errorBanner }}</span>
@@ -5167,6 +5219,7 @@ function exportSelectedCsv() {
         <CenteredVisualHub
           v-if="stageView === 'env_proto'"
           :hub-node="hubNode"
+          v-model:active-scheme-key="activeVisualSchemeKey"
           :board="currentBoard"
           :board-cores="boardCores"
           :llc-kb="boardLlcKb"
@@ -8247,8 +8300,31 @@ function exportSelectedCsv() {
   border-bottom: 1px solid #e3e9f0;
 }
 .sl-notice.ok {
-  background: #eef6f4;
-  color: #26594c;
+  background: var(--rvs-accent-soft, #eef6f4);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+}
+.sl-notice-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sl-notice-jumps {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sl-notice button.sl-notice-jump-btn {
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1px solid var(--rvs-accent-border, #b7d7c8);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+  font-size: 11.4px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+.sl-notice button.sl-notice-jump-btn:hover {
+  border-color: var(--rvs-accent);
 }
 .sl-notice.err {
   background: #fbf0ee;

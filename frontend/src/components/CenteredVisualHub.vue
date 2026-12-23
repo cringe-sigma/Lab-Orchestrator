@@ -16,6 +16,7 @@ export type HubNodeKey = 'rig' | 'victim' | 'cores' | 'schemes'
 
 const props = defineProps<{
   hubNode: HubNodeKey
+  activeSchemeKey?: string | null
   board: BoardData | null
   boardCores: number
   llcKb: number
@@ -34,6 +35,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:hubNode', node: HubNodeKey): void
+  (e: 'update:activeSchemeKey', key: string | null): void
   (e: 'update:rounds', r: number): void
   (e: 'update:collectPmu', v: boolean): void
   (e: 'apply-visual-scheme', schemeKey: string): void
@@ -65,7 +67,14 @@ const schemeGalleryTab = ref<'recommended' | 'all' | 'custom'>('recommended')
 const victimGalleryTab = ref<'all' | 'synthetic' | 'real'>('all')
 const victimSearch = ref('')
 // 默认不强制锁定任何预设方案：进入实验台即为自由配置模式，方案完全作为可选快捷模板
-const activeSelectedSchemeKey = ref<string | null>(null)
+const localActiveSchemeKey = ref<string | null>(null)
+const activeSelectedSchemeKey = computed<string | null>({
+  get: () => (props.activeSchemeKey !== undefined ? props.activeSchemeKey : localActiveSchemeKey.value),
+  set: (v) => {
+    localActiveSchemeKey.value = v
+    emit('update:activeSchemeKey', v)
+  },
+})
 const expandedCardRemarks = ref<Record<string, boolean>>({})
 const hoveredCardKey = ref<string | null>(null)
 const jumpMenuOpen = ref(false)
@@ -277,16 +286,35 @@ const activeSchemeDisplayTitle = computed(() => {
 
 function selectFeaturedScheme(key: string) {
   if (activeSelectedSchemeKey.value === key) {
-    clearActiveScheme()
+    clearActiveScheme(true)
     return
   }
   activeSelectedSchemeKey.value = key
   emit('apply-visual-scheme', key)
+  if (props.hubNode === 'schemes') {
+    emit('update:hubNode', 'rig')
+  }
 }
 
-function clearActiveScheme() {
+function selectSavedScheme(sc: ContentionSchemeItem) {
+  const k = `saved:${sc.id}`
+  if (activeSelectedSchemeKey.value === k) {
+    clearActiveScheme(true)
+    return
+  }
+  activeSelectedSchemeKey.value = k
+  emit('apply-saved-scheme', sc)
+  if (props.hubNode === 'schemes') {
+    emit('update:hubNode', 'rig')
+  }
+}
+
+function clearActiveScheme(autoJump = true) {
   activeSelectedSchemeKey.value = null
   emit('clear-scheme')
+  if (autoJump && props.hubNode === 'schemes') {
+    emit('update:hubNode', 'rig')
+  }
 }
 
 function handleToggleSoloOrCorun(mode: 'solo' | 'corun') {
@@ -666,7 +694,7 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
               type="button"
               class="rfc-clear-btn"
               title="取消套用方案，恢复自由配置"
-              @click.stop="clearActiveScheme"
+              @click.stop="clearActiveScheme(true)"
             >
               ✕ 取消
             </button>
@@ -777,10 +805,10 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           <button
             type="button"
             :class="{ active: activeSelectedSchemeKey === null }"
-            title="不套用任何固定方案模板，按自由配置测试"
-            @click="clearActiveScheme"
+            title="不套用任何固定方案模板，立即返回实验台按自由配置测试"
+            @click="clearActiveScheme(true)"
           >
-            {{ activeSelectedSchemeKey === null ? '✓ 不选方案' : '✕ 取消方案' }}
+            {{ activeSelectedSchemeKey === null ? '✓ 不选方案 (回实验台)' : '✕ 取消方案' }}
           </button>
           <button
             type="button"
@@ -875,7 +903,7 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
             :data-hover-tip="expandedCardRemarks[`sv:${sc.id}`] ? '' : `${sc.summary_line}\n${sc.description || ''}`"
             @mouseenter="hoveredCardKey = `sv:${sc.id}`"
             @mouseleave="hoveredCardKey = null"
-            @click="activeSelectedSchemeKey = `saved:${sc.id}`; emit('apply-saved-scheme', sc)"
+            @click="selectSavedScheme(sc)"
           >
             <div class="dsc-diagram-box">
               <VisioSchematics
@@ -928,11 +956,14 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
               v-for="sc in savedSchemes"
               :key="sc.id"
               class="duo-scheme-card"
-              :class="{ expanded: !!expandedCardRemarks[`sv:${sc.id}`] }"
+              :class="{
+                selected: activeSelectedSchemeKey === `saved:${sc.id}`,
+                expanded: !!expandedCardRemarks[`sv:${sc.id}`],
+              }"
               :data-hover-tip="expandedCardRemarks[`sv:${sc.id}`] ? '' : `${sc.summary_line}\n${sc.description || ''}`"
               @mouseenter="hoveredCardKey = `sv:${sc.id}`"
               @mouseleave="hoveredCardKey = null"
-              @click="emit('apply-saved-scheme', sc)"
+              @click="selectSavedScheme(sc)"
             >
               <div class="dsc-diagram-box">
                 <VisioSchematics
