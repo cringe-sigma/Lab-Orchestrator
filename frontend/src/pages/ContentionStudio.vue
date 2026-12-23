@@ -57,7 +57,7 @@ function resolveTabFromQuery(q: unknown): StudioTabKey {
 const studioTab = ref<StudioTabKey>(
   resolveTabFromQuery(route.query.tab),
 )
-const hubNode = ref<HubNodeKey>('schemes')
+const hubNode = ref<HubNodeKey>('rig')
 interface GuideStepItem {
   num: number
   key: string
@@ -92,17 +92,20 @@ function applyRouteStageQuery(qStep: unknown, qView: unknown, qInspect: unknown)
     } else if (sNum === 3 || sNum === 5 || sNum === 6) {
       hubNode.value = 'cores'
       stageView.value = 'env_proto'
+    } else if (sNum === 1) {
+      hubNode.value = 'schemes'
+      stageView.value = 'env_proto'
     } else if (sNum === 7) {
       stageView.value = 'timing'
     } else {
-      hubNode.value = 'schemes'
+      hubNode.value = 'rig'
       stageView.value = 'env_proto'
     }
     return
   }
-  // 无额外查询参数直达 /contention：默认回到中心示例图挑方案主界面
+  // 无额外查询参数直达 /contention：默认进入无强制步骤的中心实验台
   manualStep.value = 1
-  hubNode.value = 'schemes'
+  hubNode.value = 'rig'
   stageView.value = 'env_proto'
 }
 
@@ -124,6 +127,7 @@ function switchStageView(nextView: StageViewKey, extraQuery?: Record<string, str
     if (nextView === 'env_proto') {
       if (hubNode.value === 'victim') q.step = '4'
       else if (hubNode.value === 'cores') q.step = '5'
+      else if (hubNode.value === 'schemes') q.step = '1'
     } else {
       q.view = nextView
       if (extraQuery) Object.assign(q, extraQuery)
@@ -452,7 +456,7 @@ function handleEnqueueSavedScheme(payload: {
   appliedTuneToast.value = `已将方案「${payload.schemeName}」(${payload.configs.length} 组配置) 导入批量干扰测试队列`
 }
 
-function selectPathNode(node: 'schemes' | 'victim' | 'cores' | 'timing') {
+function selectPathNode(node: 'rig' | 'schemes' | 'victim' | 'cores' | 'timing') {
   studioTab.value = 'manual'
   if (node === 'timing') {
     manualStep.value = 7
@@ -463,8 +467,28 @@ function selectPathNode(node: 'schemes' | 'victim' | 'cores' | 'timing') {
   hubNode.value = node
   stageView.value = 'env_proto'
   manualStep.value = node === 'victim' ? 4 : node === 'cores' ? 5 : 1
-  const q: Record<string, string> = node === 'schemes' ? {} : { step: String(manualStep.value) }
+  const q: Record<string, string> =
+    node === 'rig' ? {} : node === 'schemes' ? { step: '1' } : { step: String(manualStep.value) }
   router.replace({ path: '/contention', query: q })
+}
+
+function handleSetSoloOnly() {
+  interferers.value.forEach((ic) => {
+    ic.enabled = false
+  })
+  schemeNameLock.value = null
+  if (!runNameManuallyEdited.value) {
+    runName.value = autoIntentRunName.value
+  }
+  appliedTuneToast.value = `✓ 已切换为纯单核基线模式（后台干扰核全部静默，仅测量 ★CPU ${victimCoreId.value} 独立执行时间）`
+}
+
+function handleClearScheme() {
+  schemeNameLock.value = null
+  if (!runNameManuallyEdited.value) {
+    runName.value = autoIntentRunName.value
+  }
+  appliedTuneToast.value = '已退出预设方案模板，恢复为自由测试配置模式'
 }
 
 function handleApplyVisualScheme(schemeKey: string) {
@@ -4948,49 +4972,52 @@ function exportSelectedCsv() {
         </router-link>
       </div>
 
-      <!-- 中心路径节点：在主挑方案/微调/结果路径显示四节点；进入深层分析子页时直接居中展示四个并列子视图胶囊 -->
+      <!-- 中心并列无编号自由跳板（无 1-2-3-4 强制步骤感；方案明确作为非必选模板，随时可切任意维度） -->
       <nav
         v-if="studioTab === 'manual' && (stageView === 'env_proto' || stageView === 'timing')"
         class="dpt-center-track"
-        aria-label="多核干扰实验路径跳点"
+        aria-label="实验台并列视图切换"
       >
         <button
           type="button"
           class="dpt-step-node"
-          :class="{ active: stageView === 'env_proto' && hubNode === 'schemes' }"
-          @click="selectPathNode('schemes')"
+          :class="{ active: stageView === 'env_proto' && hubNode === 'rig' }"
+          @click="selectPathNode('rig')"
         >
-          <span class="dpt-step-idx">1</span>
-          <span>挑选方案</span>
+          <span>实验台</span>
         </button>
-        <span class="dpt-track-line"></span>
         <button
           type="button"
           class="dpt-step-node"
           :class="{ active: stageView === 'env_proto' && hubNode === 'victim' }"
           @click="selectPathNode('victim')"
         >
-          <span class="dpt-step-idx">2</span>
           <span>被测程序</span>
         </button>
-        <span class="dpt-track-line"></span>
         <button
           type="button"
           class="dpt-step-node"
           :class="{ active: stageView === 'env_proto' && hubNode === 'cores' }"
           @click="selectPathNode('cores')"
         >
-          <span class="dpt-step-idx">3</span>
-          <span>干扰负载</span>
+          <span>干扰配置</span>
         </button>
-        <span class="dpt-track-line"></span>
+        <button
+          type="button"
+          class="dpt-step-node"
+          :class="{ active: stageView === 'env_proto' && hubNode === 'schemes' }"
+          @click="selectPathNode('schemes')"
+        >
+          <span>快捷方案</span>
+          <small class="dpt-opt-tag">可选</small>
+        </button>
         <button
           type="button"
           class="dpt-step-node"
           :class="{ active: stageView === 'timing', 'has-data': allDisplayRuns.length > 0 }"
           @click="selectPathNode('timing')"
         >
-          <span class="dpt-step-idx">4</span>
+          <span v-if="allDisplayRuns.length > 0" class="dpt-data-dot"></span>
           <span>实测结果</span>
         </button>
       </nav>
@@ -5072,8 +5099,8 @@ function exportSelectedCsv() {
           >
             {{ launching ? '测试中...' : '▶ 开始测试' }}
           </button>
-          <button type="button" class="dpt-back-btn" @click="selectPathNode('schemes')">
-            ← 返回挑方案
+          <button type="button" class="dpt-back-btn" @click="selectPathNode('rig')">
+            ← 返回实验台
           </button>
         </template>
 
@@ -5086,8 +5113,8 @@ function exportSelectedCsv() {
           >
             批量队列({{ batchQueue.length }})
           </button>
-          <button type="button" class="dpt-back-btn" @click="selectPathNode('schemes')">
-            ← 返回挑方案
+          <button type="button" class="dpt-back-btn" @click="selectPathNode('rig')">
+            ← 返回实验台
           </button>
         </template>
       </div>
@@ -5138,6 +5165,8 @@ function exportSelectedCsv() {
           @update:rounds="(r) => { rounds = r; clampRounds() }"
           @update:collect-pmu="(v) => (collectPmu = v)"
           @apply-visual-scheme="handleApplyVisualScheme"
+          @clear-scheme="handleClearScheme"
+          @set-solo-only="handleSetSoloOnly"
           @apply-saved-scheme="handleApplySavedSchemeFromCard"
           @open-scheme-drawer="showSchemeDrawer = true"
           @save-current-scheme="openSaveCurrentSingleScheme"
@@ -9681,19 +9710,33 @@ function exportSelectedCsv() {
   border-radius: 2px;
 }
 .dpt-step-node {
-  border: 1.5px solid transparent;
+  border: none;
   background: transparent;
-  color: var(--rvs-text-muted, #586d63);
-  padding: 5px 12px 5px 8px;
+  color: var(--rvs-text-muted);
+  padding: 5px 13px;
   border-radius: 999px;
-  font-size: 12.5px;
-  font-weight: 700;
+  font-size: 12.6px;
+  font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   transition: all 0.14s ease;
   white-space: nowrap;
+}
+.dpt-opt-tag {
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.78;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+}
+.dpt-data-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rvs-ok);
 }
 .dpt-step-node:hover {
   color: var(--rvs-accent);

@@ -11,7 +11,7 @@ import { getPrimitiveParamSpec } from '../utils/primitiveRanges'
 import { resolveProgramMeta } from '../utils/programLibraryFilter'
 import VisioSchematics from './VisioSchematics.vue'
 
-export type HubNodeKey = 'schemes' | 'victim' | 'cores'
+export type HubNodeKey = 'rig' | 'victim' | 'cores' | 'schemes'
 
 const props = defineProps<{
   hubNode: HubNodeKey
@@ -36,6 +36,8 @@ const emit = defineEmits<{
   (e: 'update:rounds', r: number): void
   (e: 'update:collectPmu', v: boolean): void
   (e: 'apply-visual-scheme', schemeKey: string): void
+  (e: 'clear-scheme'): void
+  (e: 'set-solo-only'): void
   (e: 'apply-saved-scheme', sc: ContentionSchemeItem): void
   (e: 'open-scheme-drawer'): void
   (e: 'save-current-scheme'): void
@@ -61,7 +63,8 @@ const emit = defineEmits<{
 const schemeGalleryTab = ref<'recommended' | 'all' | 'custom'>('recommended')
 const victimGalleryTab = ref<'real' | 'synthetic'>('real')
 const victimSearch = ref('')
-const activeSelectedSchemeKey = ref<string>('paired_3phase')
+// 默认不强制锁定任何预设方案：进入实验台即为自由配置模式，方案完全作为可选快捷模板
+const activeSelectedSchemeKey = ref<string | null>(null)
 const expandedCardRemarks = ref<Record<string, boolean>>({})
 const hoveredCardKey = ref<string | null>(null)
 const jumpMenuOpen = ref(false)
@@ -99,6 +102,18 @@ const PRIM_SHORT_CN: Record<string, string> = {
   tim_duty_mixer: '占空比混合访存',
   asm_micro: '缓存行强制刷回',
   custom_c: '自定义干扰程序',
+}
+
+const PRIM_TINY_CN: Record<string, string> = {
+  cache: '缓存写入',
+  memory: '主存带宽',
+  row_buffer: 'DRAM跨行',
+  tlb: 'TLB跨页',
+  ss_ptr_chase: '随机指针',
+  bus_coherency: '原子锁',
+  tim_duty_mixer: '占空比流',
+  asm_micro: '缓存刷回',
+  custom_c: '自定义C',
 }
 
 interface FeaturedVisualScheme {
@@ -199,17 +214,86 @@ const displayedBuiltinSchemes = computed(() =>
 const customSchemeCount = computed(() => props.savedSchemes.length || props.schemeTotalCount)
 const totalLibraryCount = computed(() => FEATURED_SCHEMES.value.length + customSchemeCount.value)
 
-const activeSchemeObj = computed(
-  () => FEATURED_SCHEMES.value.find((s) => s.key === activeSelectedSchemeKey.value) || FEATURED_SCHEMES.value[0],
+const activeSchemeObj = computed(() =>
+  activeSelectedSchemeKey.value
+    ? FEATURED_SCHEMES.value.find((s) => s.key === activeSelectedSchemeKey.value) || null
+    : null,
 )
 
 const detectedActiveSchemeKey = computed(() => activeSelectedSchemeKey.value)
 
-const activeSchemeDisplayTitle = computed(() => activeSchemeObj.value?.title || '三阶段配对基准方案')
+const activeInterfererList = computed(() =>
+  props.interferers.filter((c) => c.enabled && c.core_id !== victimCid.value),
+)
+
+const liveInterfererVisualModel = computed(() =>
+  props.interferers
+    .filter((c) => c.core_id !== victimCid.value)
+    .slice(0, 3)
+    .map((ic) => {
+      const isReal = ic.source_mode === 'real' || ic.primitive === 'real_prog'
+      const short = !ic.enabled
+        ? '静默'
+        : isReal
+          ? (ic.real_prog_label || '真实程序').replace(/[（(].*?[）)]/g, '').slice(0, 5)
+          : PRIM_TINY_CN[ic.primitive] || (PRIM_SHORT_CN[ic.primitive] || ic.primitive).slice(0, 5)
+      return {
+        cid: ic.core_id,
+        enabled: Boolean(ic.enabled),
+        short,
+        target: ic.primitive || 'cache',
+      }
+    }),
+)
+
+const liveInterfererSummary = computed(() => {
+  const act = activeInterfererList.value
+  if (act.length === 0) return '无后台干扰（纯单核基线）'
+  const names = act.map((c) =>
+    c.source_mode === 'real' || c.primitive === 'real_prog'
+      ? c.real_prog_label || '真实业务'
+      : PRIM_SHORT_CN[c.primitive] || c.primitive,
+  )
+  const uniq = Array.from(new Set(names))
+  return `${act.length}核并发 · ${uniq.slice(0, 2).join(' + ')}${uniq.length > 2 ? ' 等' : ''}`
+})
+
+const currentVictimVisualVariant = computed(() => {
+  if (props.victim.source_mode === 'synthetic') return props.victim.kind || 'cache'
+  if (props.victim.prog_key) return progVisualKind(props.victim.prog_key)
+  if (props.victim.kind === 'pointer_chase_lat') return 'graph'
+  if (props.victim.kind === 'page_table_walk') return 'page_hash'
+  if (props.victim.kind === 'stream_triad') return 'stream'
+  return 'sliding2d'
+})
+
+const activeSchemeDisplayTitle = computed(() => {
+  if (activeSchemeObj.value) return activeSchemeObj.value.title
+  if (activeSelectedSchemeKey.value?.startsWith('saved:')) return '已套用自定义方案'
+  return liveInterfererSummary.value
+})
 
 function selectFeaturedScheme(key: string) {
+  if (activeSelectedSchemeKey.value === key) {
+    clearActiveScheme()
+    return
+  }
   activeSelectedSchemeKey.value = key
   emit('apply-visual-scheme', key)
+}
+
+function clearActiveScheme() {
+  activeSelectedSchemeKey.value = null
+  emit('clear-scheme')
+}
+
+function handleToggleSoloOrCorun(mode: 'solo' | 'corun') {
+  if (mode === 'solo') {
+    activeSelectedSchemeKey.value = null
+    emit('set-solo-only')
+  } else if (activeInterfererList.value.length === 0) {
+    emit('apply-role-template', 'std_1v3i')
+  }
 }
 
 // 为平台已保存方案动态提取 4 核到硬件块的示意连线
@@ -233,7 +317,7 @@ function savedSchemeVisualModel(sc: ContentionSchemeItem) {
     return {
       cid,
       enabled: en,
-      short: en ? (PRIM_SHORT_CN[prim] || prim).slice(0, 4) : '空闲',
+      short: en ? PRIM_TINY_CN[prim] || (PRIM_SHORT_CN[prim] || prim).slice(0, 4) : '空闲',
       target,
     }
   })
@@ -330,15 +414,254 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
 </script>
 
 <template>
-  <div class="duo-hub-stage">
-    <!-- ==================== 节点 ①：中心方案示例图直选台（默认首屏） ==================== -->
-    <section v-if="hubNode === 'schemes'" class="duo-center-container">
+  <div class="duo-hub-stage" :class="{ 'is-rig-home': hubNode === 'rig' }">
+    <!-- ==================== 默认中心首屏：非线性三模块就绪实验台（方案完全可选，随时一键开测） ==================== -->
+    <section v-if="hubNode === 'rig'" class="duo-center-container rig-home">
       <header class="duo-hero-head">
         <div>
-          <h1>挑选多核干扰测试方案</h1>
-          <p>每个方案代表一套完整的测试执行顺序流程；选定后可直接开始，也可在下方按需更换被测程序或具体干扰负载</p>
+          <h1>实时多核干扰实验台</h1>
+          <p>当前配置已就绪，可随时直接开始测试；下方三项无先后顺序限制，不选任何预设方案也可直接测单核基线或自由配核</p>
         </div>
         <div class="duo-pill-tabs">
+          <button
+            type="button"
+            :class="{ active: activeInterfererList.length === 0 }"
+            title="关闭全部后台干扰核，仅纯净测量被测程序单核执行时间与 BCET/WCET"
+            @click="handleToggleSoloOrCorun('solo')"
+          >
+            纯单核基线 (0干扰)
+          </button>
+          <button
+            type="button"
+            :class="{ active: activeInterfererList.length > 0 }"
+            title="开启后台核心并发注入共享资源干扰"
+            @click="handleToggleSoloOrCorun('corun')"
+          >
+            多核并发压测 ({{ activeInterfererList.length || boardCores - 1 }}核)
+          </button>
+          <button type="button" class="ghost-act" @click="emit('save-current-scheme')">
+            + 保存当前配置为方案
+          </button>
+        </div>
+      </header>
+
+      <!-- 三张并列平级的中心模块卡：1.被测任务  2.并发干扰(可0干扰)  3.快捷方案模板(完全可选) -->
+      <div class="rig-cards-grid">
+        <!-- 模块 A：被测任务 -->
+        <article class="rig-facet-card" @click="emit('update:hubNode', 'victim')">
+          <div class="rfc-top">
+            <span class="rfc-badge primary">★ CPU {{ victimCid }} · 被测任务</span>
+            <span class="rfc-meta">GCC {{ victim.compile_flags || '-O2' }}</span>
+          </div>
+          <div class="dsc-diagram-box">
+            <VisioSchematics
+              mode="program"
+              :variant="currentVictimVisualVariant"
+              :workset-kb="victim.working_set_kb"
+            />
+          </div>
+          <div class="rfc-body">
+            <strong>{{ victimTitle }}</strong>
+            <span>工作集 {{ victim.working_set_kb }} KiB · 每轮 {{ victim.iterations }} 次迭代</span>
+          </div>
+          <div class="rfc-actions" @click.stop>
+            <button type="button" class="rfc-link-btn" @click="emit('update:hubNode', 'victim')">
+              更换被测程序 →
+            </button>
+            <button type="button" class="rfc-sub-btn" @click="emit('jump-view', 'code_cfg')">
+              源码与控制流
+            </button>
+          </div>
+        </article>
+
+        <!-- 模块 B：并发干扰（支持 0 干扰单核基线 或 自由逐核配置） -->
+        <article class="rig-facet-card" @click="emit('update:hubNode', 'cores')">
+          <div class="rfc-top">
+            <span class="rfc-badge" :class="{ primary: activeInterfererList.length > 0 }">
+              并发干扰 (CPU 1~{{ boardCores - 1 }})
+            </span>
+            <div class="rfc-mini-seg" @click.stop>
+              <button
+                type="button"
+                :class="{ on: activeInterfererList.length === 0 }"
+                @click="handleToggleSoloOrCorun('solo')"
+              >
+                无干扰
+              </button>
+              <button
+                type="button"
+                :class="{ on: activeInterfererList.length > 0 }"
+                @click="handleToggleSoloOrCorun('corun')"
+              >
+                并发
+              </button>
+            </div>
+          </div>
+          <div class="dsc-diagram-box">
+            <VisioSchematics
+              mode="rig"
+              variant="live_cores"
+              :saved-cores="liveInterfererVisualModel"
+            />
+          </div>
+          <div class="rfc-body">
+            <strong>{{ liveInterfererSummary }}</strong>
+            <span>
+              {{
+                activeInterfererList.length === 0
+                  ? '后台核全部休眠，仅测量被测程序独立运行耗时'
+                  : '点击可自由修改各核干扰类型（缓存 / 主存 / TLB）与步长'
+              }}
+            </span>
+          </div>
+          <div class="rfc-actions" @click.stop>
+            <button type="button" class="rfc-link-btn" @click="emit('update:hubNode', 'cores')">
+              自由配置各核负载 →
+            </button>
+            <button type="button" class="rfc-sub-btn" @click="emit('jump-view', 'topology')">
+              共享存储拓扑
+            </button>
+          </div>
+        </article>
+
+        <!-- 模块 C：测试方案模板（明确标注为可选快捷项，可随时取消） -->
+        <article
+          class="rig-facet-card"
+          :class="{ 'scheme-applied': Boolean(activeSelectedSchemeKey) }"
+          @click="emit('update:hubNode', 'schemes')"
+        >
+          <div class="rfc-top">
+            <span class="rfc-badge" :class="{ primary: Boolean(activeSelectedSchemeKey) }">
+              {{ activeSelectedSchemeKey ? '已套用方案模板' : '测试方案模板（可选）' }}
+            </span>
+            <button
+              v-if="activeSelectedSchemeKey"
+              type="button"
+              class="rfc-clear-btn"
+              title="取消套用方案，恢复自由配置"
+              @click.stop="clearActiveScheme"
+            >
+              ✕ 取消方案
+            </button>
+            <span v-else class="rfc-meta">非必选</span>
+          </div>
+          <div class="dsc-diagram-box">
+            <VisioSchematics
+              v-if="activeSchemeObj"
+              mode="scheme"
+              :variant="activeSchemeObj.key"
+              :llc-kb="llcKb"
+            />
+            <VisioSchematics
+              v-else
+              mode="rig"
+              variant="scheme_optional"
+            />
+          </div>
+          <div class="rfc-body">
+            <strong>
+              {{ activeSelectedSchemeKey ? activeSchemeDisplayTitle : '未套用预设方案（自由测试）' }}
+            </strong>
+            <span>
+              {{
+                activeSchemeObj
+                  ? activeSchemeObj.badge
+                  : `直接测试即可；需要逐通道排查或核数递增时可从方案库 (${totalLibraryCount}) 套用`
+              }}
+            </span>
+          </div>
+          <div class="rfc-actions" @click.stop>
+            <button type="button" class="rfc-link-btn" @click="emit('update:hubNode', 'schemes')">
+              {{ activeSelectedSchemeKey ? '切换或取消方案 →' : `浏览可选方案库 (${totalLibraryCount}) →` }}
+            </button>
+          </div>
+        </article>
+      </div>
+
+      <!-- 居中主启动栏（紧随三张核心卡片下方，视线集中、无需跨屏寻找） -->
+      <div class="rig-launch-panel">
+        <div class="rlp-left">
+          <span class="rlp-tag">当前就绪</span>
+          <strong>★CPU{{ victimCid }} {{ victimTitle }}</strong>
+          <span class="dbd-times">×</span>
+          <strong>{{ activeSelectedSchemeKey ? activeSchemeDisplayTitle : liveInterfererSummary }}</strong>
+        </div>
+
+        <div class="rlp-right">
+          <label class="dbd-rounds" title="配对重复测量轮次 (3~20轮)">
+            <span>采样</span>
+            <input
+              :value="rounds"
+              type="number"
+              min="3"
+              max="20"
+              @input="emit('update:rounds', Number(($event.target as HTMLInputElement).value) || 6)"
+            />
+            <span>轮</span>
+          </label>
+          <label class="dbd-pmu" title="计时结束后独立采集硬件性能计数器">
+            <input
+              :checked="collectPmu"
+              type="checkbox"
+              @change="emit('update:collectPmu', ($event.target as HTMLInputElement).checked)"
+            />
+            <span>采集 PMU</span>
+          </label>
+          <button
+            v-if="activeSchemeObj?.stepCount"
+            type="button"
+            class="dbd-run-btn"
+            @click="emit('launch-sequence-scheme', activeSchemeObj.key)"
+          >
+            ▶ 按方案顺序执行 ({{ activeSchemeObj.stepCount }}步)
+          </button>
+          <button
+            v-else
+            type="button"
+            class="dbd-run-btn"
+            :disabled="launching || !board"
+            @click="emit('launch-run')"
+          >
+            {{
+              launching
+                ? '实板测试中...'
+                : activeInterfererList.length === 0
+                  ? '▶ 开始单核基线实测'
+                  : '▶ 开始实板测试'
+            }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 其它分析与批量工具：平铺轻量快捷入口，按需自由直达 -->
+      <div class="rig-quick-jumps">
+        <span class="rqj-lbl">按需直达工具：</span>
+        <button type="button" @click="emit('jump-view', 'code_cfg')">代码与汇编控制流</button>
+        <button type="button" @click="emit('jump-view', 'topology')">共享存储拓扑与 PMU</button>
+        <button type="button" @click="emit('jump-view', 'charts')">参数影响规律</button>
+        <button type="button" @click="emit('jump-view', 'cli')">板端命令行</button>
+        <button type="button" @click="emit('enqueue-batch'); emit('jump-tab', 'batch')">送入批量测试</button>
+        <button type="button" @click="emit('jump-tab', 'autotune')">最坏干扰自动搜索</button>
+        <button type="button" @click="emit('load-demo')">查看实测参考结果</button>
+      </div>
+    </section>
+
+    <!-- ==================== 并列选配页：可选测试方案库（随时可套用，也随时可点「不使用方案」退出） ==================== -->
+    <section v-else-if="hubNode === 'schemes'" class="duo-center-container">
+      <header class="duo-hero-head">
+        <div>
+          <h1>可选测试方案库（非必选快捷模板）</h1>
+          <p>不想手动配置或多步排查时可一键套用方案；再次点击已选卡片或点「不使用方案」即可恢复自由配置</p>
+        </div>
+        <div class="duo-pill-tabs">
+          <button
+            type="button"
+            :class="{ active: activeSelectedSchemeKey === null }"
+            title="不套用任何固定方案模板，按自己的单核/多核配置自由测试"
+            @click="clearActiveScheme"
+          >
+            {{ activeSelectedSchemeKey === null ? '✓ 当前未用方案 (自由模式)' : '✕ 不使用方案' }}
+          </button>
           <button
             type="button"
             :class="{ active: schemeGalleryTab === 'recommended' }"
@@ -363,8 +686,8 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           >
             自定义与共享 ({{ customSchemeCount }})
           </button>
-          <button type="button" class="ghost-act" @click="emit('save-current-scheme')">
-            + 保存当前方案
+          <button type="button" class="ghost-act" @click="emit('update:hubNode', 'rig')">
+            ← 返回实验台
           </button>
         </div>
       </header>
@@ -576,8 +899,8 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           class="duo-search-inp"
           placeholder="搜索被测程序名称、分类或敏感硬件资源（如：滑窗、图遍历、TLB、DRAM）..."
         />
-        <button type="button" class="duo-pill-btn" @click="emit('update:hubNode', 'schemes')">
-          ← 选好返回方案页
+        <button type="button" class="duo-pill-btn" @click="emit('update:hubNode', 'rig')">
+          ← 选好返回实验台
         </button>
       </div>
 
@@ -669,11 +992,12 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           <p>在这里指定干扰核具体注入哪类共享资源负载（如缓存写入、DRAM 跨行、TLB 跨页表访问）及各核参数</p>
         </div>
         <div class="duo-pill-tabs">
+          <button type="button" @click="handleToggleSoloOrCorun('solo')">无干扰单核基线</button>
           <button type="button" @click="emit('apply-role-template', 'std_1v3i')">1被测+3干扰</button>
           <button type="button" @click="emit('apply-role-template', 'unsat_1v1i')">1+1单核干扰</button>
           <button type="button" @click="emit('apply-role-template', 'swap_v_i')">⇄ 角色互换</button>
-          <button type="button" class="ghost-act" @click="emit('update:hubNode', 'schemes')">
-            ← 返回测试方案
+          <button type="button" class="ghost-act" @click="emit('update:hubNode', 'rig')">
+            ← 返回实验台
           </button>
         </div>
       </header>
@@ -879,15 +1203,15 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
       </div>
     </section>
 
-    <!-- ==================== 底部居中悬浮主控与自由跳转坞 ==================== -->
-    <footer class="duo-bottom-dock">
+    <!-- ==================== 子页面底部悬浮主控坞（仅在三个子选配页显示；实验台首页已内置居中启动栏，零遮挡） ==================== -->
+    <footer v-if="hubNode !== 'rig'" class="duo-bottom-dock">
       <div class="dbd-inner">
         <div class="dbd-summary">
           <button
             type="button"
             class="dbd-summary-chip"
             title="点击更换被测程序"
-            @click="emit('update:hubNode', hubNode === 'victim' ? 'schemes' : 'victim')"
+            @click="emit('update:hubNode', 'victim')"
           >
             <span class="dbd-k">★C{{ victimCid }}</span>
             <strong>{{ victimTitle }}</strong>
@@ -896,36 +1220,45 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
           <button
             type="button"
             class="dbd-summary-chip"
-            title="点击切换干扰方案"
-            @click="emit('update:hubNode', 'schemes')"
+            title="点击调整并发干扰或可选方案"
+            @click="emit('update:hubNode', activeSelectedSchemeKey ? 'schemes' : 'cores')"
           >
             <strong>{{ activeSchemeDisplayTitle }}</strong>
           </button>
         </div>
 
-        <!-- 按需修改与跳转选项 -->
+        <!-- 并列自由跳转选项 -->
         <div class="dbd-jumps">
           <button
             type="button"
             class="dbd-jump-btn"
-            :class="{ active: hubNode === 'victim' }"
-            @click="emit('update:hubNode', hubNode === 'victim' ? 'schemes' : 'victim')"
+            @click="emit('update:hubNode', 'rig')"
           >
-            换被测程序
+            ← 实验台
+          </button>
+          <button
+            type="button"
+            class="dbd-jump-btn"
+            :class="{ active: hubNode === 'victim' }"
+            @click="emit('update:hubNode', 'victim')"
+          >
+            被测程序
           </button>
           <button
             type="button"
             class="dbd-jump-btn"
             :class="{ active: hubNode === 'cores' }"
-            @click="emit('update:hubNode', hubNode === 'cores' ? 'schemes' : 'cores')"
+            @click="emit('update:hubNode', 'cores')"
           >
-            选干扰负载
+            干扰配置
           </button>
-          <button type="button" class="dbd-jump-btn" @click="emit('jump-view', 'code_cfg')">
-            代码与控制流
-          </button>
-          <button type="button" class="dbd-jump-btn" @click="emit('jump-view', 'topology')">
-            共享存储拓扑
+          <button
+            type="button"
+            class="dbd-jump-btn"
+            :class="{ active: hubNode === 'schemes' }"
+            @click="emit('update:hubNode', 'schemes')"
+          >
+            快捷方案(可选)
           </button>
 
           <div class="dbd-more-wrap">
@@ -935,9 +1268,15 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
               :class="{ active: jumpMenuOpen }"
               @click="jumpMenuOpen = !jumpMenuOpen"
             >
-              更多跳转 {{ jumpMenuOpen ? '▾' : '▴' }}
+              更多工具 {{ jumpMenuOpen ? '▾' : '▴' }}
             </button>
             <div v-if="jumpMenuOpen" class="dbd-more-pop" @mouseleave="jumpMenuOpen = false">
+              <button type="button" @click="jumpMenuOpen = false; emit('jump-view', 'code_cfg')">
+                代码与汇编控制流 →
+              </button>
+              <button type="button" @click="jumpMenuOpen = false; emit('jump-view', 'topology')">
+                共享存储拓扑与 PMU →
+              </button>
               <button type="button" @click="jumpMenuOpen = false; emit('jump-view', 'charts')">
                 参数影响响应曲线 →
               </button>
@@ -945,7 +1284,7 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
                 开发板命令行与汇编 →
               </button>
               <button type="button" @click="jumpMenuOpen = false; emit('enqueue-batch'); emit('jump-tab', 'batch')">
-                带当前方案去批量测试 →
+                带当前配置去批量测试 →
               </button>
               <button type="button" @click="jumpMenuOpen = false; emit('jump-tab', 'autotune')">
                 去最坏干扰自动搜索 →
@@ -1010,6 +1349,218 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
   padding: 22px 24px 104px;
   display: flex;
   flex-direction: column;
+}
+.duo-hub-stage.is-rig-home {
+  padding-bottom: 36px;
+}
+
+/* ===== 默认中心实验台三模块并列卡片 ===== */
+.rig-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+@media (max-width: 980px) {
+  .rig-cards-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.rig-facet-card {
+  background: var(--rvs-bg-panel);
+  border: 1.5px solid var(--rvs-border);
+  border-radius: 12px;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+}
+.rig-facet-card:hover {
+  border-color: var(--rvs-accent-bright);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
+  transform: translateY(-1px);
+}
+.rig-facet-card.scheme-applied {
+  border-color: var(--rvs-accent-bright);
+  box-shadow: 0 0 0 3px var(--rvs-accent-soft);
+}
+.rfc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rfc-badge {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--rvs-text-muted);
+  background: var(--rvs-bg-sub);
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+.rfc-badge.primary {
+  background: var(--rvs-accent-soft);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+}
+.rfc-meta {
+  font-size: 11.2px;
+  font-weight: 600;
+  color: var(--rvs-text-muted);
+}
+.rfc-clear-btn {
+  border: 1px solid var(--rvs-border-strong);
+  background: var(--rvs-bg-panel);
+  color: var(--rvs-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.rfc-clear-btn:hover {
+  color: var(--rvs-danger);
+  border-color: var(--rvs-danger);
+}
+.rfc-mini-seg {
+  display: inline-flex;
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border);
+  border-radius: 999px;
+  padding: 1.5px;
+  gap: 2px;
+}
+.rfc-mini-seg button {
+  border: none;
+  background: transparent;
+  color: var(--rvs-text-muted);
+  font-size: 10.8px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.rfc-mini-seg button.on {
+  background: var(--rvs-bg-panel);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+.rfc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}
+.rfc-body strong {
+  font-size: 14.8px;
+  font-weight: 800;
+  color: var(--rvs-text-main);
+}
+.rfc-body span {
+  font-size: 12px;
+  color: var(--rvs-text-muted);
+  line-height: 1.45;
+}
+.rfc-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rvs-border);
+}
+.rfc-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+  font-size: 12.4px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+}
+.rfc-link-btn:hover {
+  text-decoration: underline;
+}
+.rfc-sub-btn {
+  border: 1px solid var(--rvs-border);
+  background: var(--rvs-bg-sub);
+  color: var(--rvs-text-muted);
+  font-size: 11.4px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.rfc-sub-btn:hover {
+  border-color: var(--rvs-accent-bright);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+}
+
+.rig-launch-panel {
+  background: var(--rvs-bg-panel);
+  border: 1.5px solid var(--rvs-border-strong);
+  border-radius: 14px;
+  padding: 13px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+}
+.rlp-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13.2px;
+  color: var(--rvs-text-main);
+}
+.rlp-tag {
+  font-size: 11.2px;
+  font-weight: 700;
+  background: var(--rvs-accent-soft);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+.rlp-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.rig-quick-jumps {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 2px 4px;
+}
+.rqj-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rvs-text-muted);
+  margin-right: 2px;
+}
+.rig-quick-jumps button {
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
+  color: var(--rvs-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.rig-quick-jumps button:hover {
+  border-color: var(--rvs-accent-bright);
+  color: var(--rvs-ramp-darker, var(--rvs-accent));
+  background: var(--rvs-accent-soft);
 }
 
 .duo-center-container {
@@ -1508,6 +2059,7 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
   align-items: center;
   gap: 5px;
   min-width: 0;
+  overflow: hidden;
 }
 .dbd-summary-chip {
   background: var(--rvs-bg-sub);
@@ -1519,6 +2071,8 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
   gap: 5px;
   cursor: pointer;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
 }
 .dbd-summary-chip:hover {
   border-color: var(--rvs-accent);

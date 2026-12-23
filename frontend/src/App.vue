@@ -167,10 +167,10 @@ function toggleNavSub(id: string) {
 const primaryNavItems = computed<NavPrimaryItem[]>(() => [
   {
     id: 'hub',
-    label: '干扰方案中心',
+    label: '多核干扰实验台',
     icon: 'hub',
     to: { path: '/contention' },
-    summary: '在中心通过示例图挑选多核干扰方案，一键实板测试或按需跳转定制',
+    summary: '随时直接测单核基线或自由配核实测；需要时可按需套用可选方案或跳转代码与拓扑',
     match: () =>
       route.path === '/contention' &&
       (!route.query.tab || route.query.tab === 'manual') &&
@@ -358,7 +358,7 @@ const activeBreadcrumb = computed(() => {
       return sub ? `${it.label} / ${sub.label}` : it.label
     }
   }
-  return '干扰方案中心'
+  return '多核干扰实验台'
 })
 </script>
 

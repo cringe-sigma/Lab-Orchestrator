@@ -25,9 +25,9 @@ const totalRuns = computed(() => contentionCount.value + batchCount.value + tune
 const visualEntryCards = [
   {
     key: 'schemes',
-    title: '干扰方案中心',
-    tag: '推荐起点',
-    desc: '看硬件争用示例图挑方案，一键下发实板配对计时',
+    title: '多核干扰实验台',
+    tag: '主实验入口',
+    desc: '直接测单核基线或自由配核开跑；也可按需套用可选方案模板',
     to: '/contention',
   },
   {
@@ -94,7 +94,7 @@ onMounted(fetchOverview)
         <p>直接在中心看图挑选干扰方案即可实板开跑；需要换被测程序、逐核微调或批量测试可随时按需跳转</p>
       </div>
       <div class="ddh-actions">
-        <router-link to="/contention" class="ddh-cta-btn">看图挑方案 · 开始测试 →</router-link>
+        <router-link to="/contention" class="ddh-cta-btn">进入实验台 · 开始测试 →</router-link>
         <button type="button" class="ddh-ghost-btn" :disabled="loading" @click="fetchOverview">
           {{ loading ? '刷新中...' : '↻ 刷新板卡' }}
         </button>
@@ -160,7 +160,7 @@ onMounted(fetchOverview)
             </span>
           </div>
           <div class="dbr-acts">
-            <router-link to="/contention" class="btn-card primary">去挑方案测试</router-link>
+            <router-link to="/contention" class="btn-card primary">进入实验台</router-link>
             <router-link v-if="b.conn_type === 'ssh'" :to="'/ssh-terminal/' + b.id" class="btn-card">
               SSH 终端
             </router-link>

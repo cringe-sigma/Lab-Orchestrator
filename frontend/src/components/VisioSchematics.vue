@@ -10,7 +10,7 @@ export interface SavedCoreVisualItem {
 
 const props = withDefaults(
   defineProps<{
-    mode: 'scheme' | 'saved' | 'program' | 'probe' | 'dashboard'
+    mode: 'scheme' | 'saved' | 'program' | 'probe' | 'dashboard' | 'rig'
     variant: string
     llcKb?: number
     worksetKb?: number
@@ -32,13 +32,13 @@ const props = withDefaults(
 const uid = `vf_${Math.random().toString(36).slice(2, 9)}`
 
 const viewBoxStr = computed(() => {
-  if (props.mode === 'program' || props.mode === 'probe') return '0 0 260 96'
+  if (props.mode === 'program' || props.mode === 'probe' || props.mode === 'rig') return '0 0 260 96'
   if (props.mode === 'dashboard') return '0 0 256 96'
   return '0 0 280 112'
 })
 
 const sheetSize = computed(() => {
-  if (props.mode === 'program' || props.mode === 'probe') return { w: 260, h: 96 }
+  if (props.mode === 'program' || props.mode === 'probe' || props.mode === 'rig') return { w: 260, h: 96 }
   if (props.mode === 'dashboard') return { w: 256, h: 96 }
   return { w: 280, h: 112 }
 })
@@ -384,6 +384,55 @@ const activeSavedCoreCount = computed(() => props.savedCores.filter((c) => c.ena
     </template>
 
     <!-- =====================================================================
+         MODE 3.5: 实验台首屏三卡片实时动态示意图 (rig: live_cores / scheme_optional)
+         ===================================================================== -->
+    <template v-else-if="mode === 'rig'">
+      <!-- 实时并发核状态图（0干扰单核基线 vs 多核并发施压） -->
+      <g v-if="variant === 'live_cores'">
+        <g v-if="activeSavedCoreCount === 0">
+          <g v-for="idx in 3" :key="idx" :transform="`translate(${18 + (idx - 1) * 78}, 22)`">
+            <rect width="68" height="34" rx="5" class="vf-node-dashed" />
+            <text x="34" y="21" text-anchor="middle" class="vf-sub-muted">CPU {{ idx }} 静默</text>
+          </g>
+          <text x="130" y="77" text-anchor="middle" class="vf-caption">后台核全部静默 · 纯净测量单核无干扰基线</text>
+        </g>
+        <g v-else>
+          <g
+            v-for="(mc, idx) in savedCores.slice(0, 3)"
+            :key="mc.cid"
+            :transform="`translate(16, ${11 + idx * 26})`"
+          >
+            <rect width="88" height="21" rx="4" :class="mc.enabled ? 'vf-node-tint' : 'vf-node-dashed'" />
+            <text x="44" y="14" text-anchor="middle" :class="mc.enabled ? 'vf-sub-accent' : 'vf-sub-muted'">
+              C{{ mc.cid }} · {{ mc.enabled ? mc.short : '静默' }}
+            </text>
+            <line
+              v-if="mc.enabled"
+              x1="90"
+              y1="10.5"
+              x2="136"
+              y2="37"
+              class="vf-edge"
+            />
+          </g>
+          <rect x="138" y="24" width="106" height="48" rx="5" class="vf-node-solid" />
+          <text x="191" y="45" text-anchor="middle" class="vf-title-inv">{{ activeSavedCoreCount }} 核并发施压</text>
+          <text x="191" y="60" text-anchor="middle" class="vf-sub-inv">共享存储争用</text>
+        </g>
+      </g>
+
+      <!-- 可选方案模板未启用态示意图 -->
+      <g v-else>
+        <rect x="20" y="22" width="96" height="36" rx="5" class="vf-node-solid" />
+        <text x="68" y="44" text-anchor="middle" class="vf-title-inv">当前：自由测试</text>
+        <text x="130" y="44" text-anchor="middle" class="vf-sub-muted">或</text>
+        <rect x="144" y="22" width="96" height="36" rx="5" class="vf-node-dashed" />
+        <text x="192" y="44" text-anchor="middle" class="vf-sub-muted">套用方案模板</text>
+        <text x="130" y="78" text-anchor="middle" class="vf-caption">不选方案可直接开测 · 也可选多步排查模板</text>
+      </g>
+    </template>
+
+    <!-- =====================================================================
          MODE 4: Dashboard 首页四张简洁导览图
          ===================================================================== -->
     <template v-else>
@@ -448,6 +497,12 @@ const activeSavedCoreCount = computed(() => props.savedCores.filter((c) => c.ena
   fill: var(--rvs-bg-panel);
   stroke: var(--rvs-border-strong);
   stroke-width: 1.25;
+}
+.vf-node-dashed {
+  fill: var(--rvs-bg-panel);
+  stroke: var(--rvs-border-strong);
+  stroke-width: 1.2;
+  stroke-dasharray: 4 3;
 }
 .vf-node-tint {
   fill: var(--rvs-bg-panel);
