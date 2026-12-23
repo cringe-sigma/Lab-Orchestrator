@@ -136,7 +136,7 @@ function selectChartGroup(gk: ChartGroupKey) {
 
 const metricMeta: Record<MetricKey, { label: string; unit: string }> = {
   hwm_if: { label: '最大减速比 (Max Slowdown)', unit: '×' },
-  if_trim: { label: '去极值平均减速比 (Mean)', unit: '×' },
+  if_trim: { label: '平均减速比 (Mean)', unit: '×' },
   net_pct: { label: '净争用延迟增幅 ΔT%', unit: '%' },
   p95_ms: { label: 'P95 分位耗时', unit: 'ms' },
   mean_ms: { label: '多核共运行平均耗时', unit: 'ms' },
@@ -1658,7 +1658,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
           散点 X 轴：
           <select v-model="bubbleXKey">
             <option value="total_ws_kb">活跃总工作集 (KiB)</option>
-            <option value="if_trim">去极值平均减速比 IF (×)</option>
+            <option value="if_trim">平均减速比 IF (×)</option>
             <option value="solo_ms">单核基线 T_solo (ms)</option>
             <option value="cv_pct">运行抖动 CV (%)</option>
           </select>

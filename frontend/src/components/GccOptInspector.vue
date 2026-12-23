@@ -649,7 +649,7 @@ function fmtDelta(a: number, b: number, unit = ''): string {
           <span class="gbs-sub">
             {{
               benchData.mode === 'board_live_run'
-                ? `实板测量 (${benchData.board_name || 'ARM64'} · ${benchData.rounds || 4} 轮配对去极值 · 后台三核干扰固定 -O2)`
+                ? `实板测量 (${benchData.board_name || 'ARM64'} · ${benchData.rounds || 4} 轮全样本配对统计 · 后台三核干扰固定 -O2)`
                 : '离线微架构模型估算'
             }}
           </span>

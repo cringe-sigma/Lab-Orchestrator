@@ -304,7 +304,7 @@ export const CS_GLOSSARY: GlossaryEntry[] = [
     term: '并发减速比与最坏减速比（Slowdown & WCET Slowdown）',
     en: 'Mean Slowdown & Worst-Case Observed Slowdown',
     category: '实时度量与统计分析',
-    aliases: ['slowdown', 'if', '减速比', '最坏减速比', '去极值减速'],
+    aliases: ['slowdown', 'if', '减速比', '最坏减速比', '平均减速比'],
     plainDef: '多核并发耗时与单核隔离基线耗时之比（`T_corun / T_solo`）；其中以实测最坏耗时计算的 `WCET_obs / T_solo` 称为最坏观测减速比。',
     labNote: '`1.00×` 代表完全时间隔离无干扰；在四核 ARM Cortex-A72 上密集 DRAM 行冲突与异构争用常导致 `2.0× ~ 3.5×` 以上的最坏减速。',
   },
@@ -319,12 +319,12 @@ export const CS_GLOSSARY: GlossaryEntry[] = [
   },
   {
     id: 'trimmed_cv',
-    term: '去极值统计（Trimmed Mean）与变异系数（CV%）',
-    en: 'Trimmed Mean & Coefficient of Variation',
+    term: '算术均值、中位数与变异系数（Mean, Median & CV%）',
+    en: 'Sample Mean, Median (P50) & Coefficient of Variation',
     category: '实时度量与统计分析',
-    aliases: ['trimmed', 'cv%', '变异系数', '去极值', '波动率'],
-    plainDef: '去极值均值剔除首尾单次偶发系统中断毛刺以稳健估计平均争用强度（注意：实测最坏耗时 `WCET_obs` 绝不剔除最大值）；`CV = SD / Mean * 100%` 度量多轮计时离散度。',
-    labNote: '兼顾计算机体系结构实验的可重复稳态均值评估与嵌入式实时系统的最坏上界包络保留。',
+    aliases: ['cv%', '变异系数', '波动率', '中位数', '全样本均值'],
+    plainDef: '嵌入式实时与体系结构实测保留全部观测轮次（不做静默极值剔除），以算术均值（Mean）与中位数（P50）共同刻画典型耗时，以 `P95` 和实测最大值（`Max`）保留尾部上界；`CV = SD / Mean * 100%` 度量多轮计时离散度。',
+    labNote: '避免小样本（如 6~8 轮）人为丢弃有效极值观测，同时通过中位数 `P50` 与分位数兼顾抗毛刺稳健性与最坏耗时包络完整性。',
   },
 
   // ==================== 5. 实验平台与设备调度 ====================

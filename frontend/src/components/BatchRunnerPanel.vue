@@ -1276,7 +1276,7 @@ function loadPi4BatchShowcaseDemo() {
     programs: progs,
     configs: cfgs,
     result: {
-      phase: `参考实测批次：${progs.length} 款 C 基准程序 × ${cfgs.length} 组五维梯度干扰配置 = ${totalPairs} 组配对实验（每组 8 轮去极值统计）`,
+      phase: `参考实测批次：${progs.length} 款 C 基准程序 × ${cfgs.length} 组五维梯度干扰配置 = ${totalPairs} 组配对实验（每组 8 轮全样本统计）`,
       llc_kb: 1024,
       bg_cores: 3,
       completed_pairs: totalPairs,
@@ -2417,7 +2417,7 @@ onUnmounted(() => {
                     净争用 ΔT {{ flatSortBy === 'net_pct' ? (flatSortDir === 'asc' ? '▲' : '▼') : '' }}
                   </th>
                   <th class="th-sort num" @click="toggleFlatSort('if_trim')">
-                    去极值 IF {{ flatSortBy === 'if_trim' ? (flatSortDir === 'asc' ? '▲' : '▼') : '' }}
+                    平均减速比 IF {{ flatSortBy === 'if_trim' ? (flatSortDir === 'asc' ? '▲' : '▼') : '' }}
                   </th>
                   <th class="th-sort num" @click="toggleFlatSort('cv_pct')">
                     CV% {{ flatSortBy === 'cv_pct' ? (flatSortDir === 'asc' ? '▲' : '▼') : '' }}

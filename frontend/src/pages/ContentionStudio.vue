@@ -4176,8 +4176,8 @@ function loadPi4ShowcaseDemo() {
         rounds: rds,
         summary: {
           total_rounds: rds.length,
-          trimmed_rounds: rds.length - 2,
-          dropped_round_numbers: [2, 7],
+          trimmed_rounds: rds.length,
+          dropped_round_numbers: [],
           solo_mean_ms: soloBase,
           overhead_mean_ms: ovh,
           corun_mean_ms: corunMean,
@@ -5676,17 +5676,10 @@ function exportSelectedCsv() {
                   <tr
                     v-for="pt in selectedRun.metrics.rounds"
                     :key="pt.round"
-                    :class="{ muted: selectedRun.metrics.summary?.dropped_round_numbers?.includes(pt.round) }"
                   >
                     <td>
                       <strong>R{{ pt.round }}</strong>
                       <span v-if="pt.round === rtArchSummary.wcetRound" class="sl-inline-mark warn">★最大</span>
-                      <span
-                        v-else-if="selectedRun.metrics.summary?.dropped_round_numbers?.includes(pt.round)"
-                        class="sl-inline-mark"
-                      >
-                        极值剔除
-                      </span>
                     </td>
                     <td class="num">{{ Number(pt.solo_ms).toFixed(2) }} ms</td>
                     <td class="num">{{ Number(pt.overhead_ms).toFixed(2) }} ms</td>

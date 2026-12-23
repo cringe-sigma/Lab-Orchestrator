@@ -120,7 +120,7 @@ const FRAMEWORKS = [
     remark: '备注：参考 MuCoTest 跨通道异构防饱和测试思路',
     metric: 'ΔT = T_corun − O − T_solo',
     coresTag: '1 被测核 + 3 核不同资源干扰 (缓存 + DRAM跨行 + TLB)',
-    tags: ['多通道组合干扰', '避免总线过早堵死', '6 轮配对去极值'],
+    tags: ['多通道组合干扰', '避免总线过早堵死', '6 轮全样本配对统计'],
     tuneMode: 'mucotest_suite',
   },
   {

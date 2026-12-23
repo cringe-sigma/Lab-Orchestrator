@@ -128,7 +128,7 @@ export function getPrimitiveParamSpec(
         currentText: '默认 6 ~ 8 轮',
         modifiableRange: '单测 3~20 轮 | 批量 2~20 轮 | 调参 1~6 轮',
         recommendedValue: 'N = 6 或 8 轮',
-        recommendedRange: 'N ≥ 5 自动启用去极值配对 t 检验',
+        recommendedRange: '保留全部实测轮次并计算均值、P50、P95、最大值与配对 t 检验',
         constraintNote: '每轮依次测量：单核运行 → 线程同步开销 → 多核共运行',
         inBounds: true,
         isRecommended: true,

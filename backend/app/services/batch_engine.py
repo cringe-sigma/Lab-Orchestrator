@@ -543,6 +543,11 @@ static void pin_thread(int core_id) {{
 
 static double now_ms(void) {{
     struct timespec ts;
+#ifdef CLOCK_THREAD_CPUTIME_ID
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) {{
+        return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+    }}
+#endif
     clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
 }}
@@ -822,29 +827,21 @@ static void drain_workers(void) {{
     }}
 }}
 
-static double calc_trimmed_mean(const double *sorted, int n) {{
+static double calc_full_mean(const double *sorted, int n) {{
     if (n <= 0) return 0.0;
-    if (n >= 5) {{
-        double s = 0.0;
-        for (int i = 1; i < n - 1; ++i) s += sorted[i];
-        return s / (double)(n - 2);
-    }}
     double s = 0.0;
     for (int i = 0; i < n; ++i) s += sorted[i];
     return s / (double)n;
 }}
 
-static double calc_trimmed_std(const double *sorted, int n, double mean_v) {{
-    int lo = (n >= 5) ? 1 : 0;
-    int hi = (n >= 5) ? (n - 1) : n;
-    int cnt = hi - lo;
-    if (cnt <= 1) return 0.0;
+static double calc_full_std(const double *sorted, int n, double mean_v) {{
+    if (n <= 1) return 0.0;
     double var_sum = 0.0;
-    for (int i = lo; i < hi; ++i) {{
+    for (int i = 0; i < n; ++i) {{
         double d = sorted[i] - mean_v;
         var_sum += d * d;
     }}
-    return sqrt(var_sum / (double)(cnt - 1));
+    return sqrt(var_sum / (double)(n - 1));
 }}
 
 static double calc_percentile(const double *sorted, int n, double q) {{
@@ -896,7 +893,7 @@ int main(int argc, char **argv) {{
         for (int p = 0; p < NUM_PROGS; ++p) {{
             size_t plen = prog_ws_kb[p] * 1024ULL;
             g_prevent_opt += dispatch_prog(p, vbuf, plen);
-            double s_arr[MAX_ROUNDS], o_arr[MAX_ROUNDS];
+            double s_arr[MAX_ROUNDS], ibg_arr[MAX_ROUNDS];
             for (int r = 0; r < rounds; ++r) {{
                 drain_workers();
                 struct timespec st = {{0, 4000000}};
@@ -914,13 +911,16 @@ int main(int argc, char **argv) {{
                 drain_workers();
 
                 s_arr[r] = s_ms;
-                o_arr[r] = ibg_ms > s_ms ? (ibg_ms - s_ms) : 0.0;
+                ibg_arr[r] = ibg_ms;
             }}
             qsort(s_arr, rounds, sizeof(double), cmp_dbl);
-            qsort(o_arr, rounds, sizeof(double), cmp_dbl);
+            qsort(ibg_arr, rounds, sizeof(double), cmp_dbl);
+            double s_mean = calc_full_mean(s_arr, rounds);
+            double ibg_mean = calc_full_mean(ibg_arr, rounds);
+            double ovh_mean = ibg_mean > s_mean ? (ibg_mean - s_mean) : 0.0;
             printf("__BATCH_SOLO__ {{\\"prog_idx\\":%d,\\"solo_ms\\":%.4f,\\"solo_p95_ms\\":%.4f,\\"overhead_ms\\":%.4f,\\"temp_c\\":%.1f}}\\n",
-                   p, calc_trimmed_mean(s_arr, rounds), calc_percentile(s_arr, rounds, 0.95),
-                   calc_trimmed_mean(o_arr, rounds), read_temp_c());
+                   p, s_mean, calc_percentile(s_arr, rounds, 0.95),
+                   ovh_mean, read_temp_c());
             fflush(stdout);
         }}
     }} else if (strcmp(argv[1], "--eval") == 0 && argc >= 4) {{
@@ -961,10 +961,10 @@ int main(int argc, char **argv) {{
                 drain_workers();
             }}
             qsort(c_arr, rounds, sizeof(double), cmp_dbl);
-            double mean_v = calc_trimmed_mean(c_arr, rounds);
-            double std_v = calc_trimmed_std(c_arr, rounds, mean_v);
+            double mean_v = calc_full_mean(c_arr, rounds);
+            double std_v = calc_full_std(c_arr, rounds, mean_v);
             double cv_v = mean_v > 0.001 ? (std_v / mean_v) * 100.0 : 0.0;
-            /* 注：c_arr[rounds - 1] 保留未去极值的全样本最坏观测高水位上界 (HWM) */
+            /* 全样本统计：同时输出全样本均值、中位数 P50、P95 与最坏观测高水位上界 (HWM) */
             printf("__BATCH_EVAL__ {{\\"prog_idx\\":%d,\\"mean_ms\\":%.4f,\\"min_ms\\":%.4f,\\"p50_ms\\":%.4f,\\"p95_ms\\":%.4f,\\"hwm_ms\\":%.4f,\\"cv_pct\\":%.2f,\\"temp_c\\":%.1f}}\\n",
                    p, mean_v, c_arr[0], calc_percentile(c_arr, rounds, 0.50),
                    calc_percentile(c_arr, rounds, 0.95), c_arr[rounds - 1], cv_v, read_temp_c());

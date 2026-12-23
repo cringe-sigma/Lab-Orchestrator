@@ -127,7 +127,7 @@ const numericAxisMeta: Record<NumericFieldKey, string> = {
   solo_ms: '单核隔离基线 T_solo (ms)',
   net_delay_ms: '净争用延迟 ΔT (ms)',
   net_pct: '净争用延迟增幅 ΔT (%)',
-  if_trim: '去极值减速比 IF (×)',
+  if_trim: '平均减速比 IF (×)',
   hwm_if: '高水位上界减速比 HWM_IF (×)',
   p95_ms: 'P95 分位耗时 (ms)',
   cv_pct: '运行抖动变异系数 CV (%)',
@@ -839,7 +839,7 @@ const generatedExportText = computed(() => {
   }
   if (exportFormat.value === 'markdown') {
     return [
-      '| 受测程序 | 干扰配置方案 | 通道 | 核数 | T_solo (ms) | Mean (ms) | HWM (ms / IF_max) | 净延迟 ΔT | 去极值 IF | 课题组 |',
+      '| 受测程序 | 干扰配置方案 | 通道 | 核数 | T_solo (ms) | Mean (ms) | HWM (ms / IF_max) | 净延迟 ΔT | 平均 IF | 课题组 |',
       '| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |',
       ...rows.slice(0, 45).map(
         (r) =>
@@ -1802,7 +1802,7 @@ function downloadExportFile() {
           <div>
             <strong>核心读数：</strong>
             T<sub>solo</sub>={{ detailRow.solo_ms }}ms · Mean={{ detailRow.mean_ms }}ms · P95={{ detailRow.p95_ms }}ms ·
-            HWM={{ detailRow.hwm_ms }}ms ({{ detailRow.hwm_if }}×) · 去极值 IF={{ detailRow.if_trim }}×
+            HWM={{ detailRow.hwm_ms }}ms ({{ detailRow.hwm_if }}×) · 平均 IF={{ detailRow.if_trim }}×
           </div>
         </div>
         <label class="insp-field">

@@ -432,7 +432,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
         <!-- 实板定量对比表 1：五组单通道解耦与三核异构配对实测总表 -->
         <div class="exp-table-wrap">
           <div class="etw-title">
-            <strong>定量成果表 A · 树莓派 4B 五组递进配对实测对比（计算型对照 + TIM 三单通道解耦 + MuCoTest 三核正交异构，6 轮去极值）</strong>
+            <strong>定量成果表 A · 树莓派 4B 五组递进配对实测对比（计算型对照 + TIM 三单通道解耦 + MuCoTest 三核正交异构，6 轮全样本配对）</strong>
             <span>全部数据采自在线 Pi4-CortexA72 (/dev/shm 三相屏障同步计时)</span>
           </div>
           <table class="academic-table">

@@ -1,4 +1,4 @@
-"""多核共享存储干扰 C11 代码生成器、异步实板配对测量引擎与去极值统计分析器（免 PMU）"""
+"""多核共享存储干扰 C11 代码生成器、异步实板配对测量引擎与全样本配对统计分析器（免 PMU）"""
 from __future__ import annotations
 
 import asyncio
@@ -1485,19 +1485,8 @@ int main(int argc, char **argv) {{
 
 
 # ================================================================
-#  去极值配对统计计算（无需外部重型科学计算库）
+#  全样本配对统计计算（无需外部重型科学计算库）
 # ================================================================
-
-
-def _trimmed_slice(vals: list[float]) -> tuple[list[float], list[int]]:
-    """当样本轮数 >= 5 时，剔除最高与最低各 1 次极值，返回 (保留序列, 被剔除的原始下标列表)"""
-    n = len(vals)
-    if n < 5:
-        return list(vals), []
-    indexed = sorted(enumerate(vals), key=lambda x: x[1])
-    trimmed_indices = [indexed[0][0], indexed[-1][0]]
-    kept = [v for idx, v in enumerate(vals) if idx not in trimmed_indices]
-    return kept, trimmed_indices
 
 
 def _normal_two_sided_p(t_abs: float, df: int) -> float:
@@ -1519,12 +1508,11 @@ def compute_contention_summary(
     solos = [float(r["solo_ms"]) for r in rounds_data]
     idle_bgs = [float(r.get("idle_bg_ms", r["solo_ms"])) for r in rounds_data]
     coruns = [float(r["corun_ms"]) for r in rounds_data]
-    raw_pair_diffs = [coruns[i] - solos[i] for i in range(len(rounds_data))]
     temps = [float(r["temp_c"]) for r in rounds_data if float(r.get("temp_c", -1)) > 0]
 
-    # 按配对并发差值排序做配对去极值（确保同一轮 Solo / Idle-BG / Co-Run 配对关系不拆散）
-    _, dropped_idx = _trimmed_slice(raw_pair_diffs)
-    kept_indices = [i for i in range(len(rounds_data)) if i not in dropped_idx]
+    # 嵌入式实时与体系结构实测保留全部实测轮次（不做自动极值剔除；稳态与长尾分别由 P50 / Mean / P95 / Max 表征）
+    dropped_idx: list[int] = []
+    kept_indices = list(range(len(rounds_data)))
 
     k_solo = [solos[i] for i in kept_indices]
     k_idle_bg = [idle_bgs[i] for i in kept_indices]
@@ -1542,7 +1530,7 @@ def compute_contention_summary(
     m_solo = _mean(k_solo)
     m_idle_bg = _mean(k_idle_bg)
     m_corun = _mean(k_corun)
-    # 无偏估计同步开销：先求去极值均值再相减（避免逐轮 max(0, X-Y) 单侧截断把随机抖动放大为假同步开销）；0 干扰核独立基线严格为 0
+    # 无偏估计同步开销：先求全样本均值再相减（避免逐轮 max(0, X-Y) 单侧截断把随机抖动放大为假同步开销）；0 干扰核独立基线严格为 0
     if not has_active_interferers:
         m_ovh = 0.0
         m_net = 0.0

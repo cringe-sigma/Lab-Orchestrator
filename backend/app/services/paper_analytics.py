@@ -4,7 +4,7 @@
 1. TIM (IEEE/AIAA DASC 2025 Best Paper) — 单通道隔离与多通道混合耦合协同系数 η_synergy 分析 (面向 A(M)C 20-193)
 2. PolyRhythm (IEEE RTSS 2022) — 多通道参数化攻击原语 (双数组跨行冲突/页表遍历/缓存驱逐) 与同构遗传调参
 3. Slow and Steady (IEEE RTAS 2020) — 反硬件预取指针追踪 Enemy 模板、模拟退火调参、分位数 (P50/P95/P99) 分布无关置信区间与 ECDF
-4. MuCoTest (ISSTA) — 免 PMU C_LLC 归一化可观测场景覆盖率、防总线饱和掩蔽与净干扰延迟 δI 去极值配对检验
+4. MuCoTest (ISSTA) — 免 PMU C_LLC 归一化可观测场景覆盖率、防总线饱和掩蔽与净干扰延迟 δI 全样本配对检验
 """
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ PAPER_FRAMEWORKS_CATALOG: list[dict[str, Any]] = [
         ],
         "analysis_metrics": [
             "按 LLC 容量归一化的存储通道覆盖率与参数掩蔽率",
-            "净干扰延迟 ΔT 去极值配对 t 检验",
+            "净干扰延迟 ΔT 全样本配对 t 检验",
             "减速强度区间与访存变更检出率分布对比",
         ],
         "tune_mode": "mucotest_suite",
