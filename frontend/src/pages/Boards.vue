@@ -116,14 +116,140 @@ function createEmptyForm() {
 
 const form = ref(createEmptyForm())
 
-// 快捷单条命令执行面板（结构化记录 + 发送/返回双重自动贴底滚动 + 历史命令回溯）
+// 快捷指令面板（一键常用巡检/维护按钮 + 自定义快捷按键 + 滚动定位到新发送命令起始处）
 interface QuickExecEntry {
   id: number
   ts: string
+  label?: string
   cmd: string
   status: 'running' | 'ok' | 'err'
   output: string
   durationMs?: number
+}
+
+interface QuickPresetBtn {
+  key: string
+  label: string
+  cmd: string
+  tip: string
+  group: 'inspect' | 'rt_maint' | 'custom'
+}
+
+const BUILTIN_SSH_QUICK_BTNS: QuickPresetBtn[] = [
+  {
+    key: 'ls_home',
+    label: '主目录文件 (ls)',
+    cmd: 'ls -lh',
+    tip: '查看开发板当前用户主目录文件列表 (ls -lh)',
+    group: 'inspect',
+  },
+  {
+    key: 'ls_shm',
+    label: '内存盘 (/dev/shm)',
+    cmd: 'df -h /dev/shm && ls -lh /dev/shm',
+    tip: '查看实验内存盘 /dev/shm 剩余容量与驻留测程文件',
+    group: 'inspect',
+  },
+  {
+    key: 'temp_freq',
+    label: '温度与主频',
+    cmd: 'echo "温度: $(awk \'{printf "%.1f°C", $1/1000}\' /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo N/A)  |  调频器: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo N/A)  |  当前主频: $(awk \'{printf "%.0f MHz", $1/1000}\' /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null || echo N/A)"',
+    tip: '即时读取 SoC 核心温度、CPUFreq 调频策略与实时运行主频',
+    group: 'inspect',
+  },
+  {
+    key: 'top_ps',
+    label: '占核进程排查',
+    cmd: 'ps -eo pid,psr,pcpu,pmem,comm --sort=-pcpu | head -n 12',
+    tip: '按 CPU 占用率列出前 11 个进程及其绑定的物理核号 (PSR)，排查背景噪声',
+    group: 'inspect',
+  },
+  {
+    key: 'mem_disk',
+    label: '内存与存储',
+    cmd: 'free -m && df -h /',
+    tip: '查看物理内存可用量与根分区磁盘空间',
+    group: 'inspect',
+  },
+  {
+    key: 'lscpu_cache',
+    label: '多核与缓存架构',
+    cmd: 'lscpu | grep -E "Architecture|Model name|CPU\\(s\\)|Core|MHz|L1d|L1i|L2|L3"',
+    tip: '读取处理器微架构、物理核数与各级 Cache 容量信息',
+    group: 'rt_maint',
+  },
+  {
+    key: 'pmu_check',
+    label: 'PMU 计数器自检',
+    cmd: 'perf stat -e cycles,instructions true 2>&1 | head -n 12',
+    tip: '检测板端 Linux perf 硬件性能计数器权限与可用状态',
+    group: 'rt_maint',
+  },
+  {
+    key: 'lock_perf',
+    label: '切至定频模式',
+    cmd: 'for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance | sudo -n tee "$g" >/dev/null 2>&1; done; head -n 1 /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor',
+    tip: '尝试将所有 CPU 核心调频器锁定为 performance 定频模式并回显结果',
+    group: 'rt_maint',
+  },
+  {
+    key: 'clean_shm',
+    label: '清理残留测程',
+    cmd: 'pkill -f "/dev/shm/muco_" 2>/dev/null; rm -vf /dev/shm/muco_* 2>/dev/null; echo "已清理 /dev/shm 临时测程，当前剩余空间:"; df -h /dev/shm',
+    tip: '终止可能残留的测程进程并清理 /dev/shm 下的临时编译产物',
+    group: 'rt_maint',
+  },
+]
+
+const BUILTIN_SERIAL_QUICK_BTNS: QuickPresetBtn[] = [
+  { key: 'ser_help', label: 'help', cmd: 'help', tip: '发送 help 查看串口固件支持指令', group: 'inspect' },
+  { key: 'ser_ver', label: 'version', cmd: 'version', tip: '查询板端固件版本', group: 'inspect' },
+  { key: 'ser_stat', label: 'status', cmd: 'status', tip: '查询 MCU 运行状态', group: 'inspect' },
+  { key: 'ser_at', label: 'AT 探活', cmd: 'AT', tip: '发送 AT 测试指令', group: 'inspect' },
+]
+
+const CUSTOM_QUICK_BTNS_KEY = 'lo_board_custom_quick_btns_v1'
+function loadSavedCustomQuickBtns(): QuickPresetBtn[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_QUICK_BTNS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+const customQuickBtns = ref<QuickPresetBtn[]>(loadSavedCustomQuickBtns())
+const showAddQuickBtnForm = ref(false)
+const showManualCmdInput = ref(false)
+const newQuickLabel = ref('')
+const newQuickCmd = ref('')
+
+function addCustomQuickBtn() {
+  const lbl = newQuickLabel.value.trim()
+  const cmd = newQuickCmd.value.trim()
+  if (!lbl || !cmd) return
+  customQuickBtns.value.push({
+    key: `cust_${Date.now()}`,
+    label: lbl,
+    cmd,
+    tip: `自定义快捷命令: ${cmd}`,
+    group: 'custom',
+  })
+  try {
+    localStorage.setItem(CUSTOM_QUICK_BTNS_KEY, JSON.stringify(customQuickBtns.value))
+  } catch {}
+  newQuickLabel.value = ''
+  newQuickCmd.value = ''
+  showAddQuickBtnForm.value = false
+}
+
+function removeCustomQuickBtn(key: string) {
+  customQuickBtns.value = customQuickBtns.value.filter((b) => b.key !== key)
+  try {
+    localStorage.setItem(CUSTOM_QUICK_BTNS_KEY, JSON.stringify(customQuickBtns.value))
+  } catch {}
 }
 
 const execBoardId = ref<number | null>(null)
@@ -134,12 +260,25 @@ const execEntriesByBoard = ref<Record<number, QuickExecEntry[]>>({})
 const execCmdHistory = ref<string[]>([])
 const execHistoryCursor = ref<number>(-1)
 const termOutputRefs = new Map<number, HTMLElement>()
+const termEntryRefs = new Map<string, HTMLElement>()
+const execPanelRefs = new Map<number, HTMLElement>()
 const termInputRefs = new Map<number, HTMLInputElement>()
 let execSeq = 1
 
 function setTermOutputRef(boardId: number, el: unknown) {
   if (el instanceof HTMLElement) termOutputRefs.set(boardId, el)
   else termOutputRefs.delete(boardId)
+}
+
+function setTermEntryRef(boardId: number, entryId: number, el: unknown) {
+  const k = `${boardId}:${entryId}`
+  if (el instanceof HTMLElement) termEntryRefs.set(k, el)
+  else termEntryRefs.delete(k)
+}
+
+function setExecPanelRef(boardId: number, el: unknown) {
+  if (el instanceof HTMLElement) execPanelRefs.set(boardId, el)
+  else execPanelRefs.delete(boardId)
 }
 
 function setTermInputRef(boardId: number, el: unknown) {
@@ -158,22 +297,34 @@ function clearBoardExecEntries(boardId: number) {
   }
 }
 
-async function scrollExecToLatest(boardId: number, focusInput = false) {
+/**
+ * 将输出滚动条精准对齐到「新发送命令块」的顶部起始处（而非输出末尾底部），
+ * 确保像 ls / lscpu 这类多行及时返回结果能直接从命令标题与第 1 行开始往下阅读。
+ */
+async function scrollExecToNewCommandStart(boardId: number, entryId?: number, focusInput = false) {
   await nextTick()
-  const scrollNow = () => {
+  const alignNow = () => {
     const outEl = termOutputRefs.get(boardId)
-    if (outEl) {
-      outEl.scrollTop = outEl.scrollHeight
+    const targetEntryId = entryId ?? latestExecEntryId.value
+    const entryEl = targetEntryId ? termEntryRefs.get(`${boardId}:${targetEntryId}`) : null
+    if (outEl && entryEl) {
+      const outRect = outEl.getBoundingClientRect()
+      const entryRect = entryEl.getBoundingClientRect()
+      const desiredTop = outEl.scrollTop + (entryRect.top - outRect.top) - 6
+      outEl.scrollTop = Math.max(0, desiredTop)
     }
-    const inpEl = termInputRefs.get(boardId)
-    if (inpEl) {
-      inpEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-      if (focusInput) inpEl.focus({ preventScroll: true })
+    const panelEl = execPanelRefs.get(boardId)
+    if (panelEl) {
+      panelEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+    if (focusInput && showManualCmdInput.value) {
+      const inpEl = termInputRefs.get(boardId)
+      inpEl?.focus({ preventScroll: true })
     }
   }
-  scrollNow()
+  alignNow()
   if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => scrollNow())
+    requestAnimationFrame(() => alignNow())
   }
 }
 
@@ -184,7 +335,9 @@ async function toggleQuickExecPanel(boardId: number) {
   }
   execBoardId.value = boardId
   execHistoryCursor.value = -1
-  await scrollExecToLatest(boardId, true)
+  const entries = getBoardExecEntries(boardId)
+  const lastId = entries.length ? entries[entries.length - 1].id : undefined
+  await scrollExecToNewCommandStart(boardId, lastId, false)
 }
 
 function onExecInputKeydown(ev: KeyboardEvent, boardId: number) {
@@ -476,7 +629,7 @@ async function handleUnlock(board: BoardData, force = false) {
   }
 }
 
-async function execOnBoard(id: number, presetCmd?: string) {
+async function execOnBoard(id: number, presetCmd?: string, presetLabel?: string) {
   const cmd = (presetCmd ?? execCommand.value).trim()
   if (!cmd || execRunningId.value === id) return
 
@@ -498,6 +651,7 @@ async function execOnBoard(id: number, presetCmd?: string) {
   const newEntry: QuickExecEntry = {
     id: entryId,
     ts: nowStr,
+    label: presetLabel,
     cmd,
     status: 'running',
     output: '正在板端执行...',
@@ -508,7 +662,7 @@ async function execOnBoard(id: number, presetCmd?: string) {
   }
   latestExecEntryId.value = entryId
   execRunningId.value = id
-  await scrollExecToLatest(id, true)
+  await scrollExecToNewCommandStart(id, entryId, presetCmd === undefined)
 
   const t0 = performance.now()
   try {
@@ -528,7 +682,6 @@ async function execOnBoard(id: number, presetCmd?: string) {
           : e,
       ),
     }
-    // 若该板卡此前显示离线/熔断，命令执行成功说明实际已连通，同步刷新状态
     const targetBoard = boards.value.find((b) => b.id === id)
     if (targetBoard && targetBoard.status === 'offline') {
       checkSingleBoard(id)
@@ -551,7 +704,7 @@ async function execOnBoard(id: number, presetCmd?: string) {
   } finally {
     execRunningId.value = null
     latestExecEntryId.value = entryId
-    await scrollExecToLatest(id, true)
+    await scrollExecToNewCommandStart(id, entryId, presetCmd === undefined)
   }
 }
 
@@ -1051,7 +1204,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
               :class="{ 'btn-maint': execBoardId === board.id }"
               @click="toggleQuickExecPanel(board.id)"
             >
-              {{ execBoardId === board.id ? '▾ 收起命令' : '快捷命令' }}
+              {{ execBoardId === board.id ? '▾ 收起快捷指令' : '快捷指令' }}
             </button>
           </template>
 
@@ -1093,40 +1246,172 @@ function formatHeartbeatAgo(isoStr: string | null): string {
           </button>
         </div>
 
-        <!-- 内嵌快捷单条命令执行面板（自动贴底跟随最新输出 + 执行耗时反馈 + 历史回溯） -->
-        <div v-if="execBoardId === board.id && !isLockedByOther(board)" class="exec-panel">
-          <div class="exec-toolbar">
-            <span class="et-title">单条命令控制台 · 发送后自动滚至最新结果（支持 ↑/↓ 历史命令）</span>
-            <div class="et-quick-actions">
+        <!-- 内嵌一键快捷指令面板（主打一键点按巡检/维护，输出自动对齐到新发送命令起始处；长交互引导至大窗 SSH 终端） -->
+        <div
+          v-if="execBoardId === board.id && !isLockedByOther(board)"
+          :ref="(el) => setExecPanelRef(board.id, el)"
+          class="exec-panel"
+        >
+          <div class="exec-btn-deck">
+            <div class="ebd-top">
+              <span class="ebd-title">一键快捷指令</span>
+              <div class="ebd-tools">
+                <button
+                  type="button"
+                  class="ebd-tool-btn"
+                  :class="{ active: showAddQuickBtnForm }"
+                  @click="showAddQuickBtnForm = !showAddQuickBtnForm"
+                >
+                  + 自定义按键
+                </button>
+                <button
+                  type="button"
+                  class="ebd-tool-btn"
+                  :class="{ active: showManualCmdInput }"
+                  @click="showManualCmdInput = !showManualCmdInput"
+                >
+                  {{ showManualCmdInput ? '▾ 收起输入' : '⌨ 手输单条' }}
+                </button>
+                <button
+                  v-if="getBoardExecEntries(board.id).length > 0"
+                  type="button"
+                  class="ebd-tool-btn clear"
+                  @click="clearBoardExecEntries(board.id)"
+                >
+                  清空 ({{ getBoardExecEntries(board.id).length }})
+                </button>
+                <router-link
+                  v-if="board.conn_type === 'ssh'"
+                  :to="'/ssh-terminal/' + board.id"
+                  class="ebd-tool-link"
+                  title="多轮交互或长篇日志阅读建议使用独立大窗口 SSH 终端"
+                >
+                  ↗ 大窗终端
+                </router-link>
+              </div>
+            </div>
+
+            <!-- SSH Linux 板卡分类一键按钮 -->
+            <template v-if="board.conn_type === 'ssh'">
+              <div class="ebd-group-row">
+                <span class="ebd-grp-lbl">状态与目录</span>
+                <div class="ebd-pills">
+                  <button
+                    v-for="qb in BUILTIN_SSH_QUICK_BTNS.filter((b) => b.group === 'inspect')"
+                    :key="qb.key"
+                    type="button"
+                    class="qb-pill"
+                    :disabled="execRunningId === board.id"
+                    :title="`${qb.tip}\n$ ${qb.cmd}`"
+                    @click="execOnBoard(board.id, qb.cmd, qb.label)"
+                  >
+                    {{ qb.label }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="ebd-group-row">
+                <span class="ebd-grp-lbl">硬件与维护</span>
+                <div class="ebd-pills">
+                  <button
+                    v-for="qb in BUILTIN_SSH_QUICK_BTNS.filter((b) => b.group === 'rt_maint')"
+                    :key="qb.key"
+                    type="button"
+                    class="qb-pill maint"
+                    :disabled="execRunningId === board.id"
+                    :title="`${qb.tip}\n$ ${qb.cmd}`"
+                    @click="execOnBoard(board.id, qb.cmd, qb.label)"
+                  >
+                    {{ qb.label }}
+                  </button>
+                </div>
+              </div>
+            </template>
+
+            <!-- 串口 MCU 板卡一键按钮 -->
+            <div v-else class="ebd-group-row">
+              <span class="ebd-grp-lbl">常用指令</span>
+              <div class="ebd-pills">
+                <button
+                  v-for="qb in BUILTIN_SERIAL_QUICK_BTNS"
+                  :key="qb.key"
+                  type="button"
+                  class="qb-pill"
+                  :disabled="execRunningId === board.id"
+                  :title="qb.tip"
+                  @click="execOnBoard(board.id, qb.cmd, qb.label)"
+                >
+                  {{ qb.label }}
+                </button>
+              </div>
+            </div>
+
+            <!-- 用户自定义保存的一键快捷按键 -->
+            <div v-if="customQuickBtns.length > 0" class="ebd-group-row">
+              <span class="ebd-grp-lbl">我的按键</span>
+              <div class="ebd-pills">
+                <span v-for="cb in customQuickBtns" :key="cb.key" class="qb-custom-wrap">
+                  <button
+                    type="button"
+                    class="qb-pill custom"
+                    :disabled="execRunningId === board.id"
+                    :title="cb.tip"
+                    @click="execOnBoard(board.id, cb.cmd, cb.label)"
+                  >
+                    {{ cb.label }}
+                  </button>
+                  <button
+                    type="button"
+                    class="qb-del"
+                    title="移除该自定义按键"
+                    @click.stop="removeCustomQuickBtn(cb.key)"
+                  >
+                    ×
+                  </button>
+                </span>
+              </div>
+            </div>
+
+            <!-- 新增自定义快捷按键小表单（按需点开） -->
+            <div v-if="showAddQuickBtnForm" class="ebd-add-row">
+              <input v-model="newQuickLabel" placeholder="按键名称（如: 测试目录）" class="ebd-inp short" />
+              <input
+                v-model="newQuickCmd"
+                placeholder="绑定命令（如: ls -lh ~/benchmarks）"
+                class="ebd-inp"
+                @keyup.enter="addCustomQuickBtn"
+              />
               <button
-                v-if="board.conn_type === 'ssh'"
                 type="button"
-                class="et-chip"
-                :disabled="execRunningId === board.id"
-                @click="execOnBoard(board.id, 'uname -a && uptime')"
+                class="btn-sm btn-terminal"
+                :disabled="!newQuickLabel.trim() || !newQuickCmd.trim()"
+                @click="addCustomQuickBtn"
               >
-                内核/负载
+                保存按键
               </button>
-              <button
-                v-if="board.conn_type === 'ssh'"
-                type="button"
-                class="et-chip"
+            </div>
+
+            <!-- 按需展开的临时手输单条命令栏（默认收起，避免与大窗 SSH 终端重复） -->
+            <div v-if="showManualCmdInput" class="term-input">
+              <span class="prompt">$</span>
+              <input
+                :ref="(el) => setTermInputRef(board.id, el)"
+                v-model="execCommand"
                 :disabled="execRunningId === board.id"
-                @click="execOnBoard(board.id, 'lscpu | head -n 16')"
-              >
-                lscpu
-              </button>
+                placeholder="临时手输单条命令回车执行（↑/↓ 历史命令）..."
+                @keydown="onExecInputKeydown($event, board.id)"
+              />
               <button
-                v-if="getBoardExecEntries(board.id).length > 0"
-                type="button"
-                class="et-chip clear"
-                @click="clearBoardExecEntries(board.id)"
+                class="btn-sm"
+                :disabled="execRunningId === board.id || !execCommand.trim()"
+                @click="execOnBoard(board.id)"
               >
-                清空 ({{ getBoardExecEntries(board.id).length }})
+                {{ execRunningId === board.id ? '执行中...' : '执行' }}
               </button>
             </div>
           </div>
 
+          <!-- 输出结果区：滚动条自动定位至【新发送命令起始处】，方便从命令头与第 1 行开始阅读 -->
           <div
             v-if="getBoardExecEntries(board.id).length > 0"
             :ref="(el) => setTermOutputRef(board.id, el)"
@@ -1135,6 +1420,7 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             <div
               v-for="item in getBoardExecEntries(board.id)"
               :key="item.id"
+              :ref="(el) => setTermEntryRef(board.id, item.id, el)"
               class="term-entry"
               :class="{
                 latest: latestExecEntryId === item.id,
@@ -1143,7 +1429,10 @@ function formatHeartbeatAgo(isoStr: string | null): string {
               }"
             >
               <div class="te-head">
-                <span class="te-cmd"><i class="te-prompt">$</i> {{ item.cmd }}</span>
+                <span class="te-cmd">
+                  <span v-if="item.label" class="te-label-tag">{{ item.label }}</span>
+                  <i class="te-prompt">$</i> {{ item.cmd }}
+                </span>
                 <span class="te-meta">
                   <template v-if="item.status === 'running'">⏳ 执行中...</template>
                   <template v-else>
@@ -1156,24 +1445,6 @@ function formatHeartbeatAgo(isoStr: string | null): string {
               </div>
               <pre class="te-out">{{ item.output }}</pre>
             </div>
-          </div>
-
-          <div class="term-input">
-            <span class="prompt">$</span>
-            <input
-              :ref="(el) => setTermInputRef(board.id, el)"
-              v-model="execCommand"
-              :disabled="execRunningId === board.id"
-              placeholder="输入单条 shell 命令回车执行（clear 清屏）..."
-              @keydown="onExecInputKeydown($event, board.id)"
-            />
-            <button
-              class="btn-sm"
-              :disabled="execRunningId === board.id || !execCommand.trim()"
-              @click="execOnBoard(board.id)"
-            >
-              {{ execRunningId === board.id ? '执行中...' : '执行' }}
-            </button>
           </div>
         </div>
       </div>
@@ -1667,43 +1938,155 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 .btn-maint.off { color: #888; border-color: #ddd; background: #f5f5f5; }
 .btn-delete { color: #e74c3c; border-color: #f5b7b1; background: #fff; margin-left: auto; }
 
-.exec-panel { margin-top: 4px; padding-top: 8px; border-top: 1px solid #e2e8f0; }
-.exec-toolbar {
+.exec-panel { margin-top: 4px; padding-top: 8px; border-top: 1px solid #e2e8f0; display: flex; flex-direction: column; }
+.exec-btn-deck {
+  background: #f8fafc;
+  border: 1px solid #d5dde7;
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ebd-top {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  background: #232938;
-  color: #cbd5e1;
-  padding: 5px 10px;
-  border-radius: 6px 6px 0 0;
-  border-bottom: 1px solid #334155;
-  font-size: 11px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid #e6ecf2;
 }
-.et-title { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; color: #94a3b8; }
-.et-quick-actions { display: inline-flex; gap: 5px; align-items: center; }
-.et-chip {
-  background: #334155;
-  color: #e2e8f0;
-  border: 1px solid #475569;
-  border-radius: 3px;
-  padding: 1px 7px;
+.ebd-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rvs-text-main, #1e293b);
+}
+.ebd-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.ebd-tool-btn {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  border-radius: 4px;
+  padding: 2px 8px;
   font-size: 11px;
-  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  font-weight: 600;
   cursor: pointer;
 }
-.et-chip:hover:not(:disabled) { background: #475569; color: #ffffff; }
-.et-chip.clear { background: #3b282a; border-color: #6b3b3e; color: #fca5a5; }
+.ebd-tool-btn:hover { border-color: var(--rvs-accent); color: var(--rvs-accent); }
+.ebd-tool-btn.active { background: var(--rvs-accent-soft, #eaf3f0); border-color: var(--rvs-accent); color: var(--rvs-accent); }
+.ebd-tool-btn.clear { color: #b91c1c; border-color: #fecaca; background: #fff5f5; }
+.ebd-tool-link {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--rvs-accent);
+  text-decoration: none;
+  padding: 2px 6px;
+}
+.ebd-tool-link:hover { text-decoration: underline; }
+
+.ebd-group-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.ebd-grp-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  min-width: 62px;
+  padding-top: 4px;
+  flex-shrink: 0;
+}
+.ebd-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.qb-pill {
+  background: #ffffff;
+  border: 1px solid #c7d3df;
+  color: #1e293b;
+  border-radius: 5px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+.qb-pill:hover:not(:disabled) {
+  background: var(--rvs-accent-soft, #eaf4f0);
+  border-color: var(--rvs-accent);
+  color: var(--rvs-accent);
+}
+.qb-pill.maint {
+  background: #f4f7f9;
+}
+.qb-pill.custom {
+  border-style: dashed;
+  padding-right: 22px;
+}
+.qb-pill:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.qb-custom-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.qb-del {
+  position: absolute;
+  right: 4px;
+  background: none;
+  border: none;
+  color: #94a3b8;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 3px;
+}
+.qb-del:hover { color: #dc2626; }
+
+.ebd-add-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px dashed #dce4ec;
+}
+.ebd-inp {
+  flex: 1;
+  min-width: 150px;
+  padding: 5px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  font-size: 12px;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.ebd-inp.short {
+  flex: 0 0 140px;
+  min-width: 120px;
+}
+
 .term-output {
+  position: relative;
   width: 100%;
+  margin-top: 6px;
   background: #141824;
   color: #dbeafe;
   padding: 8px 10px;
+  border-radius: 6px;
   font-size: 12px;
   font-family: 'Consolas', monospace;
   min-height: 70px;
-  max-height: 250px;
+  max-height: 240px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1734,13 +2117,22 @@ function formatHeartbeatAgo(isoStr: string | null): string {
   margin-bottom: 4px;
   font-size: 11.5px;
 }
-.te-cmd { color: #f8fafc; font-weight: 700; word-break: break-all; }
-.te-prompt { color: #34d399; font-style: normal; margin-right: 4px; }
+.te-cmd { color: #f8fafc; font-weight: 700; word-break: break-all; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.te-label-tag {
+  background: rgba(52, 211, 153, 0.18);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  border-radius: 3px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.te-prompt { color: #34d399; font-style: normal; }
 .te-meta { color: #94a3b8; font-size: 10.5px; white-space: nowrap; }
 .te-meta strong.ok { color: #34d399; }
 .te-meta strong.err { color: #f87171; }
 .te-out { margin: 0; white-space: pre-wrap; word-break: break-all; color: #cbd5e1; line-height: 1.45; }
-.term-input { display: flex; align-items: center; gap: 6px; background: #1a2030; padding: 6px 12px; border-radius: 0 0 6px 6px; border-top: 1px solid #334155; }
+.term-input { display: flex; align-items: center; gap: 6px; background: #1a2030; padding: 5px 10px; border-radius: 4px; margin-top: 2px; }
 .term-input .prompt { color: #0f0; font-weight: bold; font-family: 'Consolas', monospace; }
 .term-input input { flex: 1; background: transparent; border: none; color: #fff; font-family: 'Consolas', monospace; font-size: 13px; outline: none; padding: 4px 0; }
 .term-input .btn-sm { background: #333; color: #0f0; border: 1px solid #555; }
