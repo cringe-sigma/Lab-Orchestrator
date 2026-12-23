@@ -329,6 +329,7 @@ const showTopologyDrawer = ref(false)
 const benchLeftTab = ref<'rounds' | 'runs'>('rounds')
 const showPrimitiveAtlas = ref(false)
 const showParamImpactCharts = ref(false)
+const chartsStageLayer = ref<'param_explorer' | 'ledger_gallery'>('param_explorer')
 const showPmuDiagram = ref(false)
 const showSchemeDrawer = ref(false)
 const schemeDrawerRef = ref<InstanceType<typeof SchemeLibraryDrawer> | null>(null)
@@ -6439,9 +6440,38 @@ function exportSelectedCsv() {
           </div>
         </div>
 
-        <!-- ===== 舞台视图 4：参数规律与十类论文图表 ===== -->
+        <!-- ===== 舞台视图 4：参数影响分析（一级切换：参数响应规律 vs 历史实测图表库） ===== -->
         <div v-else-if="stageView === 'charts'" class="sl-padded-stage">
+          <div class="charts-stage-tierbar">
+            <div class="cst-tabs" role="tablist" aria-label="参数分析与历史图表切换">
+              <button
+                type="button"
+                class="cst-tab"
+                :class="{ active: chartsStageLayer === 'param_explorer' }"
+                @click="chartsStageLayer = 'param_explorer'"
+              >
+                参数响应规律
+              </button>
+              <button
+                type="button"
+                class="cst-tab"
+                :class="{ active: chartsStageLayer === 'ledger_gallery' }"
+                @click="chartsStageLayer = 'ledger_gallery'"
+              >
+                历史实测图表
+                <span v-if="studioLedgerRows.length > 0" class="cst-badge">{{ studioLedgerRows.length }}</span>
+              </button>
+            </div>
+            <span
+              class="rvs-info-dot"
+              data-hover-tip="按「大类 → 总览 → 单维图表」三级分层展示，避免一次性堆叠多张图表。"
+            >
+              分层说明
+            </span>
+          </div>
+
           <ParamImpactExplorer
+            v-if="chartsStageLayer === 'param_explorer'"
             :llc-kb="boardLlcKb"
             :bg-cores="Math.max(1, boardCores - 1)"
             :active-interferers="interferers"
@@ -6449,9 +6479,13 @@ function exportSelectedCsv() {
             @apply-recommended="handleApplyRecommendedFromChart"
             @send-param-sweep="handleSendParamSweepToBatch"
           />
-          <div v-if="studioLedgerRows.length > 0" style="margin-top: 18px">
-            <MultiChartGallery :rows="studioLedgerRows" title="历史实测记录十类科研图表与 SVG / PNG 导出" />
-          </div>
+          <MultiChartGallery
+            v-else
+            :rows="studioLedgerRows"
+            initial-chart="scaling_line"
+            compact
+            title="历史实测记录图表库"
+          />
         </div>
 
         <!-- ===== 舞台视图 5：板端命令行 ===== -->
@@ -9950,6 +9984,49 @@ function exportSelectedCsv() {
   color: var(--rvs-accent, #1f6f54);
   font-weight: 700;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.charts-stage-tierbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.cst-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  background: var(--rvs-bg-sub, #f4f6f8);
+  border: 1px solid var(--rvs-border, #d8e0e8);
+  border-radius: 6px;
+}
+.cst-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--rvs-text-muted, #526071);
+  padding: 5px 13px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cst-tab.active {
+  background: var(--rvs-bg-panel, #ffffff);
+  color: var(--rvs-accent, #1f6f54);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.07);
+}
+.cst-badge {
+  font-family: 'Consolas', monospace;
+  font-size: 10.5px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--rvs-accent-soft, #e8f3ee);
+  color: var(--rvs-accent, #1f6f54);
 }
 
 :global(html[data-lab-dark='1']) .sl-studio-shell,

@@ -34,14 +34,15 @@ type LineXAxisKey =
   | 'total_ws_kb'
   | 'rank'
 
-const activeChart = ref<ChartKind>(props.initialChart || 'quad_overview')
+const activeChart = ref<ChartKind>(props.initialChart || 'grouped_bar')
 watch(
   () => props.initialChart,
   (v) => {
     if (v) activeChart.value = v
   },
 )
-const layoutMode = ref<'split' | 'canvas'>(props.compact ? 'canvas' : 'split')
+const layoutMode = ref<'split' | 'canvas'>('canvas')
+const empParamFocus = ref<'ranking' | 'stride' | 'ws' | 'duty' | 'cores' | 'mode' | 'quad'>('ranking')
 const metricKey = ref<MetricKey>('hwm_if')
 const groupDim = ref<GroupDimKey>('dominant_channel')
 const lineXMode = ref<LineXAxisKey>('stride_bytes')
@@ -63,18 +64,64 @@ watch(groupDim, () => {
   focusedSeriesKey.value = null
 })
 
-const chartTabs: Array<{ key: ChartKind; code: string; label: string }> = [
-  { key: 'quad_overview', code: 'QUAD', label: '四图联排总览' },
-  { key: 'param_impact', code: 'PARAM', label: '参数敏感度分析' },
-  { key: 'grouped_bar', code: 'BAR', label: '分组柱状图+最大耗时须线' },
-  { key: 'scaling_line', code: 'LINE', label: '单参数趋势折线图' },
-  { key: 'boxplot_strip', code: 'BOX', label: '箱线图+样本散点' },
-  { key: 'heatmap_2d', code: 'HEAT', label: '二维矩阵热力图' },
-  { key: 'radar_spider', code: 'RADAR', label: '多通道敏感度雷达图' },
-  { key: 'stacked_decomp', code: 'STACK', label: '耗时构成分解堆叠图' },
-  { key: 'ecdf_multi', code: 'ECDF', label: '累积分布曲线 (CDF)' },
-  { key: 'bubble_pareto', code: 'PARETO', label: '散点与帕累托前沿' },
+type ChartGroupKey = 'param' | 'dist' | 'multi' | 'overview'
+
+const chartGroups: Array<{
+  key: ChartGroupKey
+  label: string
+  items: Array<{ key: ChartKind; label: string }>
+}> = [
+  {
+    key: 'dist',
+    label: '对比与分布',
+    items: [
+      { key: 'grouped_bar', label: '分组柱状图' },
+      { key: 'boxplot_strip', label: '箱线散点图' },
+      { key: 'ecdf_multi', label: '累积分布 CDF' },
+    ],
+  },
+  {
+    key: 'param',
+    label: '参数规律',
+    items: [
+      { key: 'scaling_line', label: '单参趋势线' },
+      { key: 'param_impact', label: '参数敏感度' },
+    ],
+  },
+  {
+    key: 'multi',
+    label: '多维剖析',
+    items: [
+      { key: 'heatmap_2d', label: '二维热力图' },
+      { key: 'radar_spider', label: '通道雷达图' },
+      { key: 'stacked_decomp', label: '耗时堆叠图' },
+      { key: 'bubble_pareto', label: '帕累托散点' },
+    ],
+  },
+  {
+    key: 'overview',
+    label: '多图并排',
+    items: [{ key: 'quad_overview', label: '四图总览' }],
+  },
 ]
+
+const activeChartGroup = computed<ChartGroupKey>(() => {
+  for (const g of chartGroups) {
+    if (g.items.some((it) => it.key === activeChart.value)) return g.key
+  }
+  return 'dist'
+})
+
+const currentGroupCharts = computed(() => {
+  return chartGroups.find((g) => g.key === activeChartGroup.value)?.items || chartGroups[0].items
+})
+
+function selectChartGroup(gk: ChartGroupKey) {
+  const grp = chartGroups.find((g) => g.key === gk)
+  if (grp && !grp.items.some((it) => it.key === activeChart.value)) {
+    activeChart.value = grp.items[0].key
+  }
+}
 
 const metricMeta: Record<MetricKey, { label: string; unit: string }> = {
   hwm_if: { label: '最大减速比 (Max Slowdown)', unit: '×' },
@@ -1355,8 +1402,9 @@ const paramImpactData = computed(() => {
       spanText:
         f.bucketCount >= 2
           ? `Δ = ${fmtMetric(f.span)}`
-          : '当前子集仅含单档参数 (可注入对应参数扫描查看曲线)',
+          : '单档样本',
     })),
+    allPanels: [fStride, fWs, fDuty, fCores, fMode],
     panels: [fStride, fWs, fDuty, fCores.bucketCount >= fMode.bucketCount ? fCores : fMode],
   }
 })
@@ -1466,19 +1514,33 @@ function exportCurrentChart(format: 'svg' | 'png') {
 
     <!-- 图表类型切换与坐标/图层控制器 -->
     <div class="mcg-toolbar">
-      <!-- 10 种图表布局切换按钮带 -->
-      <div class="chart-type-strip">
-        <button
-          v-for="ct in chartTabs"
-          :key="ct.key"
-          type="button"
-          class="ct-btn"
-          :class="{ active: activeChart === ct.key }"
-          @click="activeChart = ct.key"
-        >
-          <span class="ct-code">[{{ ct.code }}]</span>
-          <span>{{ ct.label }}</span>
-        </button>
+      <!-- 两级图表分层切换：一级图表大类 ▸ 二级具体图表 -->
+      <div class="chart-hierarchy-bar">
+        <div class="chb-groups" role="tablist" aria-label="图表分类">
+          <button
+            v-for="grp in chartGroups"
+            :key="grp.key"
+            type="button"
+            class="chb-grp-btn"
+            :class="{ active: activeChartGroup === grp.key }"
+            @click="selectChartGroup(grp.key)"
+          >
+            {{ grp.label }}
+          </button>
+        </div>
+        <span class="chb-sep" aria-hidden="true">▸</span>
+        <div class="chart-type-strip">
+          <button
+            v-for="ct in currentGroupCharts"
+            :key="ct.key"
+            type="button"
+            class="ct-btn"
+            :class="{ active: activeChart === ct.key }"
+            @click="activeChart = ct.key"
+          >
+            <span>{{ ct.label }}</span>
+          </button>
+        </div>
       </div>
 
       <!-- 动态度量指标、分组轴与显示图层开关 -->
@@ -1501,7 +1563,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
         <label v-if="activeChart === 'scaling_line'">
           横轴参数变量：
           <select v-model="lineXMode">
-            <option value="stride_bytes">访问步长梯度 Stride (64B → 32KiB)</option>
+            <option value="stride_bytes">访问步长梯度 Stride (1B → 32KiB)</option>
             <option value="per_core_ws_kb">单核工作集容量 (KiB)</option>
             <option value="duty_pct">注入占空比梯度 Duty (10% → 100%)</option>
             <option value="active_cores">并发干扰核数梯度 (1C → 3C)</option>
@@ -1762,45 +1824,98 @@ function exportCurrentChart(format: 'svg' | 'png') {
         </div>
       </div>
 
-      <!-- ==================== A2. 实测五维参数对干扰影响剖析 (Empirical Param Impact) ==================== -->
+      <!-- ==================== A2. 实测五维参数对干扰影响剖析（分层：总览排行 ▸ 单参数响应图） ==================== -->
       <div v-else-if="activeChart === 'param_impact' && paramImpactData" class="param-impact-stage">
-        <details class="rvs-fold" style="margin-bottom: 10px">
-          <summary>
-            <span class="rvs-fold-title">查看五维参数对「{{ metricMeta[metricKey].label }}」的影响幅度排行</span>
-            <span class="rvs-fold-meta">点击展开各参数主效应极差条</span>
-          </summary>
-          <div class="rvs-fold-body">
-            <div class="pit-rows">
-              <div v-for="(f, fi) in paramImpactData.ranked" :key="f.key" class="pit-row">
-                <span class="pit-name"><b>#{{ fi + 1 }}</b> {{ f.title.replace(/^\[[A-Z]\]\s*/, '') }} ({{ f.bucketCount }}档)</span>
-                <div class="pit-track">
-                  <div class="pit-fill" :style="{ width: `${f.bucketCount >= 2 ? Math.max(6, f.pct) : 4}%` }"></div>
-                  <span class="pit-span">{{ f.spanText }}</span>
-                </div>
-                <span class="pit-best">峰值: <strong>{{ f.bestLabel }}</strong></span>
-                <button
-                  type="button"
-                  class="btn-zoom"
-                  @click="lineXMode = f.xCode; activeChart = 'scaling_line'"
-                >
-                  展开折线 →
-                </button>
-              </div>
-            </div>
-          </div>
-        </details>
+        <div class="emp-param-subbar">
+          <button
+            type="button"
+            class="ct-btn"
+            :class="{ active: empParamFocus === 'ranking' }"
+            @click="empParamFocus = 'ranking'"
+          >
+            敏感度总览
+          </button>
+          <span class="chb-sep">▸</span>
+          <button
+            v-for="pn in paramImpactData.allPanels"
+            :key="'epb-' + pn.key"
+            type="button"
+            class="ct-btn"
+            :class="{ active: empParamFocus === pn.key }"
+            @click="empParamFocus = pn.key as any"
+          >
+            {{ pn.title.replace(/^\[[A-Z]\]\s*/, '').split(/\s+/)[0] }} ({{ pn.bucketCount }}档)
+          </button>
+          <button
+            type="button"
+            class="ct-btn"
+            style="margin-left: auto"
+            :class="{ active: empParamFocus === 'quad' }"
+            @click="empParamFocus = 'quad'"
+          >
+            四图并排
+          </button>
+        </div>
 
-        <div class="quad-grid">
-          <div v-for="pn in paramImpactData.panels" :key="pn.key" class="quad-card">
-            <div class="qc-head">
-              <strong>{{ pn.title }}（已采样 {{ pn.bucketCount }} 个参数档位）</strong>
+        <div v-if="empParamFocus === 'ranking'" class="quad-card" style="padding: 12px 14px">
+          <div class="qc-head">
+            <strong>实测五维参数对「{{ metricMeta[metricKey].label }}」的影响敏感度排行</strong>
+          </div>
+          <div class="pit-rows">
+            <div
+              v-for="(f, fi) in paramImpactData.ranked"
+              :key="f.key"
+              class="pit-row"
+              style="cursor: pointer"
+              @click="empParamFocus = f.key as any"
+            >
+              <span class="pit-name"><b>#{{ fi + 1 }}</b> {{ f.title.replace(/^\[[A-Z]\]\s*/, '') }} ({{ f.bucketCount }}档)</span>
+              <div class="pit-track">
+                <div class="pit-fill" :style="{ width: `${f.bucketCount >= 2 ? Math.max(6, f.pct) : 4}%` }"></div>
+                <span class="pit-span">{{ f.spanText }}</span>
+              </div>
+              <span class="pit-best">峰值: <strong>{{ f.bestLabel }}</strong></span>
               <button
                 type="button"
                 class="btn-zoom"
-                @click="lineXMode = pn.xCode; activeChart = 'scaling_line'"
+                @click.stop="empParamFocus = f.key as any"
               >
-                按受测程序拆解 →
+                单参图 ▸
               </button>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-else
+          :class="empParamFocus === 'quad' ? 'quad-grid' : 'single-chart-stage'"
+        >
+          <div
+            v-for="pn in (empParamFocus === 'quad'
+              ? paramImpactData.panels
+              : paramImpactData.allPanels.filter((p) => p.key === empParamFocus))"
+            :key="pn.key"
+            class="quad-card"
+          >
+            <div class="qc-head">
+              <strong>{{ pn.title.replace(/^\[[A-Z]\]\s*/, '') }}（已采样 {{ pn.bucketCount }} 档）</strong>
+              <div style="display: inline-flex; gap: 6px">
+                <button
+                  v-if="empParamFocus !== 'quad'"
+                  type="button"
+                  class="btn-zoom"
+                  @click="empParamFocus = 'ranking'"
+                >
+                  ← 返回总览
+                </button>
+                <button
+                  type="button"
+                  class="btn-zoom"
+                  @click="lineXMode = pn.xCode; activeChart = 'scaling_line'"
+                >
+                  按程序拆解 →
+                </button>
+              </div>
             </div>
             <div class="mini-legend">
               <span><i style="background:#2b4c7e"></i>档位均值 Mean</span>
@@ -2318,9 +2433,52 @@ function exportCurrentChart(format: 'svg' | 'png') {
 .btn-fig.primary:hover:not(:disabled) { background: #1e3a5f; }
 .btn-fig:disabled { opacity: 0.5; cursor: not-allowed; }
 
+.chart-hierarchy-bar,
+.emp-param-subbar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.emp-param-subbar {
+  margin-bottom: 10px;
+  padding: 6px 8px;
+  background: #f4f7fa;
+  border: 1px solid #d5dee8;
+  border-radius: 4px;
+}
+.chb-groups {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  background: #e3e9f0;
+  border: 1px solid #c5d0dd;
+  border-radius: 4px;
+}
+.chb-grp-btn {
+  border: none;
+  background: transparent;
+  color: #334155;
+  padding: 3px 9px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.chb-grp-btn.active {
+  background: #ffffff;
+  color: var(--rvs-accent, #1f6f54);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.chb-sep {
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 700;
+}
 .chart-type-strip {
   display: flex;
-  gap: 3px;
+  gap: 4px;
   flex-wrap: wrap;
 }
 .ct-btn {
