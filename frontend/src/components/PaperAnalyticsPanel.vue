@@ -16,6 +16,7 @@ const emit = defineEmits<{
 
 const loading = ref(false)
 const dataSourceMode = ref<'auto' | 'live' | 'reference'>('live')
+const selectedTimingRunId = ref<number>(0)
 const payload = ref<PaperAnalysisPayload | null>(null)
 const errMsg = ref('')
 const copyToast = ref('')
@@ -127,18 +128,36 @@ async function loadAnalysis() {
   loading.value = true
   errMsg.value = ''
   try {
-    const res = await contentionApi.getPaperAnalysis(props.boardId || undefined, dataSourceMode.value)
+    const res = await contentionApi.getPaperAnalysis(
+      props.boardId || undefined,
+      dataSourceMode.value,
+      selectedTimingRunId.value || undefined,
+    )
     payload.value = res.data
+    if (res.data.selected_run_id && !selectedTimingRunId.value) {
+      selectedTimingRunId.value = res.data.selected_run_id
+    }
   } catch (err: any) {
-    errMsg.value = `加载多论文数据分析失败：${err.response?.data?.detail || err.message}`
+    errMsg.value = `加载数据分析失败：${err.response?.data?.detail || err.message}`
   } finally {
     loading.value = false
   }
 }
 
-watch(() => [props.boardId, dataSourceMode.value], () => {
-  loadAnalysis()
-})
+watch(
+  () => props.boardId,
+  () => {
+    selectedTimingRunId.value = 0
+    loadAnalysis()
+  },
+)
+
+watch(
+  () => [dataSourceMode.value, selectedTimingRunId.value],
+  () => {
+    loadAnalysis()
+  },
+)
 
 onMounted(() => {
   loadAnalysis()
@@ -477,6 +496,16 @@ function onPaDutyLeave() {
       </div>
 
       <div class="pat-actions">
+        <select
+          v-if="dataSourceMode === 'live' && payload?.available_runs && payload.available_runs.length > 1"
+          v-model.number="selectedTimingRunId"
+          class="src-select"
+          title="切换用于绘制耗时分布与稳态分位数的具体实板运行记录"
+        >
+          <option v-for="ar in payload.available_runs" :key="ar.run_id" :value="ar.run_id">
+            记录 #{{ ar.run_id }}: {{ ar.run_name }} ({{ ar.slowdown_ratio.toFixed(2) }}× · Max {{ ar.corun_max_ms.toFixed(1) }}ms)
+          </option>
+        </select>
         <select v-model="dataSourceMode" class="src-select">
           <option value="live">数据源: 仅展示当前开发板实测数据 (默认)</option>
           <option value="reference">数据源: 查看内置示例参考集 (演示用)</option>

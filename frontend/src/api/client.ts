@@ -1158,9 +1158,17 @@ export const contentionApi = {
     dataset_group?: string
     note?: string
   }) => api.post<{ updated: number }>('/contention/data-ledger/curate', data),
-  getPaperAnalysis: (boardId?: number, source: 'auto' | 'live' | 'reference' = 'live') =>
+  getPaperAnalysis: (
+    boardId?: number,
+    source: 'auto' | 'live' | 'reference' = 'live',
+    runId?: number,
+  ) =>
     api.get<PaperAnalysisPayload>('/contention/paper-analysis', {
-      params: { ...(boardId ? { board_id: boardId } : {}), source },
+      params: {
+        ...(boardId ? { board_id: boardId } : {}),
+        ...(runId ? { run_id: runId } : {}),
+        source,
+      },
     }),
   // 自定义争用方案保存、定向分享与全平台发布
   listSchemes: (scope: 'all' | 'mine' | 'shared_to_me' | 'platform' = 'all') =>
@@ -1420,6 +1428,16 @@ export interface PaperAnalysisPayload {
   live_record_count?: number
   board_title: string
   slow_and_steady_run_name?: string
+  selected_run_id?: number | null
+  available_runs?: Array<{
+    run_id: number
+    run_name: string
+    rounds_count: number
+    solo_mean_ms: number
+    corun_mean_ms: number
+    corun_max_ms: number
+    slowdown_ratio: number
+  }>
   frameworks: PaperFrameworkMeta[]
   tim_coupling: {
     single_channels: Array<{

@@ -5334,15 +5334,6 @@ function exportSelectedCsv() {
                 </div>
 
                 <div class="smbc-right">
-                  <label class="smbc-dl" title="实时截止时限倍率 D_max = 倍率 × T_solo">
-                    <span>时限</span>
-                    <select v-model.number="rtDeadlineMult">
-                      <option :value="1.5">1.5× T_solo</option>
-                      <option :value="2.0">2.0× T_solo</option>
-                      <option :value="2.5">2.5× T_solo</option>
-                      <option :value="3.5">3.5× T_solo</option>
-                    </select>
-                  </label>
                   <button
                     v-if="demoRuns.length > 0 && runs.length > 0"
                     type="button"
@@ -5401,12 +5392,9 @@ function exportSelectedCsv() {
                 </div>
 
                 <div class="smbn-col">
-                  <span class="smbn-lbl">时限余量 ({{ rtArchSummary.deadlineMs }}ms)</span>
-                  <div class="smbn-val" :class="rtArchSummary.deadlineMet ? 'ok' : 'danger'">
-                    {{ rtArchSummary.slackMs }}<small>ms</small>
-                    <em class="smbn-sub" :class="rtArchSummary.deadlineMet ? 'ok' : 'danger'">
-                      {{ rtArchSummary.deadlineMet ? 'MET' : 'MISS' }}
-                    </em>
+                  <span class="smbn-lbl">分位数 P50 / P95</span>
+                  <div class="smbn-val">
+                    {{ rtArchSummary.p95 }}<small>ms (P95)</small>
                   </div>
                 </div>
 
@@ -5680,7 +5668,7 @@ function exportSelectedCsv() {
                     <th class="num">并发耗时 T<sub>corun</sub></th>
                     <th class="num">净争用 ΔT</th>
                     <th class="num">减速比</th>
-                    <th class="num">时限余量 ({{ rtArchSummary.deadlineMs }}ms)</th>
+                    <th class="num">单轮净增幅</th>
                     <th class="num">结温</th>
                   </tr>
                 </thead>
@@ -5705,15 +5693,8 @@ function exportSelectedCsv() {
                     <td class="num"><strong>{{ Number(pt.corun_ms).toFixed(2) }} ms</strong></td>
                     <td class="num accent">+{{ Number(pt.net_delay_ms).toFixed(2) }} ms</td>
                     <td class="num">{{ Number(pt.slowdown).toFixed(2) }}×</td>
-                    <td
-                      class="num"
-                      :class="rtArchSummary.deadlineMsNum - Number(pt.corun_ms) >= 0 ? 'ok-txt' : 'err-txt'"
-                    >
-                      {{
-                        rtArchSummary.deadlineMsNum - Number(pt.corun_ms) >= 0
-                          ? `+${(rtArchSummary.deadlineMsNum - Number(pt.corun_ms)).toFixed(2)} ms`
-                          : `${(rtArchSummary.deadlineMsNum - Number(pt.corun_ms)).toFixed(2)} ms`
-                      }}
+                    <td class="num accent">
+                      +{{ ((Number(pt.net_delay_ms) / Math.max(0.001, Number(pt.solo_ms))) * 100).toFixed(1) }}%
                     </td>
                     <td class="num">{{ pt.temp_c ? `${pt.temp_c}°C` : '—' }}</td>
                   </tr>

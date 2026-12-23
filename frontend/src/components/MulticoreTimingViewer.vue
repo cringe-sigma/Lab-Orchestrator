@@ -47,22 +47,20 @@ function paneLabelOf(k: PinnableTimingPane): string {
   return TIMING_PANE_META.find((m) => m.key === k)?.label || k
 }
 
-const budgetMult = ref<number>(props.profile?.etp_histogram?.default_budget_mult || 2.15)
-
-watch(
-  () => props.profile?.etp_histogram?.default_budget_mult,
-  (v) => {
-    if (v && v > 1.0) budgetMult.value = v
-  },
-)
-
 const etp = computed(() => props.profile.etp_histogram)
-const budgetMs = computed(() => Number((etp.value.solo_mean_ms * budgetMult.value).toFixed(3)))
-const safetySlackMs = computed(() => Number((budgetMs.value - etp.value.corun_hwm_ms).toFixed(3)))
-const safetySlackPct = computed(() =>
-  Number(((safetySlackMs.value / Math.max(0.01, budgetMs.value)) * 100).toFixed(1)),
+const meanSlowdown = computed(() =>
+  Number((etp.value.corun_mean_ms / Math.max(0.001, etp.value.solo_mean_ms)).toFixed(2)),
 )
-const budgetPassed = computed(() => safetySlackMs.value >= 0)
+const ovhMeanMs = computed(() => Number(Math.max(0, Number(etp.value.overhead_mean_ms || 0)).toFixed(2)))
+const netDelayMeanMs = computed(() =>
+  Number(Math.max(0, etp.value.corun_mean_ms - etp.value.solo_mean_ms - ovhMeanMs.value).toFixed(2)),
+)
+const netDelayMeanPct = computed(() =>
+  Number(((netDelayMeanMs.value / Math.max(0.001, etp.value.solo_mean_ms)) * 100).toFixed(1)),
+)
+const corunRangeMs = computed(() =>
+  Number(Math.max(0, etp.value.corun_hwm_ms - etp.value.corun_min_ms).toFixed(2)),
+)
 
 // ===== 左表右图联动：场景选择与多曲线同图叠绘状态 =====
 const selectedScenarioId = ref<string>('')
@@ -181,7 +179,7 @@ const etpSvg = computed(() => {
   const innerH = H - padT - padB
 
   let lo = Math.min(h.axis_min_ms, h.solo_min_ms * 0.92)
-  let hi = Math.max(h.axis_max_ms, budgetMs.value * 1.06, h.corun_hwm_ms * 1.06)
+  let hi = Math.max(h.axis_max_ms, h.corun_hwm_ms * 1.06)
   for (const r of props.profile.scenario_boxplots || []) {
     if (overlayScenarioIds.value.includes(r.id)) {
       hi = Math.max(hi, r.hwm_ms * 1.05)
@@ -196,7 +194,7 @@ const etpSvg = computed(() => {
     hi = Math.max(lo + 1.2, h.corun_hwm_ms * 1.06)
   } else if (etpZoomPreset.value === 'tail') {
     lo = Math.max(0, h.corun_p50_ms * 0.96)
-    hi = Math.max(lo + 1.2, Math.max(h.corun_hwm_ms, budgetMs.value) * 1.05)
+    hi = Math.max(lo + 1.2, h.corun_hwm_ms * 1.05)
   }
 
   const span = Math.max(0.4, hi - lo)
@@ -228,7 +226,6 @@ const etpSvg = computed(() => {
         hSolo: padT + innerH - yOf(b.solo_pct),
         yCorun: yOf(b.corun_pct),
         hCorun: padT + innerH - yOf(b.corun_pct),
-        overBudget: b.end_ms > budgetMs.value && b.corun_count > 0,
       }
     })
 
@@ -301,7 +298,7 @@ const etpSvg = computed(() => {
   })
 
   const hwmX = xOf(h.corun_hwm_ms)
-  const budgetX = xOf(budgetMs.value)
+  const p95X = xOf(h.corun_p95_ms)
 
   // 计算二维十字准星 (X 与当前 X 对应的各序列 Y 值)
   let crosshair: null | {
@@ -437,11 +434,8 @@ const etpSvg = computed(() => {
     yTicks,
     soloMeanX: xOf(h.solo_mean_ms),
     corunP50X: xOf(h.corun_p50_ms),
-    corunP95X: xOf(h.corun_p95_ms),
+    corunP95X: p95X,
     hwmX,
-    budgetX,
-    bandX: Math.min(hwmX, budgetX),
-    bandW: Math.abs(budgetX - hwmX),
     hoverX: etpHoverMs.value !== null ? xOf(etpHoverMs.value) : null,
     crosshair,
     cursorAX: etpCursorA.value !== null ? xOf(etpCursorA.value) : null,
@@ -605,7 +599,7 @@ const boxplotSvg = computed(() => {
   const innerH = Math.max(1, rows.length * rowH)
 
   let minMs = etp.value.solo_min_ms * 0.9
-  let maxMs = Math.max(budgetMs.value * 1.08, etp.value.corun_hwm_ms * 1.08)
+  let maxMs = etp.value.corun_hwm_ms * 1.08
   for (const r of rows) {
     minMs = Math.min(minMs, r.min_ms * 0.94)
     maxMs = Math.max(maxMs, r.hwm_ms * 1.06)
@@ -615,7 +609,6 @@ const boxplotSvg = computed(() => {
 
   const items = rows.map((r, idx) => {
     const cy = padT + idx * rowH + rowH / 2
-    const slack = Number((budgetMs.value - r.hwm_ms).toFixed(2))
     return {
       ...r,
       cy,
@@ -625,8 +618,6 @@ const boxplotSvg = computed(() => {
       xQ3: xOf(r.q3_ms),
       xP95: xOf(r.p95_ms),
       xHwm: xOf(r.hwm_ms),
-      slack,
-      overrun: slack < 0,
       isSelected: r.id === selectedScenarioId.value,
       shortLabel: r.label.length > 26 ? r.label.slice(0, 25) + '…' : r.label,
     }
@@ -670,7 +661,7 @@ const boxplotSvg = computed(() => {
     }
   }
 
-  return { W, H, padL, padR, padT, padB, innerW, innerH, minMs, span, rowH, items, xTicks, budgetX: xOf(budgetMs.value), crosshair }
+  return { W, H, padL, padR, padT, padB, innerW, innerH, minMs, span, rowH, items, xTicks, crosshair }
 })
 
 function onBoxplotMove(ev: MouseEvent) {
@@ -937,7 +928,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
 
 <template>
   <div class="mc-viewer">
-    <!-- 顶部六格实测执行耗时统计（T_solo / T_corun / 实测最大耗时 T_max / 参考预算线） -->
+    <!-- 顶部六格纯粹描述性耗时分布统计（无预设参考线或及格/超限主观判定） -->
     <div class="inst-telemetry-bar">
       <div class="it-cell wide">
         <span class="it-lbl">受测程序与硬件平台</span>
@@ -947,36 +938,33 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
       <div class="it-cell">
         <span class="it-lbl">① 单核基线均值 (T<sub>solo</sub>)</span>
         <strong class="it-val">{{ etp.solo_mean_ms.toFixed(2) }} <small>ms</small></strong>
-        <small class="it-sub">实测范围: {{ etp.solo_min_ms.toFixed(1) }}~{{ etp.solo_hwm_ms.toFixed(1) }} ms</small>
+        <small class="it-sub">范围: {{ etp.solo_min_ms.toFixed(1) }}~{{ etp.solo_hwm_ms.toFixed(1) }} ms</small>
       </div>
       <div class="it-cell">
         <span class="it-lbl">② 多核并发均值 (T<sub>corun</sub>)</span>
         <strong class="it-val">{{ etp.corun_mean_ms.toFixed(2) }} <small>ms</small></strong>
-        <small class="it-sub">P50: {{ etp.corun_p50_ms.toFixed(1) }} ms · P95: {{ etp.corun_p95_ms.toFixed(1) }} ms</small>
+        <small class="it-sub">平均减速比: <strong>{{ meanSlowdown.toFixed(2) }}×</strong></small>
+      </div>
+      <div class="it-cell">
+        <span class="it-lbl">③ 中位数与高分位 (P50 / P95)</span>
+        <strong class="it-val">{{ etp.corun_p50_ms.toFixed(1) }} / {{ etp.corun_p95_ms.toFixed(1) }} <small>ms</small></strong>
+        <small class="it-sub">并发最快单轮: {{ etp.corun_min_ms.toFixed(2) }} ms</small>
       </div>
       <div
         class="it-cell hwm"
-        title="当前采样轮次内观测到的单轮最大耗时（经验观测极大值，非理论静态 WCET 上界）"
+        title="当前采样轮次内观测到的单轮最大耗时（经验观测极大值）"
       >
-        <span class="it-lbl">③ 实测最大耗时 (T<sub>max</sub>)</span>
+        <span class="it-lbl">④ 实测最大耗时 (T<sub>max</sub>)</span>
         <strong class="it-val">{{ etp.corun_hwm_ms.toFixed(2) }} <small>ms</small></strong>
         <small class="it-sub">
-          最大减速 <strong>{{ etp.hwm_slowdown_if.toFixed(2) }}×</strong> · 极差 {{ Math.max(0, etp.corun_hwm_ms - etp.corun_min_ms).toFixed(1) }}ms
+          最大减速 <strong>{{ etp.hwm_slowdown_if.toFixed(2) }}×</strong> · 极差 {{ corunRangeMs.toFixed(1) }}ms
         </small>
       </div>
       <div class="it-cell">
-        <span class="it-lbl">④ 参考预算标线 (D<sub>ref</sub>)</span>
-        <div class="b-slider-row">
-          <input type="range" min="1.2" max="3.8" step="0.05" v-model.number="budgetMult" />
-          <strong>{{ budgetMs.toFixed(1) }}ms</strong>
-        </div>
-        <small class="it-sub">对比阈值: {{ budgetMult.toFixed(2) }}× T<sub>solo</sub></small>
-      </div>
-      <div class="it-cell verdict" :class="budgetPassed ? 'pass' : 'fail'">
-        <span class="it-lbl">⑤ 实测样本超限比对</span>
-        <strong class="it-val">{{ budgetPassed ? '未超参考线' : '超出参考线' }}</strong>
+        <span class="it-lbl">⑤ 并发净增延迟均值 (ΔT<sub>net</sub>)</span>
+        <strong class="it-val">+{{ netDelayMeanMs.toFixed(2) }} <small>ms</small></strong>
         <small class="it-sub">
-          差值 {{ safetySlackMs >= 0 ? `+${safetySlackMs.toFixed(2)}` : safetySlackMs.toFixed(2) }} ms ({{ safetySlackPct }}%)
+          相对基线 +{{ netDelayMeanPct }}% · 同步开销 {{ ovhMeanMs.toFixed(2) }}ms
         </small>
       </div>
     </div>
@@ -1032,7 +1020,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
           {{ isPanePinned(activeSection) ? '📌 已固定对照' : '⊕ 固定当前图' }}
         </button>
         <label class="vn-chk"><input type="checkbox" v-model="showGridLines" /> 网格线</label>
-        <label class="vn-chk" title="显示或隐藏 T_solo 基线、实测最大耗时 T_max 与参考预算标线"><input type="checkbox" v-model="showRefMarkers" /> 参考标线</label>
+        <label class="vn-chk" title="显示或隐藏单核均值 T_solo、P95 分位线与实测最大值 Max 统计标线"><input type="checkbox" v-model="showRefMarkers" /> 统计标线</label>
       </div>
     </div>
 
@@ -1195,7 +1183,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
           <div class="etp-plain-legend">
             <span><i class="epl-dot solo"></i><strong>绿色</strong> = 单核基线分布 (T<sub>solo</sub>)</span>
             <span><i class="epl-dot corun"></i><strong>蓝色</strong> = 多核并发耗时分布 (T<sub>corun</sub>)</span>
-            <span><i class="epl-line max"></i><strong>红实线</strong> = 实测最大耗时 T<sub>max</sub> ({{ etp.corun_hwm_ms.toFixed(2) }}ms) · <strong>蓝虚线</strong> = 参考预算 D<sub>ref</sub> ({{ budgetMs.toFixed(1) }}ms)</span>
+            <span><i class="epl-line max"></i><strong>虚线</strong> = P95 分位 ({{ etp.corun_p95_ms.toFixed(2) }}ms) · <strong>实线</strong> = 实测最大 T<sub>max</sub> ({{ etp.corun_hwm_ms.toFixed(2) }}ms)</span>
           </div>
 
           <svg
@@ -1206,14 +1194,6 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
             @click="onEtpSvgClick"
           >
             <rect :x="etpSvg.padL" :y="etpSvg.padT" :width="etpSvg.innerW" :height="etpSvg.innerH" fill="#f9fbfd" stroke="#c5ceda" />
-            <rect
-              v-if="showRefMarkers"
-              :x="etpSvg.bandX"
-              :y="etpSvg.padT"
-              :width="etpSvg.bandW"
-              :height="etpSvg.innerH"
-              :fill="budgetPassed ? 'rgba(61, 107, 102, 0.07)' : 'rgba(127, 45, 42, 0.09)'"
-            />
 
             <template v-if="showGridLines">
               <g v-for="(yt, idx) in etpSvg.yTicks" :key="'sey-' + idx">
@@ -1230,7 +1210,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
             <g v-if="etpRenderStyle === 'hist'">
               <g v-for="b in etpSvg.bars" :key="b.bin_idx">
                 <rect v-if="b.solo_count > 0" :x="b.x" :y="b.ySolo" :width="b.w" :height="b.hSolo" fill="rgba(61, 107, 102, 0.72)" stroke="#3d6b66" stroke-width="0.7" />
-                <rect v-if="b.corun_count > 0" :x="b.x" :y="b.yCorun" :width="b.w" :height="b.hCorun" :fill="b.overBudget ? 'rgba(127, 59, 54, 0.74)' : 'rgba(43, 76, 126, 0.68)'" :stroke="b.overBudget ? '#7f3b36' : '#2b4c7e'" stroke-width="0.7" />
+                <rect v-if="b.corun_count > 0" :x="b.x" :y="b.yCorun" :width="b.w" :height="b.hCorun" fill="rgba(43, 76, 126, 0.68)" stroke="#2b4c7e" stroke-width="0.7" />
               </g>
             </g>
             <!-- 密度 / CDF 主曲线 -->
@@ -1244,14 +1224,14 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
               <path :d="ov.path" fill="none" :stroke="ov.color" stroke-width="1.7" stroke-dasharray="4 2" />
             </g>
 
-            <!-- T_solo 基线、实测最大耗时 T_max 与参考预算 D_ref 参考线 -->
+            <!-- T_solo 均值、P95 分位数与实测最大耗时 T_max 客观统计线 -->
             <template v-if="showRefMarkers">
               <line :x1="etpSvg.soloMeanX" :y1="etpSvg.padT" :x2="etpSvg.soloMeanX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#3d6b66" stroke-width="1.3" stroke-dasharray="3 2" />
               <text :x="etpSvg.soloMeanX + 3" :y="etpSvg.padT + 11" font-size="9.0" font-weight="700" fill="#2d5450" font-family="Consolas, monospace">T_solo {{ etp.solo_mean_ms.toFixed(1) }}ms</text>
-              <line :x1="etpSvg.hwmX" :y1="etpSvg.padT - 2" :x2="etpSvg.hwmX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#7f2d2a" stroke-width="1.9" />
+              <line v-if="Math.abs(etpSvg.hwmX - etpSvg.corunP95X) > 22" :x1="etpSvg.corunP95X" :y1="etpSvg.padT" :x2="etpSvg.corunP95X" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.3" stroke-dasharray="4 3" />
+              <text v-if="Math.abs(etpSvg.hwmX - etpSvg.corunP95X) > 22" :x="etpSvg.corunP95X - 3" :y="etpSvg.padT + 22" text-anchor="end" font-size="8.8" font-weight="700" fill="#2b4c7e" font-family="Consolas, monospace">P95 {{ etp.corun_p95_ms.toFixed(1) }}ms</text>
+              <line :x1="etpSvg.hwmX" :y1="etpSvg.padT - 2" :x2="etpSvg.hwmX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#7f2d2a" stroke-width="1.8" />
               <text :x="etpSvg.hwmX - 3" :y="etpSvg.padT - 5" text-anchor="end" font-size="9.1" font-weight="700" fill="#7f2d2a" font-family="Consolas, monospace">Max {{ etp.corun_hwm_ms.toFixed(2) }}ms</text>
-              <line :x1="etpSvg.budgetX" :y1="etpSvg.padT - 2" :x2="etpSvg.budgetX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.6" stroke-dasharray="5 3" />
-              <text :x="Math.min(etpSvg.W - etpSvg.padR - 2, etpSvg.budgetX + 3)" :y="etpSvg.padT + 22" :text-anchor="etpSvg.budgetX > etpSvg.W - 110 ? 'end' : 'start'" font-size="8.9" font-weight="700" fill="#2b4c7e" font-family="Consolas, monospace">D_ref {{ budgetMs.toFixed(1) }}ms</text>
             </template>
 
             <!-- A/B 双游标测距带 -->
@@ -1378,8 +1358,6 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
               <line :x1="xt.x" :y1="boxplotSvg.padT" :x2="xt.x" :y2="boxplotSvg.H - boxplotSvg.padB" stroke="#e3e8f0" />
               <text :x="xt.x" :y="boxplotSvg.H - 9" text-anchor="middle" font-size="9.5" fill="#374151" font-family="Consolas, monospace">{{ xt.label }} ms</text>
             </g>
-            <line :x1="boxplotSvg.budgetX" :y1="boxplotSvg.padT - 4" :x2="boxplotSvg.budgetX" :y2="boxplotSvg.H - boxplotSvg.padB" stroke="#2b4c7e" stroke-width="1.7" stroke-dasharray="5 3" />
-            <text :x="boxplotSvg.budgetX" :y="boxplotSvg.padT - 7" text-anchor="middle" font-size="9.2" fill="#2b4c7e" font-weight="700" font-family="Consolas, monospace">D_max={{ budgetMs.toFixed(1) }}ms</text>
             <g v-for="it in boxplotSvg.items" :key="it.id" style="cursor: pointer" @click="selectedScenarioId = it.id">
               <rect
                 v-if="it.isSelected"
@@ -1390,12 +1368,12 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
                 fill="#e8eef6"
                 opacity="0.55"
               />
-              <text :x="boxplotSvg.padL - 7" :y="it.cy + 3.5" text-anchor="end" font-size="9.8" :fill="it.overrun ? '#7f2d2a' : '#1f2937'" font-weight="600" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ it.shortLabel }}</text>
+              <text :x="boxplotSvg.padL - 7" :y="it.cy + 3.5" text-anchor="end" font-size="9.8" fill="#1f2937" font-weight="600" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ it.shortLabel }}</text>
               <line :x1="it.xMin" :y1="it.cy" :x2="it.xP95" :y2="it.cy" stroke="#526071" stroke-width="1.3" />
-              <rect :x="it.xQ1" :y="it.cy - 6" :width="Math.max(3, it.xQ3 - it.xQ1)" height="12" :fill="it.channel_tag === 'SOLO' ? '#edf3f2' : it.overrun ? '#f4e9e8' : '#eaeff6'" :stroke="it.channel_tag === 'SOLO' ? '#3d6b66' : it.overrun ? '#7f3b36' : '#2b4c7e'" stroke-width="1.2" />
+              <rect :x="it.xQ1" :y="it.cy - 6" :width="Math.max(3, it.xQ3 - it.xQ1)" height="12" :fill="it.channel_tag === 'SOLO' ? '#edf3f2' : '#eaeff6'" :stroke="it.channel_tag === 'SOLO' ? '#3d6b66' : '#2b4c7e'" stroke-width="1.2" />
               <line :x1="it.xMed" :y1="it.cy - 6" :x2="it.xMed" :y2="it.cy + 6" stroke="#1f2937" stroke-width="2" />
-              <polygon :points="`${it.xHwm},${it.cy - 4.8} ${it.xHwm + 4.6},${it.cy} ${it.xHwm},${it.cy + 4.8} ${it.xHwm - 4.6},${it.cy}`" :fill="it.overrun ? '#7f2d2a' : '#344963'" />
-              <text :x="boxplotSvg.W - boxplotSvg.padR + 7" :y="it.cy + 3.5" font-size="9.2" :fill="it.overrun ? '#7f2d2a' : '#1f2937'" font-weight="700" font-family="Consolas, monospace">{{ it.hwm_if.toFixed(2) }}× | {{ it.slack >= 0 ? `+${it.slack.toFixed(1)}` : it.slack.toFixed(1) }}</text>
+              <polygon :points="`${it.xHwm},${it.cy - 4.8} ${it.xHwm + 4.6},${it.cy} ${it.xHwm},${it.cy + 4.8} ${it.xHwm - 4.6},${it.cy}`" fill="#344963" />
+              <text :x="boxplotSvg.W - boxplotSvg.padR + 7" :y="it.cy + 3.5" font-size="9.0" fill="#1f2937" font-weight="700" font-family="Consolas, monospace">{{ it.hwm_ms.toFixed(1) }}ms ({{ it.hwm_if.toFixed(2) }}×)</text>
             </g>
             <g v-if="boxplotSvg.crosshair" style="pointer-events: none">
               <line :x1="boxplotSvg.crosshair.cx" :y1="boxplotSvg.padT" :x2="boxplotSvg.crosshair.cx" :y2="boxplotSvg.H - boxplotSvg.padB" stroke="#334155" stroke-width="1.1" stroke-dasharray="3 2" />
@@ -1467,7 +1445,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
           <div class="etp-plain-legend">
             <span><i class="epl-dot solo"></i><strong>绿色</strong> = 单核基线 (T<sub>solo</sub>)</span>
             <span><i class="epl-dot corun"></i><strong>蓝色</strong> = 多核并发耗时 (T<sub>corun</sub>)</span>
-            <span><i class="epl-line max"></i><strong>红实线</strong> = 实测最大耗时 T<sub>max</sub> ({{ etp.corun_hwm_ms.toFixed(2) }}ms) · <strong>蓝虚线</strong> = 参考预算 D<sub>ref</sub> ({{ budgetMs.toFixed(1) }}ms)</span>
+            <span><i class="epl-line max"></i><strong>虚线</strong> = P95 分位 ({{ etp.corun_p95_ms.toFixed(2) }}ms) · <strong>实线</strong> = 实测最大 T<sub>max</sub> ({{ etp.corun_hwm_ms.toFixed(2) }}ms)</span>
           </div>
 
           <svg
@@ -1478,14 +1456,6 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
             @click="onEtpSvgClick"
           >
             <rect :x="etpSvg.padL" :y="etpSvg.padT" :width="etpSvg.innerW" :height="etpSvg.innerH" fill="#f9fbfd" stroke="#c5ceda" />
-            <rect
-              v-if="showRefMarkers"
-              :x="etpSvg.bandX"
-              :y="etpSvg.padT"
-              :width="etpSvg.bandW"
-              :height="etpSvg.innerH"
-              :fill="budgetPassed ? 'rgba(61, 107, 102, 0.07)' : 'rgba(127, 45, 42, 0.09)'"
-            />
             <g v-if="showGridLines">
               <g v-for="(yt, idx) in etpSvg.yTicks" :key="'ey-' + idx">
                 <line :x1="etpSvg.padL" :y1="yt.y" :x2="etpSvg.W - etpSvg.padR" :y2="yt.y" stroke="#e3e8f0" />
@@ -1499,7 +1469,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
             <g v-if="etpRenderStyle === 'hist'">
               <g v-for="b in etpSvg.bars" :key="b.bin_idx">
                 <rect v-if="b.solo_count > 0" :x="b.x" :y="b.ySolo" :width="b.w" :height="b.hSolo" fill="rgba(61, 107, 102, 0.72)" stroke="#3d6b66" stroke-width="0.7" />
-                <rect v-if="b.corun_count > 0" :x="b.x" :y="b.yCorun" :width="b.w" :height="b.hCorun" :fill="b.overBudget ? 'rgba(127, 59, 54, 0.74)' : 'rgba(43, 76, 126, 0.68)'" :stroke="b.overBudget ? '#7f3b36' : '#2b4c7e'" stroke-width="0.7" />
+                <rect v-if="b.corun_count > 0" :x="b.x" :y="b.yCorun" :width="b.w" :height="b.hCorun" fill="rgba(43, 76, 126, 0.68)" stroke="#2b4c7e" stroke-width="0.7" />
               </g>
             </g>
             <g v-else>
@@ -1509,10 +1479,10 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
             <template v-if="showRefMarkers">
               <line :x1="etpSvg.soloMeanX" :y1="etpSvg.padT" :x2="etpSvg.soloMeanX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#3d6b66" stroke-width="1.3" stroke-dasharray="3 2" />
               <text :x="etpSvg.soloMeanX + 3" :y="etpSvg.padT + 11" font-size="9.0" font-weight="700" fill="#2d5450" font-family="Consolas, monospace">T_solo {{ etp.solo_mean_ms.toFixed(1) }}ms</text>
-              <line :x1="etpSvg.hwmX" :y1="etpSvg.padT - 2" :x2="etpSvg.hwmX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#7f2d2a" stroke-width="1.9" />
+              <line v-if="Math.abs(etpSvg.hwmX - etpSvg.corunP95X) > 22" :x1="etpSvg.corunP95X" :y1="etpSvg.padT" :x2="etpSvg.corunP95X" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.3" stroke-dasharray="4 3" />
+              <text v-if="Math.abs(etpSvg.hwmX - etpSvg.corunP95X) > 22" :x="etpSvg.corunP95X - 3" :y="etpSvg.padT + 22" text-anchor="end" font-size="8.8" font-weight="700" fill="#2b4c7e" font-family="Consolas, monospace">P95 {{ etp.corun_p95_ms.toFixed(1) }}ms</text>
+              <line :x1="etpSvg.hwmX" :y1="etpSvg.padT - 2" :x2="etpSvg.hwmX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#7f2d2a" stroke-width="1.8" />
               <text :x="etpSvg.hwmX - 3" :y="etpSvg.padT - 5" text-anchor="end" font-size="9.2" fill="#7f2d2a" font-weight="700" font-family="Consolas, monospace">Max {{ etp.corun_hwm_ms.toFixed(2) }}ms</text>
-              <line :x1="etpSvg.budgetX" :y1="etpSvg.padT - 2" :x2="etpSvg.budgetX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.7" stroke-dasharray="5 3" />
-              <text :x="Math.min(etpSvg.W - etpSvg.padR - 2, etpSvg.budgetX + 3)" :y="etpSvg.padT + 22" :text-anchor="etpSvg.budgetX > etpSvg.W - 110 ? 'end' : 'start'" font-size="8.9" font-weight="700" fill="#2b4c7e" font-family="Consolas, monospace">D_ref {{ budgetMs.toFixed(1) }}ms</text>
             </template>
             <rect
               v-if="etpSvg.cursorAX !== null && etpSvg.cursorBX !== null"
@@ -1563,14 +1533,13 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
               <line :x1="xt.x" :y1="boxplotSvg.padT" :x2="xt.x" :y2="boxplotSvg.H - boxplotSvg.padB" stroke="#e3e8f0" />
               <text :x="xt.x" :y="boxplotSvg.H - 9" text-anchor="middle" font-size="9.5" fill="#374151" font-family="Consolas, monospace">{{ xt.label }} ms</text>
             </g>
-            <line :x1="boxplotSvg.budgetX" :y1="boxplotSvg.padT - 4" :x2="boxplotSvg.budgetX" :y2="boxplotSvg.H - boxplotSvg.padB" stroke="#2b4c7e" stroke-width="1.7" stroke-dasharray="5 3" />
             <g v-for="it in boxplotSvg.items" :key="it.id">
-              <text :x="boxplotSvg.padL - 7" :y="it.cy + 3.5" text-anchor="end" font-size="9.8" :fill="it.overrun ? '#7f2d2a' : '#1f2937'" font-weight="600" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ it.shortLabel }}</text>
+              <text :x="boxplotSvg.padL - 7" :y="it.cy + 3.5" text-anchor="end" font-size="9.8" fill="#1f2937" font-weight="600" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ it.shortLabel }}</text>
               <line :x1="it.xMin" :y1="it.cy" :x2="it.xP95" :y2="it.cy" stroke="#526071" stroke-width="1.3" />
-              <rect :x="it.xQ1" :y="it.cy - 6" :width="Math.max(3, it.xQ3 - it.xQ1)" height="12" :fill="it.channel_tag === 'SOLO' ? '#edf3f2' : it.overrun ? '#f4e9e8' : '#eaeff6'" :stroke="it.channel_tag === 'SOLO' ? '#3d6b66' : it.overrun ? '#7f3b36' : '#2b4c7e'" stroke-width="1.2" />
+              <rect :x="it.xQ1" :y="it.cy - 6" :width="Math.max(3, it.xQ3 - it.xQ1)" height="12" :fill="it.channel_tag === 'SOLO' ? '#edf3f2' : '#eaeff6'" :stroke="it.channel_tag === 'SOLO' ? '#3d6b66' : '#2b4c7e'" stroke-width="1.2" />
               <line :x1="it.xMed" :y1="it.cy - 6" :x2="it.xMed" :y2="it.cy + 6" stroke="#1f2937" stroke-width="2" />
-              <polygon :points="`${it.xHwm},${it.cy - 4.8} ${it.xHwm + 4.6},${it.cy} ${it.xHwm},${it.cy + 4.8} ${it.xHwm - 4.6},${it.cy}`" :fill="it.overrun ? '#7f2d2a' : '#344963'" />
-              <text :x="boxplotSvg.W - boxplotSvg.padR + 7" :y="it.cy + 3.5" font-size="9.2" :fill="it.overrun ? '#7f2d2a' : '#1f2937'" font-weight="700" font-family="Consolas, monospace">{{ it.hwm_if.toFixed(2) }}× | {{ it.slack >= 0 ? `+${it.slack.toFixed(1)}` : it.slack.toFixed(1) }}</text>
+              <polygon :points="`${it.xHwm},${it.cy - 4.8} ${it.xHwm + 4.6},${it.cy} ${it.xHwm},${it.cy + 4.8} ${it.xHwm - 4.6},${it.cy}`" fill="#344963" />
+              <text :x="boxplotSvg.W - boxplotSvg.padR + 7" :y="it.cy + 3.5" font-size="9.0" fill="#1f2937" font-weight="700" font-family="Consolas, monospace">{{ it.hwm_ms.toFixed(1) }}ms ({{ it.hwm_if.toFixed(2) }}×)</text>
             </g>
             <g v-if="boxplotSvg.crosshair" style="pointer-events: none">
               <line :x1="boxplotSvg.crosshair.cx" :y1="boxplotSvg.padT" :x2="boxplotSvg.crosshair.cx" :y2="boxplotSvg.H - boxplotSvg.padB" stroke="#334155" stroke-width="1.1" stroke-dasharray="3 2" />
@@ -1800,7 +1769,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
                 <rect v-if="b.corun_count > 0" :x="b.x" :y="b.yCorun" :width="b.w" :height="b.hCorun" fill="rgba(43, 76, 126, 0.68)" stroke="#2b4c7e" stroke-width="0.6" />
               </g>
               <line :x1="etpSvg.hwmX" :y1="etpSvg.padT" :x2="etpSvg.hwmX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#7f2d2a" stroke-width="1.8" />
-              <line :x1="etpSvg.budgetX" :y1="etpSvg.padT" :x2="etpSvg.budgetX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.6" stroke-dasharray="5 3" />
+              <line :x1="etpSvg.corunP95X" :y1="etpSvg.padT" :x2="etpSvg.corunP95X" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.4" stroke-dasharray="4 3" />
             </svg>
 
             <svg v-else-if="pk === 'boxplot'" :viewBox="`0 0 ${boxplotSvg.W} ${boxplotSvg.H}`" class="blueprint-svg">
@@ -1809,15 +1778,13 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
                 <line :x1="xt.x" :y1="boxplotSvg.padT" :x2="xt.x" :y2="boxplotSvg.H - boxplotSvg.padB" stroke="#e3e8f0" />
                 <text :x="xt.x" :y="boxplotSvg.H - 9" text-anchor="middle" font-size="9.5" fill="#374151" font-family="Consolas, monospace">{{ xt.label }} ms</text>
               </g>
-              <line :x1="boxplotSvg.budgetX" :y1="boxplotSvg.padT - 4" :x2="boxplotSvg.budgetX" :y2="boxplotSvg.H - boxplotSvg.padB" stroke="#2b4c7e" stroke-width="1.7" stroke-dasharray="5 3" />
-              <text :x="boxplotSvg.budgetX" :y="boxplotSvg.padT - 7" text-anchor="middle" font-size="9.2" fill="#2b4c7e" font-weight="700" font-family="Consolas, monospace">D_max={{ budgetMs.toFixed(1) }}ms</text>
               <g v-for="it in boxplotSvg.items" :key="'pb-' + it.id">
-                <text :x="boxplotSvg.padL - 7" :y="it.cy + 3.5" text-anchor="end" font-size="9.6" :fill="it.overrun ? '#7f2d2a' : '#1f2937'" font-weight="600" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ it.shortLabel }}</text>
+                <text :x="boxplotSvg.padL - 7" :y="it.cy + 3.5" text-anchor="end" font-size="9.6" fill="#1f2937" font-weight="600" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ it.shortLabel }}</text>
                 <line :x1="it.xMin" :y1="it.cy" :x2="it.xP95" :y2="it.cy" stroke="#526071" stroke-width="1.3" />
-                <rect :x="it.xQ1" :y="it.cy - 6" :width="Math.max(3, it.xQ3 - it.xQ1)" height="12" :fill="it.channel_tag === 'SOLO' ? '#edf3f2' : it.overrun ? '#f4e9e8' : '#eaeff6'" :stroke="it.channel_tag === 'SOLO' ? '#3d6b66' : it.overrun ? '#7f3b36' : '#2b4c7e'" stroke-width="1.2" />
+                <rect :x="it.xQ1" :y="it.cy - 6" :width="Math.max(3, it.xQ3 - it.xQ1)" height="12" :fill="it.channel_tag === 'SOLO' ? '#edf3f2' : '#eaeff6'" :stroke="it.channel_tag === 'SOLO' ? '#3d6b66' : '#2b4c7e'" stroke-width="1.2" />
                 <line :x1="it.xMed" :y1="it.cy - 6" :x2="it.xMed" :y2="it.cy + 6" stroke="#1f2937" stroke-width="2" />
-                <polygon :points="`${it.xHwm},${it.cy - 4.8} ${it.xHwm + 4.6},${it.cy} ${it.xHwm},${it.cy + 4.8} ${it.xHwm - 4.6},${it.cy}`" :fill="it.overrun ? '#7f2d2a' : '#344963'" />
-                <text :x="boxplotSvg.W - boxplotSvg.padR + 7" :y="it.cy + 3.5" font-size="9.0" :fill="it.overrun ? '#7f2d2a' : '#1f2937'" font-weight="700" font-family="Consolas, monospace">{{ it.hwm_if.toFixed(2) }}×</text>
+                <polygon :points="`${it.xHwm},${it.cy - 4.8} ${it.xHwm + 4.6},${it.cy} ${it.xHwm},${it.cy + 4.8} ${it.xHwm - 4.6},${it.cy}`" fill="#344963" />
+                <text :x="boxplotSvg.W - boxplotSvg.padR + 7" :y="it.cy + 3.5" font-size="9.0" fill="#1f2937" font-weight="700" font-family="Consolas, monospace">{{ it.hwm_if.toFixed(2) }}×</text>
               </g>
             </svg>
 
@@ -1863,7 +1830,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
             </g>
             <path v-for="ov in etpSvg.overlayCurves" :key="ov.id" :d="ov.path" fill="none" :stroke="ov.color" stroke-width="1.8" stroke-dasharray="4 2" />
             <line :x1="etpSvg.hwmX" :y1="etpSvg.padT" :x2="etpSvg.hwmX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#7f2d2a" stroke-width="2" />
-            <line :x1="etpSvg.budgetX" :y1="etpSvg.padT" :x2="etpSvg.budgetX" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.8" stroke-dasharray="5 3" />
+            <line :x1="etpSvg.corunP95X" :y1="etpSvg.padT" :x2="etpSvg.corunP95X" :y2="etpSvg.padT + etpSvg.innerH" stroke="#2b4c7e" stroke-width="1.5" stroke-dasharray="4 3" />
             <g v-if="etpSvg.crosshair" style="pointer-events: none">
               <line :x1="etpSvg.crosshair.cx" :y1="etpSvg.padT" :x2="etpSvg.crosshair.cx" :y2="etpSvg.padT + etpSvg.innerH" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
               <line :x1="etpSvg.padL" :y1="etpSvg.crosshair.cy" :x2="etpSvg.W - etpSvg.padR" :y2="etpSvg.crosshair.cy" :stroke="etpSvg.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />

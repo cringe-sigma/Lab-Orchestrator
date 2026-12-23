@@ -951,6 +951,7 @@ async def remove_contention_scheme(
 async def get_multi_paper_analysis(
     board_id: int | None = Query(default=None),
     source: str = Query(default="live"),  # live | auto | reference
+    run_id: int | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("experiments:read")),
 ):
@@ -993,6 +994,9 @@ async def get_multi_paper_analysis(
     latest_ovh_ms: float = 0.14
     latest_interferers: list[dict[str, Any]] = []
     latest_run_name = ""
+    selected_timing_run_id: int | None = None
+    fallback_timing_bundle: dict[str, Any] | None = None
+    available_runs: list[dict[str, Any]] = []
     pmu_runs_history: list[dict[str, Any]] = []
 
     for r in completed_runs:
@@ -1006,13 +1010,50 @@ async def get_multi_paper_analysis(
         if not summ.get("slowdown_ratio"):
             continue
         ss = summ.get("slow_and_steady") or (compute_slow_and_steady_stats(rds) if rds else {})
-        if latest_ss_stats is None and ss:
-            latest_ss_stats = ss
-            latest_run_name = r.name
-            latest_rounds = rds
-            latest_solo_ms = float(summ.get("solo_mean_ms") or 11.73)
-            latest_ovh_ms = float(summ.get("overhead_mean_ms") or 0.14)
-            latest_interferers = cfg.get("interferers") or []
+        corun_vals = [float(pt.get("corun_ms", 0.0)) for pt in rds if pt.get("corun_ms") is not None]
+        c_mean = float(summ.get("corun_mean_ms") or 0.0)
+        c_max = float(ss.get("corun_max_ms") or (max(corun_vals) if corun_vals else c_mean))
+
+        if ss and rds:
+            available_runs.append(
+                {
+                    "run_id": r.id,
+                    "run_name": r.name,
+                    "rounds_count": len(rds),
+                    "solo_mean_ms": float(summ.get("solo_mean_ms") or 0.0),
+                    "corun_mean_ms": c_mean,
+                    "corun_max_ms": c_max,
+                    "slowdown_ratio": float(summ.get("slowdown_ratio", 1.0)),
+                }
+            )
+            bundle = {
+                "id": r.id,
+                "ss": ss,
+                "name": r.name,
+                "rds": rds,
+                "solo": float(summ.get("solo_mean_ms") or 11.73),
+                "ovh": float(summ.get("overhead_mean_ms") or 0.14),
+                "interferers": cfg.get("interferers") or [],
+            }
+            if fallback_timing_bundle is None:
+                fallback_timing_bundle = bundle
+            if run_id is not None:
+                if r.id == run_id:
+                    latest_ss_stats = ss
+                    latest_run_name = r.name
+                    latest_rounds = rds
+                    latest_solo_ms = bundle["solo"]
+                    latest_ovh_ms = bundle["ovh"]
+                    latest_interferers = bundle["interferers"]
+                    selected_timing_run_id = r.id
+            elif latest_ss_stats is None and (c_mean <= 0 or c_max <= c_mean * 3.0):
+                latest_ss_stats = ss
+                latest_run_name = r.name
+                latest_rounds = rds
+                latest_solo_ms = bundle["solo"]
+                latest_ovh_ms = bundle["ovh"]
+                latest_interferers = bundle["interferers"]
+                selected_timing_run_id = r.id
         run_has_hw_pmu = bool(summ.get("pmu_events") and summ["pmu_events"].get("instructions", 0) > 0)
         if run_has_hw_pmu or latest_pmu_topo is None:
             cand_topo = compute_pmu_resource_topology(
@@ -1040,7 +1081,6 @@ async def get_multi_paper_analysis(
                 )
             if latest_pmu_topo is None or (run_has_hw_pmu and latest_pmu_topo.get("pmu_mode") != "hardware_perf"):
                 latest_pmu_topo = cand_topo
-        corun_vals = [float(pt.get("corun_ms", 0.0)) for pt in rds if pt.get("corun_ms") is not None]
         live_records.append(
             {
                 "label": r.name,
@@ -1121,10 +1161,21 @@ async def get_multi_paper_analysis(
         base_payload["source"] = "reference_dataset"
         return base_payload
 
+    if latest_ss_stats is None and fallback_timing_bundle is not None:
+        latest_ss_stats = fallback_timing_bundle["ss"]
+        latest_run_name = fallback_timing_bundle["name"]
+        latest_rounds = fallback_timing_bundle["rds"]
+        latest_solo_ms = fallback_timing_bundle["solo"]
+        latest_ovh_ms = fallback_timing_bundle["ovh"]
+        latest_interferers = fallback_timing_bundle["interferers"]
+        selected_timing_run_id = fallback_timing_bundle["id"]
+
     live_tim = analyze_tim_channel_coupling(live_records)
     base_payload["source"] = "live_board"
     base_payload["board_title"] = board_title
     base_payload["tim_coupling"] = live_tim
+    base_payload["available_runs"] = available_runs
+    base_payload["selected_run_id"] = selected_timing_run_id
     if latest_ss_stats:
         base_payload["slow_and_steady"] = latest_ss_stats
         base_payload["slow_and_steady_run_name"] = latest_run_name
