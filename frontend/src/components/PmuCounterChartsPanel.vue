@@ -453,7 +453,7 @@ const derivedBarsSvg = computed(() => {
   const rows = activeTopo.value.pmu_table || []
   const W = 900
   const rowH = 50
-  const padL = 296
+  const padL = 332
   const padR = 152
   const padT = 18
   const padB = 18
@@ -481,8 +481,8 @@ const derivedBarsSvg = computed(() => {
     return {
       ...r,
       idx,
-      mainTitle: sp.main,
-      formulaSub: sp.formula ? `${sp.formula} · ${r.target_component}` : r.target_component,
+      mainTitle: `${sp.main} · ${r.target_component}`,
+      formulaSub: sp.formula || r.target_component,
       y0,
       cy: y0 + rowH / 2,
       wSolo,
