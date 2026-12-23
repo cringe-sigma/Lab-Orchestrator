@@ -410,11 +410,11 @@ const activeBreadcrumb = computed(() => {
         <button
           type="button"
           class="tb-dict-btn hide-on-narrow"
-          title="快捷键 Alt+D / Ctrl+/ / ?：自动识别并弹出当前界面出现的实时性与体系结构术语词典"
+          title="鼠标指向任意术语按 Q（或 Alt+Q）即刻弹出释义卡；按 Alt+D / ? 展开当前页面完整术语词典"
           @click="glossaryOpen = !glossaryOpen"
         >
           <span>术语词典</span>
-          <kbd class="tb-kbd">Alt+D</kbd>
+          <kbd class="tb-kbd">Q / Alt+D</kbd>
         </button>
 
         <router-link to="/manual" class="tb-help-link hide-on-narrow">手册</router-link>
@@ -574,11 +574,11 @@ const activeBreadcrumb = computed(() => {
         <button
           type="button"
           class="tb-dict-btn"
-          title="快捷键 Alt+D / Ctrl+/ / ?：弹出当前界面出现的术语词典"
+          title="鼠标指向任意术语按 Q（或 Alt+Q）即刻弹出释义卡；按 Alt+D / ? 展开当前页面完整术语词典"
           @click="glossaryOpen = !glossaryOpen"
         >
           <span>术语词典</span>
-          <kbd class="tb-kbd">Alt+D</kbd>
+          <kbd class="tb-kbd">Q / Alt+D</kbd>
         </button>
         <div ref="settingsMenuWrapRef" class="tb-settings-wrap">
           <button

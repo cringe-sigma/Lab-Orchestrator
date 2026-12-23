@@ -46,7 +46,7 @@ export const CS_GLOSSARY: GlossaryEntry[] = [
     term: 'WCET（最坏情况执行时间 / 实测高水位 HWM）',
     en: 'Worst-Case Execution Time / Observed WCET',
     category: '嵌入式实时性',
-    aliases: ['wcet', 'wcet_obs', 'hwm', '最坏情况执行时间', '最坏执行时间', '最坏耗时', '高水位', '最大耗时'],
+    aliases: ['wcet', 'wcet_obs', 'hwm', 't_max', 'tmax', '最坏情况执行时间', '最坏执行时间', '最坏耗时', '高水位', '最大耗时', '实测最大耗时'],
     plainDef: '实时任务在目标硬件与多核共运行环境下可能出现的最大端到端执行时间上界；实板测量中记录到的单轮最大耗时记作实测最坏执行时间（WCET_obs 或 HWM）。',
     labNote: '在自动驾驶、飞控与工业控制等实时嵌入式系统中，决定系统安全性的不是平均耗时，而是 WCET 是否严格小于任务截止时限。',
   },
@@ -109,7 +109,7 @@ export const CS_GLOSSARY: GlossaryEntry[] = [
     term: 'DVFS 锁频与热节流控制（CPUFreq performance）',
     en: 'DVFS Frequency Locking & Thermal Guard',
     category: '嵌入式实时性',
-    aliases: ['governor', 'cpufreq', 'dvfs', 'performance', 'ondemand', 'schedutil', '调频', '定频', '热节流'],
+    aliases: ['governor', 'cpufreq', 'dvfs', 'performance', 'ondemand', 'schedutil', '调频', '定频', '热节流', '结温', '降频'],
     plainDef: '禁用动态电压频率调节（DVFS），通过 `performance` 调频器将各核时钟频率恒定锁死在额定高频，并监测 SoC 结温低于热降频阈值（如 65°C）。',
     labNote: '保证每个时钟周期时长恒定，从而使毫秒级执行时间变化准确映射到底层处理器停顿周期（Stall Cycles）变化。',
   },
@@ -210,7 +210,24 @@ export const CS_GLOSSARY: GlossaryEntry[] = [
     term: 'PMU 硬件计数器、IPC 与 MPKI',
     en: 'Performance Monitoring Unit, IPC & MPKI',
     category: '计算机体系结构',
-    aliases: ['pmu', 'perf', 'hem', 'ipc', 'mpki', '硬件性能计数器', '性能计数器', '每周期指令数', '每千指令缺失'],
+    aliases: [
+      'pmu',
+      'perf',
+      'hem',
+      'ipc',
+      'mpki',
+      'llc-load-misses',
+      'dtlb-load-misses',
+      'bus-cycles',
+      'cache-misses',
+      'cycles',
+      'instructions',
+      '硬件性能计数器',
+      '性能计数器',
+      '性能计数',
+      '每周期指令数',
+      '每千指令缺失',
+    ],
     plainDef: '通过处理器硬件事件寄存器（Linux `perf`）采集的微架构效率指标：`IPC`（Instructions Per Cycle）反映流水线每周期退休指令吞吐率，`MPKI`（Misses Per Kilo-Instructions）反映每千条指令引发的 LLC 或 TLB 缺失次数。',
     labNote: '本平台主计时阶段保持 PMU-free 纯净计时；勾选“采集 PMU”后独立采样 LLC Miss、Bus Cycles、dTLB Walk 等硬件事件做体系结构瓶颈印证。',
   },
@@ -286,9 +303,18 @@ export const CS_GLOSSARY: GlossaryEntry[] = [
     term: '单核隔离基线（T_solo）与多核共运行耗时（T_corun）',
     en: 'Solo Baseline vs. Co-running Execution Time',
     category: '实时度量与统计分析',
-    aliases: ['solo', 't_solo', 'corun', 'co-run', 't_corun', '单核基线', '单核隔离', '多核并发', '共运行'],
-    plainDef: '`T_solo` 为其余核心静默时 `CPU 0` 独占执行受测任务的耗时；`T_corun` 为后台核心同步运行干扰原语时 `CPU 0` 完成同一任务的端到端耗时。',
-    labNote: '每轮实验在相同输入与锁频条件下配对采集 `T_solo`、空转屏障同步开销 `O_sync` 与 `T_corun`。',
+    aliases: ['solo', 't_solo', 'tsolo', 'corun', 'co-run', 't_corun', 'tcorun', '单核基线', '单核隔离', '独立基线', '单核运行', '多核并发', '并发均值', '并发耗时', '共运行'],
+    plainDef: '`T_solo` 为其余核心静默时被测核独占执行受测任务的耗时；`T_corun` 为后台核心同步运行干扰负载时被测核完成同一任务的端到端耗时。',
+    labNote: '每轮实验在相同输入与锁频条件下配对采集 `T_solo`、多线程屏障同步开销 `O_sync` 与 `T_corun`。',
+  },
+  {
+    id: 'sync_overhead',
+    term: '多线程屏障同步开销（O_sync / Barrier Overhead）',
+    en: 'Thread Synchronization & Barrier Overhead',
+    category: '实时度量与统计分析',
+    aliases: ['o_sync', 'osync', 'overhead', '同步开销', '屏障同步', '三相屏障', 'pthread_barrier', 'pthread_barrier_t', 'idle-bg', 'idle_bg', '空转基线'],
+    plainDef: '多核配对测试中拉起并同步后台工作线程所引入的固有线程唤醒与原子栅栏等待开销，通过空转后台核阶段与单核阶段的全样本无偏均值差 `O_sync = max(0, mean(T_idle_bg) - mean(T_solo))` 标定。',
+    labNote: '当未开启任何后台干扰核（独立基线）时不启动后台同步阶段，`O_sync` 严格为 `0.00 ms`；在并发测试中先剥离 `O_sync` 可确保净争用延迟 `ΔT` 不混入线程同步成本。',
   },
   {
     id: 'net_delay',
@@ -372,6 +398,42 @@ export const CS_GLOSSARY: GlossaryEntry[] = [
     aliases: ['审计日志', '操作审计', '历史记录', '溯源'],
     plainDef: '按时间序不可篡改地记录开发板加锁、解锁、锁频变更、实测下发与权限变更的操作人、目标板卡及上下文摘要。',
     labNote: '便于实验室多人协作时回溯硬件配置变动与复现实测环境。',
+  },
+  {
+    id: 'cfg_basic_block',
+    term: '控制流图与基本块（CFG & Basic Block）',
+    en: 'Control-Flow Graph & Basic Blocks',
+    category: '计算机体系结构',
+    aliases: ['cfg', '控制流图', '基本块', 'basic block', '循环回边', '代码结构'],
+    plainDef: '将编译后的汇编指令或源码划分为“单入口、单出口、内部顺序执行”的基本块（Basic Block），并用有向边表征条件跳转、函数调用与循环回边的程序结构图。',
+    labNote: '结合 CFG 中的高频内层循环回边（Loop Back-Edge）可直观识别程序集中发起缓存/内存访问的热点基本块。',
+  },
+  {
+    id: 'gcc_opt_level',
+    term: '编译器优化等级（GCC -O0 / -O1 / -O2 / -O3 / -Os）',
+    en: 'Compiler Optimization Levels & Code Generation',
+    category: '计算机体系结构',
+    aliases: ['gcc', '-o0', '-o1', '-o2', '-o3', '-os', '优化等级', '编译优化', '目标码', '向量化', '循环展开'],
+    plainDef: '控制编译器执行寄存器分配、死代码消除、循环展开与 SIMD 向量化的优化强度；同一份 C 源码在不同编译等级下生成的访存指令密度与缓存争用敏感度会显著变化。',
+    labNote: '例如 `-O0` 会把局部变量频繁读写栈内存，而 `-O2 / -O3` 将标量保留在寄存器并折叠冗余访存，从而改变程序对共享 LLC 带宽的压力特征。',
+  },
+  {
+    id: 'multiboard_dag',
+    term: '多板协同流水线与端到端时延（Multi-Board DAG）',
+    en: 'Distributed Multi-Board Pipeline & End-to-End Latency',
+    category: '嵌入式实时性',
+    aliases: ['多板协同', '端到端时延', '流水线编排', 'dag', '跨板通信', '协同测试'],
+    plainDef: '多块单板多核嵌入式节点通过网络或总线组成任务有向无环图（DAG / 流水线），系统端到端总耗时由关键路径上各节点的核间干扰后最坏执行时间与跨板传输延迟共同决定。',
+    labNote: '多板协同位于单板多核测试的上一层系统级架构：可检验单块开发板上的共享存储争用延迟是否沿跨板数据依赖链向下游传播放大。',
+  },
+  {
+    id: 'param_main_effect',
+    term: '参数主效应与箱线分位分布（Main Effect & Boxplot）',
+    en: 'Parameter Main-Effect Sensitivity & Boxplot Distribution',
+    category: '实时度量与统计分析',
+    aliases: ['主效应', '参数影响', '敏感度', '区间插值', '箱线图', 'boxplot', '四分位距', 'iqr'],
+    plainDef: '在五维干扰参数空间（工作集、步长、访存模式、占空比、干扰核数）中展示各维度不同取值下的耗时分位箱线分布（最小值、`Q1`、中位数 `P50`、`Q3`、最大值），未实测点之间的细虚线表示区间插值估算。',
+    labNote: '箱体跨度（`IQR = Q3 - Q1`）与须线高度直观反映哪一参数维度最显著推高多核并发延迟与波动。',
   },
 ]
 
@@ -512,4 +574,308 @@ export function matchGlossaryEntry(rawText: string): GlossaryEntry | null {
     }
   }
   return null
+}
+
+export interface PointGlossaryResolution {
+  entry: GlossaryEntry | null
+  matchedToken: string
+  rawHintToken: string
+  anchorRect: { top: number; left: number; width: number; height: number } | null
+  anchorEl: Element | null
+}
+
+interface CandidateTokenSpan {
+  entry: GlossaryEntry
+  token: string
+  start: number
+  end: number
+}
+
+function findTokenSpansInText(text: string): CandidateTokenSpan[] {
+  const spans: CandidateTokenSpan[] = []
+  if (!text) return spans
+  const lower = text.toLowerCase()
+
+  for (const entry of CS_GLOSSARY) {
+    const headName = entry.term.split('（')[0].trim()
+    const candidates = Array.from(new Set([headName, ...entry.aliases]))
+    for (const rawTok of candidates) {
+      const tok = rawTok.trim()
+      if (tok.length < 2) continue
+      const hasCjk = /[\u4e00-\u9fff]/.test(tok)
+      if (hasCjk) {
+        const needle = tok.toLowerCase()
+        let idx = 0
+        while (true) {
+          const found = lower.indexOf(needle, idx)
+          if (found === -1) break
+          spans.push({ entry, token: text.slice(found, found + needle.length), start: found, end: found + needle.length })
+          idx = found + Math.max(1, needle.length)
+        }
+      } else {
+        const low = tok.toLowerCase()
+        const re = AMBIGUOUS_SHORT_ASCII.has(low)
+          ? new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(tok.toUpperCase())}(?![A-Za-z0-9_])`, 'g')
+          : new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(low)}(?![A-Za-z0-9_])`, 'gi')
+        const targetStr = AMBIGUOUS_SHORT_ASCII.has(low) ? text : lower
+        let m: RegExpExecArray | null
+        while ((m = re.exec(targetStr)) !== null) {
+          spans.push({ entry, token: text.slice(m.index, m.index + m[0].length), start: m.index, end: m.index + m[0].length })
+          if (m[0].length === 0) re.lastIndex++
+        }
+      }
+    }
+  }
+  return spans
+}
+
+function extractRawWordAtOffset(text: string, offset: number): { word: string; start: number; end: number } | null {
+  if (!text) return null
+  const idx = Math.max(0, Math.min(text.length - 1, offset))
+  // 1) 优先提取英文/缩写/带下划线或连字符的标识符
+  const asciiRe = /[A-Za-z0-9_./%+-]{2,30}/g
+  let m: RegExpExecArray | null
+  while ((m = asciiRe.exec(text)) !== null) {
+    const s = m.index
+    const e = s + m[0].length
+    if (offset >= s - 1 && offset <= e + 1) {
+      const cleaned = m[0].replace(/^[./+-]+|[./+-]+$/g, '')
+      if (cleaned.length >= 2 && /[A-Za-z]/.test(cleaned)) {
+        return { word: cleaned, start: s, end: e }
+      }
+    }
+  }
+  // 2) 若指向中文连续短词片段（无标点与空白），截取光标附近紧凑片段
+  const cjkChar = /[\u4e00-\u9fff]/
+  if (cjkChar.test(text[idx] || '') || (idx > 0 && cjkChar.test(text[idx - 1] || ''))) {
+    const center = cjkChar.test(text[idx] || '') ? idx : idx - 1
+    let s = center
+    let e = center + 1
+    while (s > 0 && cjkChar.test(text[s - 1]) && center - s < 5) s--
+    while (e < text.length && cjkChar.test(text[e]) && e - s < 8) e++
+    const seg = text.slice(s, e).trim()
+    if (seg.length >= 2) return { word: seg, start: s, end: e }
+  }
+  return null
+}
+
+function getCaretNodeAtPoint(clientX: number, clientY: number): { node: Text; offset: number } | null {
+  if (typeof document === 'undefined') return null
+  const anyDoc = document as any
+  let node: Node | null = null
+  let offset = 0
+
+  if (typeof anyDoc.caretPositionFromPoint === 'function') {
+    const pos = anyDoc.caretPositionFromPoint(clientX, clientY)
+    if (pos && pos.offsetNode) {
+      node = pos.offsetNode
+      offset = Number(pos.offset || 0)
+    }
+  } else if (typeof document.caretRangeFromPoint === 'function') {
+    const rng = document.caretRangeFromPoint(clientX, clientY)
+    if (rng && rng.startContainer) {
+      node = rng.startContainer
+      offset = rng.startOffset
+    }
+  }
+
+  if (!node || node.nodeType !== Node.TEXT_NODE) return null
+  const textNode = node as Text
+  const parentEl = textNode.parentElement
+  if (!parentEl) return null
+  if (
+    parentEl.closest('.glossary-drawer-wrap') ||
+    parentEl.closest('.glossary-hover-card') ||
+    parentEl.closest('.glossary-locator-hud')
+  ) {
+    return null
+  }
+
+  const len = (textNode.textContent || '').length
+  if (len === 0) return null
+
+  // 校验鼠标确实位于该字符附近（防止 caretRangeFromPoint 在空白区吸附到远处文本末尾）
+  const probe = document.createRange()
+  probe.setStart(textNode, Math.max(0, Math.min(len - 1, offset - 1)))
+  probe.setEnd(textNode, Math.min(len, Math.max(1, offset + 1)))
+  const rects = Array.from(probe.getClientRects())
+  const near = rects.some(
+    (r) =>
+      clientX >= r.left - 22 &&
+      clientX <= r.right + 22 &&
+      clientY >= r.top - 14 &&
+      clientY <= r.bottom + 14,
+  )
+  if (!near) return null
+  return { node: textNode, offset }
+}
+
+/**
+ * 解析鼠标当前指向坐标 (clientX, clientY) 下的专业术语词条及其精确屏幕锚点矩形
+ */
+export function resolveGlossaryAtPoint(clientX: number, clientY: number): PointGlossaryResolution {
+  if (typeof document === 'undefined') {
+    return { entry: null, matchedToken: '', rawHintToken: '', anchorRect: null, anchorEl: null }
+  }
+
+  let fallbackRawToken = ''
+  let fallbackRect: { top: number; left: number; width: number; height: number } | null = null
+  let fallbackEl: Element | null = null
+
+  // 第一优先级：精确字符级光标命中（支持长段落、表格单元格、标题、手册正文中的单个词）
+  const caret = getCaretNodeAtPoint(clientX, clientY)
+  if (caret) {
+    const fullText = caret.node.textContent || ''
+    const spans = findTokenSpansInText(fullText).filter(
+      (sp) => caret.offset >= sp.start - 1 && caret.offset <= sp.end + 1,
+    )
+    if (spans.length > 0) {
+      spans.sort((a, b) => {
+        const aInside = caret.offset >= a.start && caret.offset <= a.end ? 1 : 0
+        const bInside = caret.offset >= b.start && caret.offset <= b.end ? 1 : 0
+        if (aInside !== bInside) return bInside - aInside
+        const lenDiff = (b.end - b.start) - (a.end - a.start)
+        if (lenDiff !== 0) return lenDiff
+        const aDist = Math.abs((a.start + a.end) / 2 - caret.offset)
+        const bDist = Math.abs((b.start + b.end) / 2 - caret.offset)
+        return aDist - bDist
+      })
+      const best = spans[0]
+      const rng = document.createRange()
+      rng.setStart(caret.node, best.start)
+      rng.setEnd(caret.node, best.end)
+      const r = rng.getBoundingClientRect()
+      return {
+        entry: best.entry,
+        matchedToken: best.token,
+        rawHintToken: best.token,
+        anchorRect: r.width > 0 ? { top: r.top, left: r.left, width: r.width, height: r.height } : null,
+        anchorEl: caret.node.parentElement,
+      }
+    }
+
+    // 尝试提取光标处的独立英文词/缩写做语义或子词匹配（例如 LLC-misses / dTLB_walks）
+    const rawWord = extractRawWordAtOffset(fullText, caret.offset)
+    if (rawWord) {
+      const rng = document.createRange()
+      rng.setStart(caret.node, rawWord.start)
+      rng.setEnd(caret.node, rawWord.end)
+      const r = rng.getBoundingClientRect()
+      const rectObj = r.width > 0 ? { top: r.top, left: r.left, width: r.width, height: r.height } : null
+      const direct = matchGlossaryEntry(rawWord.word)
+      if (direct) {
+        return {
+          entry: direct,
+          matchedToken: rawWord.word,
+          rawHintToken: rawWord.word,
+          anchorRect: rectObj,
+          anchorEl: caret.node.parentElement,
+        }
+      }
+      if (/^[A-Za-z0-9_./%+-]+$/.test(rawWord.word)) {
+        for (const sub of rawWord.word.split(/[-_./+]/).filter((s) => s.length >= 2)) {
+          const subHit = matchGlossaryEntry(sub)
+          if (subHit) {
+            return {
+              entry: subHit,
+              matchedToken: rawWord.word,
+              rawHintToken: rawWord.word,
+              anchorRect: rectObj,
+              anchorEl: caret.node.parentElement,
+            }
+          }
+        }
+      }
+      fallbackRawToken = rawWord.word
+      fallbackRect = rectObj
+      fallbackEl = caret.node.parentElement
+    }
+  }
+
+  // 第二优先级：紧凑内联控件 / 含下标的表头 (如 <th>同步开销 O<sub>sync</sub></th>) / SVG <text>/<tspan> / 按钮徽章
+  const stack = (document.elementsFromPoint?.(clientX, clientY) || []).filter(
+    (el) =>
+      !el.closest('.glossary-drawer-wrap') &&
+      !el.closest('.glossary-hover-card') &&
+      !el.closest('.glossary-locator-hud'),
+  )
+
+  const candidatesToInspect: Element[] = []
+  for (const el of stack.slice(0, 5)) {
+    candidatesToInspect.push(el)
+    if (el.parentElement && !candidatesToInspect.includes(el.parentElement)) {
+      candidatesToInspect.push(el.parentElement)
+    }
+  }
+
+  for (const el of candidatesToInspect) {
+    const tag = el.tagName.toLowerCase()
+    const isSvgText = tag === 'text' || tag === 'tspan'
+    const isCompactInline =
+      isSvgText ||
+      ['code', 'kbd', 'strong', 'b', 'em', 'sub', 'sup', 'th', 'dt', 'label', 'button', 'span', 'small', 'a'].includes(tag)
+    if (!isCompactInline) continue
+
+    const txt = (el.textContent || '').replace(/\s+/g, ' ').trim()
+    if (!txt || txt.length > 52) continue
+    const r = el.getBoundingClientRect()
+    if (r.width < 2 || r.height < 2) continue
+
+    const spans = findTokenSpansInText(txt)
+    if (spans.length > 0) {
+      // 若同一紧凑标签含多个术语（如「中位数 P50 / P95」或「单核基线 T_solo」），结合鼠标在元素内的水平相对位置消歧
+      const relRatio = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)))
+      const approxCharOffset = relRatio * txt.length
+      spans.sort((a, b) => {
+        const aCenter = (a.start + a.end) / 2
+        const bCenter = (b.start + b.end) / 2
+        const distDiff = Math.abs(aCenter - approxCharOffset) - Math.abs(bCenter - approxCharOffset)
+        if (Math.abs(distDiff) > 4) return distDiff
+        return (b.end - b.start) - (a.end - a.start)
+      })
+      const best = spans[0]
+      return {
+        entry: best.entry,
+        matchedToken: best.token,
+        rawHintToken: best.token,
+        anchorRect: { top: r.top, left: r.left, width: r.width, height: r.height },
+        anchorEl: el,
+      }
+    }
+
+    if (!fallbackRawToken && txt.length <= 18) {
+      fallbackRawToken = txt
+      fallbackRect = { top: r.top, left: r.left, width: r.width, height: r.height }
+      fallbackEl = el
+    }
+  }
+
+  // 第三优先级：控件上的 title / data-hover-tip 悬停说明属性
+  for (const el of candidatesToInspect) {
+    const attrText = [el.getAttribute('data-hover-tip') || '', el.getAttribute('title') || '']
+      .filter(Boolean)
+      .join(' ')
+      .trim()
+    if (!attrText) continue
+    const spans = findTokenSpansInText(attrText)
+    if (spans.length > 0) {
+      spans.sort((a, b) => (b.end - b.start) - (a.end - a.start))
+      const r = el.getBoundingClientRect()
+      return {
+        entry: spans[0].entry,
+        matchedToken: spans[0].token,
+        rawHintToken: spans[0].token,
+        anchorRect: r.width > 0 ? { top: r.top, left: r.left, width: r.width, height: r.height } : null,
+        anchorEl: el,
+      }
+    }
+  }
+
+  return {
+    entry: null,
+    matchedToken: '',
+    rawHintToken: fallbackRawToken,
+    anchorRect: fallbackRect,
+    anchorEl: fallbackEl,
+  }
 }

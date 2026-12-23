@@ -5,6 +5,7 @@ import {
   CS_GLOSSARY,
   GLOSSARY_CATEGORIES,
   matchGlossaryEntry,
+  resolveGlossaryAtPoint,
   scanCurrentPageGlossary,
   type GlossaryCategory,
   type GlossaryEntry,
@@ -36,6 +37,29 @@ const selectionHit = ref<{
   y: number
 } | null>(null)
 
+// 实时跟踪鼠标指向坐标，供快捷键 Q / Alt+Q 即时解析鼠标下方词条
+const pointerPos = ref<{ x: number; y: number }>({
+  x: typeof window !== 'undefined' ? Math.round(window.innerWidth / 2) : 640,
+  y: typeof window !== 'undefined' ? Math.round(window.innerHeight / 2) : 360,
+})
+
+// 鼠标指向词条按 Q / Alt+Q 弹出的就地速查浮卡（不遮挡整屏，支持一键转入抽屉或定位全页）
+const hoverQuickCard = ref<{
+  entry: GlossaryEntry
+  matchedToken: string
+  cardLeft: number
+  cardTop: number
+  wordRect: { top: number; left: number; width: number; height: number } | null
+} | null>(null)
+
+// 若鼠标指向位置未匹配到任何已收录术语，给出轻量非阻塞提示胶囊（可点开全库搜索）
+const hoverMissToast = ref<{
+  rawToken: string
+  left: number
+  top: number
+} | null>(null)
+let hoverMissTimer: number | null = null
+
 const pageHitMap = computed(() => {
   const m = new Map<string, PageGlossaryHit>()
   for (const h of pageHits.value) {
@@ -46,6 +70,18 @@ const pageHitMap = computed(() => {
 
 function refreshPageScan() {
   pageHits.value = scanCurrentPageGlossary()
+}
+
+function splitInlineCode(text: string): Array<{ isCode: boolean; text: string }> {
+  if (!text) return []
+  return text
+    .split(/(`[^`]+`)/g)
+    .filter(Boolean)
+    .map((part) =>
+      part.startsWith('`') && part.endsWith('`') && part.length >= 3
+        ? { isCode: true, text: part.slice(1, -1) }
+        : { isCode: false, text: part },
+    )
 }
 
 function glossaryMatchScore(item: GlossaryEntry, q: string): number {
@@ -91,6 +127,7 @@ watch(
   async (isOpen) => {
     if (isOpen) {
       stopActiveLocate()
+      closeHoverQuickLookup()
       selectionHit.value = null
       refreshPageScan()
       if (!openedBySelection.value) {
@@ -110,6 +147,7 @@ watch(
   () => route.fullPath,
   async () => {
     stopActiveLocate()
+    closeHoverQuickLookup()
     if (props.open) {
       await nextTick()
       window.setTimeout(() => refreshPageScan(), 150)
@@ -167,9 +205,108 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false
 }
 
+function handlePointerMove(ev: MouseEvent) {
+  pointerPos.value = { x: ev.clientX, y: ev.clientY }
+}
+
+function closeHoverQuickLookup() {
+  hoverQuickCard.value = null
+  hoverMissToast.value = null
+  if (hoverMissTimer !== null) {
+    window.clearTimeout(hoverMissTimer)
+    hoverMissTimer = null
+  }
+}
+
+function openDrawerSearchWithQuery(rawQuery: string) {
+  closeHoverQuickLookup()
+  refreshPageScan()
+  openedBySelection.value = true
+  activeCat.value = '全部'
+  scopeMode.value = 'all'
+  searchQuery.value = rawQuery.trim()
+  highlightedId.value = ''
+  emit('update:open', true)
+  nextTick(() => {
+    searchInputRef.value?.focus()
+  })
+}
+
+function triggerHoverWordLookup() {
+  const { x, y } = pointerPos.value
+  const res = resolveGlossaryAtPoint(x, y)
+
+  if (res.entry) {
+    // 若当前速查卡已打开且正是同一个词条，再按一次快捷键即刻收起（支持单键开合 toggle）
+    if (hoverQuickCard.value && hoverQuickCard.value.entry.id === res.entry.id) {
+      closeHoverQuickLookup()
+      return
+    }
+    // 若右侧完整词典抽屉当前已打开，则直接在抽屉内高亮并滚动至该词条
+    if (props.open) {
+      openForEntry(res.entry)
+      return
+    }
+
+    stopActiveLocate()
+    selectionHit.value = null
+    if (hoverMissTimer !== null) {
+      window.clearTimeout(hoverMissTimer)
+      hoverMissTimer = null
+    }
+    hoverMissToast.value = null
+
+    const cardW = 376
+    const estCardH = 236
+    const anchor = res.anchorRect || { top: y - 10, left: x - 12, width: 24, height: 20 }
+    const left = Math.max(12, Math.min(window.innerWidth - cardW - 14, anchor.left - 8))
+    const preferBelow = anchor.top + anchor.height + 10 + estCardH <= window.innerHeight - 10
+    const top = preferBelow
+      ? anchor.top + anchor.height + 10
+      : Math.max(12, anchor.top - estCardH - 10)
+
+    hoverQuickCard.value = {
+      entry: res.entry,
+      matchedToken: res.matchedToken,
+      cardLeft: Math.round(left),
+      cardTop: Math.round(top),
+      wordRect: res.anchorRect,
+    }
+    return
+  }
+
+  // 未命中术语时给出 2.4 秒轻量就地反馈，支持一键带词搜全库
+  hoverQuickCard.value = null
+  const pillW = 290
+  const left = Math.max(12, Math.min(window.innerWidth - pillW - 12, x - 36))
+  const top = Math.max(12, Math.min(window.innerHeight - 54, y + 18))
+  hoverMissToast.value = {
+    rawToken: res.rawHintToken.slice(0, 18),
+    left: Math.round(left),
+    top: Math.round(top),
+  }
+  if (hoverMissTimer !== null) window.clearTimeout(hoverMissTimer)
+  hoverMissTimer = window.setTimeout(() => {
+    hoverMissToast.value = null
+    hoverMissTimer = null
+  }, 2600)
+}
+
+function handleDocumentMouseDown(ev: MouseEvent) {
+  if (!hoverQuickCard.value && !hoverMissToast.value) return
+  const target = ev.target as HTMLElement | null
+  if (target?.closest('.glossary-hover-card') || target?.closest('.glossary-hover-miss')) return
+  closeHoverQuickLookup()
+}
+
 function handleKeydown(ev: KeyboardEvent) {
-  // Esc 关闭定位追光框或关闭抽屉
+  // Esc 依次关闭：悬停速查卡 -> 定位追光框 -> 词典抽屉
   if (ev.key === 'Escape') {
+    if (hoverQuickCard.value || hoverMissToast.value) {
+      ev.preventDefault()
+      closeHoverQuickLookup()
+      return
+    }
     if (locateSession.value) {
       ev.preventDefault()
       stopActiveLocate()
@@ -180,6 +317,22 @@ function handleKeydown(ev: KeyboardEvent) {
       emit('update:open', false)
       return
     }
+  }
+
+  // 鼠标指向查词快捷键：非输入态单键 Q，或全局任意态 Alt + Q
+  const isAltQ = ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.code === 'KeyQ' || ev.key.toLowerCase() === 'q')
+  const isPlainQ =
+    !ev.ctrlKey &&
+    !ev.altKey &&
+    !ev.metaKey &&
+    !ev.shiftKey &&
+    (ev.code === 'KeyQ' || ev.key.toLowerCase() === 'q') &&
+    !isEditableTarget(ev.target)
+
+  if (isAltQ || isPlainQ) {
+    ev.preventDefault()
+    triggerHoverWordLookup()
+    return
   }
 
   // 全局组合快捷键：Alt + D (Dictionary) 或 Ctrl + /
@@ -448,19 +601,32 @@ function reopenDrawerFromLocator() {
   }
 }
 
+function handleAnyScroll() {
+  if (hoverQuickCard.value?.wordRect) {
+    // 滚动时隐藏旧坐标锚框，保留释义卡供继续阅读
+    hoverQuickCard.value = { ...hoverQuickCard.value, wordRect: null }
+  }
+  scheduleSpotlightSync()
+}
+
 onMounted(() => {
+  window.addEventListener('mousemove', handlePointerMove, { passive: true, capture: true })
+  document.addEventListener('mousedown', handleDocumentMouseDown)
   document.addEventListener('mouseup', handleDocumentMouseUp)
   window.addEventListener('keydown', handleKeydown)
-  window.addEventListener('scroll', scheduleSpotlightSync, true)
+  window.addEventListener('scroll', handleAnyScroll, true)
   window.addEventListener('resize', scheduleSpotlightSync)
 })
 
 onUnmounted(() => {
+  window.removeEventListener('mousemove', handlePointerMove, true)
+  document.removeEventListener('mousedown', handleDocumentMouseDown)
   document.removeEventListener('mouseup', handleDocumentMouseUp)
   window.removeEventListener('keydown', handleKeydown)
-  window.removeEventListener('scroll', scheduleSpotlightSync, true)
+  window.removeEventListener('scroll', handleAnyScroll, true)
   window.removeEventListener('resize', scheduleSpotlightSync)
   stopActiveLocate()
+  closeHoverQuickLookup()
 })
 
 defineExpose({
@@ -471,6 +637,97 @@ defineExpose({
 
 <template>
   <div>
+    <!-- 鼠标指向任意词按 Q / Alt+Q 时的原位词条高亮锚框 + 悬浮速查释义卡 -->
+    <template v-if="hoverQuickCard && !open">
+      <div
+        v-if="hoverQuickCard.wordRect"
+        class="glossary-hover-word-ring"
+        :style="{
+          top: `${hoverQuickCard.wordRect.top - 3}px`,
+          left: `${hoverQuickCard.wordRect.left - 4}px`,
+          width: `${Math.max(18, hoverQuickCard.wordRect.width + 8)}px`,
+          height: `${Math.max(18, hoverQuickCard.wordRect.height + 6)}px`,
+        }"
+      ></div>
+
+      <aside
+        class="glossary-hover-card"
+        role="dialog"
+        aria-label="指向术语释义速查"
+        :style="{
+          left: `${hoverQuickCard.cardLeft}px`,
+          top: `${hoverQuickCard.cardTop}px`,
+        }"
+      >
+        <div class="ghc-top">
+          <div class="ghc-badges">
+            <span class="ghc-cat">{{ hoverQuickCard.entry.category }}</span>
+            <span class="ghc-hit">指向识别：<code>{{ hoverQuickCard.matchedToken }}</code></span>
+          </div>
+          <button
+            type="button"
+            class="ghc-close"
+            title="关闭速查卡 (Esc 或再按 Q)"
+            @click="closeHoverQuickLookup"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div class="ghc-title">{{ hoverQuickCard.entry.term }}</div>
+        <div class="ghc-en">{{ hoverQuickCard.entry.en }}</div>
+        <p class="ghc-def">
+          <template v-for="(seg, si) in splitInlineCode(hoverQuickCard.entry.plainDef)" :key="'hd-' + si">
+            <code v-if="seg.isCode" class="gd-inline-code">{{ seg.text }}</code>
+            <span v-else>{{ seg.text }}</span>
+          </template>
+        </p>
+        <div class="ghc-note">
+          <strong>工程提示：</strong>
+          <template v-for="(seg, si) in splitInlineCode(hoverQuickCard.entry.labNote)" :key="'hn-' + si">
+            <code v-if="seg.isCode" class="gd-inline-code">{{ seg.text }}</code>
+            <span v-else>{{ seg.text }}</span>
+          </template>
+        </div>
+
+        <div class="ghc-foot">
+          <span class="ghc-hint"><kbd>Q</kbd> 切换指向词 · <kbd>Esc</kbd> 关闭</span>
+          <div class="ghc-btns">
+            <button
+              type="button"
+              class="ghc-btn"
+              @click="() => { const e = hoverQuickCard!.entry; closeHoverQuickLookup(); locateTermOnPage(e) }"
+            >
+              定位本页
+            </button>
+            <button
+              type="button"
+              class="ghc-btn primary"
+              @click="() => { const e = hoverQuickCard!.entry; closeHoverQuickLookup(); openForEntry(e) }"
+            >
+              完整词典 →
+            </button>
+          </div>
+        </div>
+      </aside>
+    </template>
+
+    <!-- 鼠标指向处未匹配到专业术语时的轻量提示胶囊 -->
+    <button
+      v-if="hoverMissToast && !open"
+      type="button"
+      class="glossary-hover-miss"
+      :style="{ left: `${hoverMissToast.left}px`, top: `${hoverMissToast.top}px` }"
+      @click="openDrawerSearchWithQuery(hoverMissToast.rawToken)"
+    >
+      <template v-if="hoverMissToast.rawToken">
+        未匹配「{{ hoverMissToast.rawToken }}」· 点击打开词典检索
+      </template>
+      <template v-else>
+        鼠标处未识别到专业词 · 请指向术语再按 <kbd>Q</kbd>（或点此查全库）
+      </template>
+    </button>
+
     <!-- 页面划词/双击命中专有名词时的轻量快捷查词气泡 -->
     <button
       v-if="selectionHit && !open"
@@ -490,7 +747,7 @@ defineExpose({
           <div>
             <h3>实时系统与体系结构词典</h3>
             <p class="gd-shortcut-tip">
-              快捷键 <kbd>Alt+D</kbd> / <kbd>Ctrl+/</kbd> / <kbd>?</kbd> 一键弹出当前界面词条 · <kbd>Esc</kbd> 关闭
+              鼠标指向任意词按 <kbd>Q</kbd> / <kbd>Alt+Q</kbd> 即刻看释义 · <kbd>Alt+D</kbd> / <kbd>?</kbd> 展开本页词典 · <kbd>Esc</kbd> 关闭
             </p>
           </div>
           <button type="button" class="gd-close" @click="emit('update:open', false)">✕</button>
@@ -605,9 +862,18 @@ defineExpose({
               </button>
             </div>
 
-            <p class="gdi-def">{{ item.plainDef }}</p>
+            <p class="gdi-def">
+              <template v-for="(seg, si) in splitInlineCode(item.plainDef)" :key="'dd-' + si">
+                <code v-if="seg.isCode" class="gd-inline-code">{{ seg.text }}</code>
+                <span v-else>{{ seg.text }}</span>
+              </template>
+            </p>
             <div class="gdi-note">
-              <span>工程提示：</span>{{ item.labNote }}
+              <span>工程提示：</span>
+              <template v-for="(seg, si) in splitInlineCode(item.labNote)" :key="'dn-' + si">
+                <code v-if="seg.isCode" class="gd-inline-code">{{ seg.text }}</code>
+                <span v-else>{{ seg.text }}</span>
+              </template>
             </div>
           </div>
         </div>
@@ -1158,5 +1424,216 @@ defineExpose({
 
 .glh-close:hover {
   color: #ffffff;
+}
+
+/* ==================== 鼠标指向查词 (Q / Alt+Q) 原位锚框与悬浮释义卡 ==================== */
+.glossary-hover-word-ring {
+  position: fixed;
+  z-index: 3310;
+  pointer-events: none;
+  border: 1.8px dashed var(--rvs-accent, #1e6f5c);
+  background: rgba(30, 111, 92, 0.11);
+  border-radius: 4px;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.72);
+}
+
+.glossary-hover-card {
+  position: fixed;
+  z-index: 3320;
+  width: 376px;
+  max-width: calc(100vw - 24px);
+  background: #ffffff;
+  border: 1px solid #b8c9c3;
+  border-top: 3px solid var(--rvs-accent, #1e6f5c);
+  border-radius: 8px;
+  padding: 12px 14px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
+  color: #1e293b;
+  animation: ghcFadeIn 0.12s ease-out;
+}
+
+@keyframes ghcFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ghc-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.ghc-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ghc-cat {
+  background: #e9f3f0;
+  color: var(--rvs-accent, #1e6f5c);
+  border: 1px solid #c5ddd6;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.ghc-hit {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.ghc-hit code {
+  background: #f1f5f9;
+  color: #0f172a;
+  border: 1px solid #e2e8f0;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.ghc-close {
+  background: none;
+  border: none;
+  color: #94a3b8;
+  font-size: 14px;
+  cursor: pointer;
+  padding: 2px 4px;
+  line-height: 1;
+}
+
+.ghc-close:hover {
+  color: #1e293b;
+}
+
+.ghc-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.35;
+}
+
+.ghc-en {
+  font-size: 11px;
+  color: #64748b;
+  font-family: 'Consolas', 'Segoe UI', sans-serif;
+  margin-top: 2px;
+  margin-bottom: 8px;
+}
+
+.ghc-def {
+  margin: 0 0 8px 0;
+  font-size: 12.2px;
+  line-height: 1.58;
+  color: #1e293b;
+}
+
+.gd-inline-code {
+  background: #eff4f2;
+  color: #0f3d32;
+  border: 1px solid #d5e3de;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 11.2px;
+}
+
+.ghc-note {
+  background: #f4f8f6;
+  border-left: 2.5px solid var(--rvs-accent, #1e6f5c);
+  border-radius: 0 4px 4px 0;
+  padding: 6px 8px;
+  font-size: 11.4px;
+  line-height: 1.5;
+  color: #334155;
+}
+
+.ghc-note strong {
+  color: var(--rvs-accent, #1e6f5c);
+}
+
+.ghc-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #edf2f0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.ghc-hint {
+  font-size: 10.5px;
+  color: #64748b;
+}
+
+.ghc-hint kbd,
+.glossary-hover-miss kbd {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-family: 'Consolas', monospace;
+  font-size: 10px;
+  color: #334155;
+}
+
+.ghc-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.ghc-btn {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 11.2px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ghc-btn:hover {
+  background: #eef2f6;
+}
+
+.ghc-btn.primary {
+  background: var(--rvs-accent, #1e6f5c);
+  border-color: var(--rvs-accent, #1e6f5c);
+  color: #ffffff;
+}
+
+.ghc-btn.primary:hover {
+  filter: brightness(0.93);
+}
+
+.glossary-hover-miss {
+  position: fixed;
+  z-index: 3320;
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1px solid #475569;
+  border-radius: 5px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.24);
+}
+
+.glossary-hover-miss:hover {
+  background: #334155;
 }
 </style>
