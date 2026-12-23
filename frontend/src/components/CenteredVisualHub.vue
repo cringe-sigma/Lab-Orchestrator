@@ -10,6 +10,7 @@ import type {
 import { getPrimitiveParamSpec } from '../utils/primitiveRanges'
 import { buildDefaultTagValues, parseCodeParamTags, type CodeParamTag } from '../utils/codeParamTags'
 import { resolveProgramMeta } from '../utils/programLibraryFilter'
+import { matchesSemanticSearch } from '../utils/semanticSearch'
 import VisioSchematics from './VisioSchematics.vue'
 import VictimCodeCfgDrawer from './VictimCodeCfgDrawer.vue'
 
@@ -368,11 +369,11 @@ const filteredRealPrograms = computed(() => {
     return vb - va
   })
   if (!kw) return list
-  return list.filter((p) =>
-    `${p.name} ${p.category} ${p.prog_type || ''} ${(p.shared_resources || []).join(' ')}`
-      .toLowerCase()
-      .includes(kw),
-  )
+  return list.filter((p) => {
+    const meta = resolveProgramMeta(p)
+    const primaryHay = `${p.name} ${p.key} ${p.category} ${meta.progType} ${meta.author} ${meta.sharedResources.join(' ')} ${p.sensitivity_tags || ''}`
+    return matchesSemanticSearch(primaryHay, kw) || (p.description || '').toLowerCase().includes(kw)
+  })
 })
 
 function progVisualKind(key: string): string {
@@ -459,11 +460,14 @@ const SYNTHETIC_VICTIM_PROBES: SyntheticVictimItem[] = [
 const filteredSyntheticPrograms = computed(() => {
   const kw = victimSearch.value.trim().toLowerCase()
   if (!kw) return SYNTHETIC_VICTIM_PROBES
-  return SYNTHETIC_VICTIM_PROBES.filter((pb) =>
-    `${pb.name} ${pb.key} ${pb.badge} ${pb.desc} ${pb.resources.join(' ')} 合成`
-      .toLowerCase()
-      .includes(kw),
-  )
+  return SYNTHETIC_VICTIM_PROBES.filter((pb) => {
+    const primaryHay = `${pb.name} ${pb.key} ${pb.resources.join(' ')} 合成`
+    return (
+      matchesSemanticSearch(primaryHay, kw) ||
+      pb.badge.toLowerCase().includes(kw) ||
+      pb.desc.toLowerCase().includes(kw)
+    )
+  })
 })
 
 function syntheticDefaultSpec(primKey: string) {

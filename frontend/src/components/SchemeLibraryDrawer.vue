@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useUserStore } from '../store'
+import { matchesSemanticSearch } from '../utils/semanticSearch'
 import {
   authApi,
   contentionApi,
@@ -123,11 +124,10 @@ const filteredSchemes = computed(() => {
       sc.owner_name,
       sc.owner_username,
       sc.summary_line,
+      ...(sc.channels || []),
       ...sc.tags,
-    ]
-      .join(' ')
-      .toLowerCase()
-    return hay.includes(kw)
+    ].join(' ')
+    return matchesSemanticSearch(hay, kw)
   })
 })
 

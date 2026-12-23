@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import PmuResourceDiagram from './PmuResourceDiagram.vue'
 import MulticoreTimingViewer from './MulticoreTimingViewer.vue'
 import { contentionApi, type PaperAnalysisPayload } from '../api/client'
@@ -21,25 +22,78 @@ const copyToast = ref('')
 const showExportDrawer = ref(false)
 const exportTab = ref<'latex' | 'markdown'>('latex')
 
-type PaLayerKey = 'wcet_timing' | 'channel_coupling' | 'steady_ecdf' | 'pmu_attribution' | 'mechanisms'
-const paLayer = ref<PaLayerKey>('wcet_timing')
+type PaLayerKey = 'wcet_timing' | 'pmu_attribution' | 'channel_coupling' | 'steady_ecdf' | 'mechanisms'
+const route = useRoute()
+const router = useRouter()
+
+function resolveLayerFromQuery(q: unknown): PaLayerKey {
+  if (
+    q === 'wcet_timing' ||
+    q === 'pmu_attribution' ||
+    q === 'channel_coupling' ||
+    q === 'steady_ecdf' ||
+    q === 'mechanisms'
+  ) {
+    return q
+  }
+  return 'wcet_timing'
+}
+
+const paLayer = ref<PaLayerKey>(resolveLayerFromQuery(route.query.layer))
 const pinnedPaLayers = ref<PaLayerKey[]>([])
 const couplingSubTab = ref<'duty_curve' | 'single_ch' | 'synergy_eta'>('duty_curve')
 const mechSubTab = ref<'overview' | 'sweet_spot'>('overview')
+const pmuSubTab = ref<'pmu_topo' | 'hem_table'>('pmu_topo')
+
+watch(
+  () => route.query.layer,
+  (ql) => {
+    const next = resolveLayerFromQuery(ql)
+    if (paLayer.value !== next) paLayer.value = next
+  },
+)
+
+function selectPaLayer(k: PaLayerKey) {
+  paLayer.value = k
+  if (route.path === '/contention' && route.query.tab === 'analytics' && route.query.layer !== k) {
+    router.replace({
+      path: '/contention',
+      query: { ...route.query, tab: 'analytics', layer: k },
+    })
+  }
+}
+
+const panelHeaderTitle = computed(() => {
+  if (paLayer.value === 'pmu_attribution') {
+    return 'PMU 硬件性能计数器、事件速率 (HEM) 与共享存储瓶颈归因'
+  }
+  if (paLayer.value === 'channel_coupling') {
+    return '多核干扰通道占空比步进响应与多通道耦合协同分析 (η)'
+  }
+  if (paLayer.value === 'steady_ecdf') {
+    return '经验累积分布 (ECDF) 与 Bootstrap 95% 置信区间稳态检验'
+  }
+  if (paLayer.value === 'mechanisms') {
+    return '多类最坏干扰搜索机制指标与减速敏感区间对比'
+  }
+  return '实时任务耗时分布、实测最坏耗时 (WCET) 与截止时限分析'
+})
 
 const availablePaLayers = computed<Array<{ key: PaLayerKey; label: string; tip: string }>>(() => {
   const list: Array<{ key: PaLayerKey; label: string; tip: string }> = [
-    { key: 'wcet_timing', label: '实时 WCET 与时序', tip: '单核 T_solo、并发 T_corun、实测 WCET_obs 上界与截止时限可调度性分析' },
-    { key: 'channel_coupling', label: '通道耦合与占空比', tip: '占空比步进响应曲线、单通道同构饱和增益与多通道耦合协同系数 η_synergy' },
-    { key: 'steady_ecdf', label: '稳态置信区间 ECDF', tip: 'Solo vs Co-Run 经验累积分布曲线与非参数 Bootstrap 95% 置信区间稳态检验' },
+    { key: 'wcet_timing', label: '耗时分布与 WCET', tip: '单核 T_solo、并发 T_corun、实测 WCET_obs 上界与截止时限可调度性分析' },
   ]
   if (payload.value?.pmu_topology) {
     list.push({
       key: 'pmu_attribution',
-      label: '共享资源 PMU 归因',
-      tip: '四核并发访问下 LLC / DRAM / 总线 / dTLB 共享资源使用程度与首交瓶颈路径',
+      label: 'PMU 性能计数与归因',
+      tip: 'Linux perf 硬件性能计数器对比、HEM 硬件事件停顿占比与共享存储争用路径',
     })
   }
+  list.push(
+    { key: 'channel_coupling', label: '通道耦合与占空比', tip: '占空比步进响应曲线、单通道同构饱和增益与多通道耦合协同系数 η_synergy' },
+    { key: 'steady_ecdf', label: '稳态置信区间 ECDF', tip: 'Solo vs Co-Run 经验累积分布曲线与非参数 Bootstrap 95% 置信区间稳态检验' },
+  )
   if (payload.value && payload.value.source !== 'live_board') {
     list.push({
       key: 'mechanisms',
@@ -407,7 +461,7 @@ function onPaDutyLeave() {
     <div class="pa-toolbar card">
       <div class="pat-left">
         <div>
-          <h3>实时任务 WCET 时序分布与多核微架构存储瓶颈归因</h3>
+          <h3>{{ panelHeaderTitle }}</h3>
           <p v-if="payload">
             目标微架构节点：<strong>{{ payload.board_title }}</strong>
             <span v-if="payload.source === 'live_board'" class="src-badge live_board">
@@ -500,7 +554,7 @@ function onPaDutyLeave() {
             class="pal-btn"
             :class="{ active: paLayer === ly.key }"
             :title="ly.tip"
-            @click="paLayer = ly.key"
+            @click="selectPaLayer(ly.key)"
           >
             {{ ly.label }}
           </button>
@@ -796,19 +850,77 @@ function onPaDutyLeave() {
         </div>
       </div>
 
-      <!-- ===== 层级 4：共享资源 PMU 归因 ===== -->
+      <!-- ===== 层级 4：PMU 性能计数与瓶颈归因 ===== -->
       <div
         v-if="(paLayer === 'pmu_attribution' || visiblePinnedPaLayers.includes('pmu_attribution')) && payload.pmu_topology"
         class="card"
       >
-        <div v-if="paLayer !== 'pmu_attribution'" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px">
-          <strong style="font-size: 12px; color: #1e293b">📌 {{ paLayerLabel('pmu_attribution') }}</strong>
-          <button type="button" class="pal-clear" @click="togglePinPaLayer('pmu_attribution')">✕ 取消固定</button>
+        <div class="pa-sub-bar">
+          <div class="pas-tabs">
+            <span class="pal-prefix">PMU 视图：</span>
+            <button type="button" :class="{ active: pmuSubTab === 'pmu_topo' }" @click="pmuSubTab = 'pmu_topo'">
+              PMU 计数器与争用路径
+            </button>
+            <button
+              v-if="payload.multicore_timing_profile?.hem_correlation?.authority_bars?.length"
+              type="button"
+              :class="{ active: pmuSubTab === 'hem_table' }"
+              @click="pmuSubTab = 'hem_table'"
+            >
+              硬件事件停顿归因表 (HEM)
+            </button>
+          </div>
+          <button
+            v-if="paLayer !== 'pmu_attribution'"
+            type="button"
+            class="pal-clear"
+            @click="togglePinPaLayer('pmu_attribution')"
+          >
+            ✕ 取消固定
+          </button>
         </div>
+
         <PmuResourceDiagram
+          v-if="pmuSubTab === 'pmu_topo'"
           :topology="payload.pmu_topology"
-          title="共享存储资源占用与争用通道路径图"
+          initial-view="pmu_bars"
+          title="PMU 硬件性能计数器对比与共享存储争用路径"
         />
+
+        <div v-else-if="payload.multicore_timing_profile?.hem_correlation">
+          <div class="sec-hd" style="margin-bottom: 8px">
+            <h4>
+              共享硬件资源监测通道 (HEM) 速率与停顿贡献归因 (R² = {{ payload.multicore_timing_profile.hem_correlation.regression.r_squared }})
+            </h4>
+          </div>
+          <table class="pmu-hem-tbl">
+            <thead>
+              <tr>
+                <th>硬件资源监测事件通道 (HEM)</th>
+                <th class="num">单核 Solo 速率</th>
+                <th class="num">后台干扰注入速率</th>
+                <th class="num">多核并发总速率</th>
+                <th style="width: 160px">停顿归因占比</th>
+                <th>包络状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="ab in payload.multicore_timing_profile.hem_correlation.authority_bars" :key="ab.channel_id">
+                <td><strong>{{ ab.channel_name }}</strong></td>
+                <td class="num">{{ ab.victim_solo_rate }} <small>{{ ab.unit }}</small></td>
+                <td class="num">{{ ab.stressor_injected_rate }} <small>{{ ab.unit }}</small></td>
+                <td class="num"><strong>{{ ab.combined_corun_rate }}</strong> <small>{{ ab.unit }}</small></td>
+                <td>
+                  <div class="sb-track" style="height: 12px; position: relative">
+                    <div class="sb-fill actual" :style="{ width: `${Math.min(100, ab.contribution_pct * 2)}%` }"></div>
+                  </div>
+                  <small style="font-family: Consolas, monospace; font-weight: 700">{{ ab.contribution_pct }}%</small>
+                </td>
+                <td><code>{{ ab.status }}</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <!-- ===== 层级 5：仅参考集模式下展示的多类争用调参机制对比 ===== -->
@@ -1027,6 +1139,10 @@ function onPaDutyLeave() {
 }
 .ss-kpis.four-inline { grid-template-columns: repeat(4, 1fr); }
 @media (max-width: 1080px) { .ss-kpis.four-inline { grid-template-columns: repeat(2, 1fr); } }
+.pmu-hem-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+.pmu-hem-tbl th, .pmu-hem-tbl td { border-bottom: 1px solid #e2e8f0; padding: 7px 10px; text-align: left; }
+.pmu-hem-tbl thead th { background: #f1f5f9; font-weight: 700; color: #1e293b; }
+.pmu-hem-tbl .num { text-align: right; font-family: 'Consolas', monospace; }
 .pa-folds-stack { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .fw-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .fw-card { border-top: 3px solid #1e3a5f; display: flex; flex-direction: column; gap: 8px; padding: 13px 14px; }

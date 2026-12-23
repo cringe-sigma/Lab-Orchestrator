@@ -143,7 +143,7 @@ watch(studioTab, (tab) => {
   if (tab !== curQ) {
     router.replace({
       path: '/contention',
-      query: tab === 'manual' ? {} : { tab },
+      query: tab === 'manual' ? {} : tab === 'analytics' && route.query.layer ? { tab, layer: String(route.query.layer) } : { tab },
     })
   }
 })
@@ -5132,7 +5132,11 @@ function exportSelectedCsv() {
         </button>
       </nav>
       <div v-else class="dpt-subtab-badge">
-        <strong>{{ SUB_TAB_DISPLAY_TITLE[studioTab] }}</strong>
+        <strong>{{
+          studioTab === 'analytics' && route.query.layer === 'pmu_attribution'
+            ? 'PMU 性能计数与归因'
+            : SUB_TAB_DISPLAY_TITLE[studioTab]
+        }}</strong>
       </div>
 
       <div class="dpt-right">

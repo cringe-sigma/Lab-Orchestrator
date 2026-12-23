@@ -1,3 +1,5 @@
+import { matchesSemanticSearch } from './semanticSearch'
+
 /**
  * 嵌入式实时系统与计算机体系结构专业术语词典
  * 聚焦本平台两大核心研究领域：
@@ -136,7 +138,7 @@ export const CS_GLOSSARY: GlossaryEntry[] = [
     term: '组相联共享末级缓存（Set-Associative Shared LLC）',
     en: 'Shared Last-Level Cache (L2/L3)',
     category: '计算机体系结构',
-    aliases: ['llc', 'c_llc', '末级缓存', '共享缓存', '组相联', 'set-associative', 'l2缓存', 'shared llc'],
+    aliases: ['llc', 'c_llc', 'cache', '缓存', '末级缓存', '共享缓存', '组相联', 'set-associative', 'l2缓存', 'l3缓存', 'shared llc'],
     plainDef: '多核 SoC 上所有核心共享的最后一级片上高速缓存（如树莓派 4B Cortex-A72 为 1024 KiB、16 路组相联统一 L2 缓存；每核私有 L1I 48KiB / L1D 32KiB）。',
     labNote: '不同核心访问映射到同一缓存组（Cache Set）的数据时会发生组相联冲突驱逐（Eviction），迫使被测核热数据被踢出片上缓存。',
   },
@@ -503,6 +505,10 @@ export function matchGlossaryEntry(rawText: string): GlossaryEntry | null {
       ) {
         return item
       }
+    }
+    for (const item of CS_GLOSSARY) {
+      const hay = `${item.term} ${item.en} ${item.aliases.join(' ')}`
+      if (matchesSemanticSearch(hay, q)) return item
     }
   }
   return null

@@ -2,13 +2,15 @@
 import { computed, ref } from 'vue'
 import type { PmuResourceTopology, PmuResourceNode } from '../api/client'
 
+type PmuViewKey = 'arch' | 'tx_tree' | 'pmu_bars'
+
 const props = defineProps<{
   topology: PmuResourceTopology
   title?: string
+  initialView?: PmuViewKey
 }>()
 
-type PmuViewKey = 'arch' | 'tx_tree' | 'pmu_bars'
-const activePmuView = ref<PmuViewKey>('arch')
+const activePmuView = ref<PmuViewKey>(props.initialView || 'arch')
 const pinnedPmuViews = ref<PmuViewKey[]>([])
 
 const PMU_VIEW_TABS: Array<{ key: PmuViewKey; label: string; tip: string }> = [

@@ -10,6 +10,7 @@ import {
   type GlossaryEntry,
   type PageGlossaryHit,
 } from '../utils/csGlossary'
+import { matchesSemanticSearch } from '../utils/semanticSearch'
 
 const props = defineProps<{
   open: boolean
@@ -47,23 +48,36 @@ function refreshPageScan() {
   pageHits.value = scanCurrentPageGlossary()
 }
 
+function glossaryMatchScore(item: GlossaryEntry, q: string): number {
+  if (activeCat.value !== '全部' && item.category !== activeCat.value) return 0
+  if (!q) return 1
+  const headHay = [item.term, item.en, ...item.aliases].join(' ')
+  if (matchesSemanticSearch(headHay, q)) return 2
+  const bodyHay = `${item.plainDef} ${item.labNote}`.toLowerCase()
+  const literalHit = q
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((tk) => bodyHay.includes(tk))
+  return literalHit ? 1 : 0
+}
+
 function matchesSearchAndCat(item: GlossaryEntry, q: string): boolean {
-  if (activeCat.value !== '全部' && item.category !== activeCat.value) return false
-  if (!q) return true
-  const hay = [item.term, item.en, item.plainDef, item.labNote, ...item.aliases]
-    .join(' ')
-    .toLowerCase()
-  return hay.includes(q)
+  return glossaryMatchScore(item, q) > 0
 }
 
 const filteredEntries = computed<GlossaryEntry[]>(() => {
   const q = searchQuery.value.trim().toLowerCase()
   if (scopeMode.value === 'page') {
-    return pageHits.value
+    const onPage = pageHits.value
       .map((h) => h.entry)
       .filter((item) => matchesSearchAndCat(item, q))
+    if (!q) return onPage
+    const seen = new Set(onPage.map((e) => e.id))
+    const extraGlobal = CS_GLOSSARY.filter((item) => !seen.has(item.id) && glossaryMatchScore(item, q) >= 2)
+    return [...onPage, ...extraGlobal].sort((a, b) => glossaryMatchScore(b, q) - glossaryMatchScore(a, q))
   }
-  return CS_GLOSSARY.filter((item) => matchesSearchAndCat(item, q))
+  const matched = CS_GLOSSARY.filter((item) => matchesSearchAndCat(item, q))
+  return q ? [...matched].sort((a, b) => glossaryMatchScore(b, q) - glossaryMatchScore(a, q)) : matched
 })
 
 const globalMatchCountWhenPageEmpty = computed(() => {

@@ -505,6 +505,39 @@ const activeSavedCoreCount = computed(() => props.savedCores.filter((c) => c.ena
         <circle cx="206" cy="24" r="5" class="vf-dot-on" />
       </g>
 
+      <g v-else-if="variant === 'pmu'">
+        <!-- 4 核 -> 共享 LLC / 总线 PMU 硬件计数器仪表条 -->
+        <g v-for="c in 4" :key="'pc' + c" :transform="`translate(${22 + (c - 1) * 34}, 15)`">
+          <rect width="28" height="18" rx="3" :class="c === 1 ? 'vf-node-solid' : 'vf-node-tint'" />
+          <text x="14" y="12.5" text-anchor="middle" :class="c === 1 ? 'vf-sub-inv' : 'vf-sub-accent'">C{{ c - 1 }}</text>
+          <line x1="14" y1="18" x2="14" y2="30" class="vf-edge-thin" />
+        </g>
+        <rect x="22" y="30" width="130" height="20" rx="4" class="vf-node" />
+        <text x="87" y="43.5" text-anchor="middle" class="vf-sub-accent">LLC / BUS / dTLB</text>
+        <rect x="22" y="57" width="130" height="21" rx="4" class="vf-node-tint" />
+        <text x="32" y="71" class="vf-sub-muted">PMU Miss</text>
+        <rect x="82" y="64" width="60" height="7" rx="3.5" class="vf-dot-off" />
+        <rect x="82" y="64" width="46" height="7" rx="3.5" class="vf-dot-inv" />
+        <rect x="164" y="22" width="70" height="54" rx="5" class="vf-node-solid" />
+        <text x="199" y="44" text-anchor="middle" class="vf-title-inv">PMU 计数</text>
+        <text x="199" y="60" text-anchor="middle" class="vf-sub-inv">瓶颈归因</text>
+      </g>
+
+      <g v-else-if="variant === 'multiboard'">
+        <!-- 三板流水线 S1 -> S2 -> S3 -> E2E 时限 -->
+        <rect x="16" y="28" width="58" height="40" rx="5" class="vf-node" />
+        <text x="45" y="46" text-anchor="middle" class="vf-title">节点 S1</text>
+        <text x="45" y="60" text-anchor="middle" class="vf-sub-muted">感知滤波</text>
+        <line x1="76" y1="48" x2="94" y2="48" class="vf-edge" :marker-end="`url(#${uid}-arr)`" />
+        <rect x="97" y="28" width="62" height="40" rx="5" class="vf-node-tint" />
+        <text x="128" y="46" text-anchor="middle" class="vf-title-accent">节点 S2</text>
+        <text x="128" y="60" text-anchor="middle" class="vf-sub-muted">配准定位</text>
+        <line x1="161" y1="48" x2="179" y2="48" class="vf-edge" :marker-end="`url(#${uid}-arr)`" />
+        <rect x="182" y="28" width="58" height="40" rx="5" class="vf-node-solid" />
+        <text x="211" y="46" text-anchor="middle" class="vf-title-inv">节点 S3</text>
+        <text x="211" y="60" text-anchor="middle" class="vf-sub-inv">规划控制</text>
+      </g>
+
       <g v-else>
         <line x1="28" y1="76" x2="228" y2="76" class="vf-edge-thin" />
         <path d="M 42 76 Q 58 26, 74 76" class="vf-curve-tint" />

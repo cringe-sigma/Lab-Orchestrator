@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import MultiChartGallery from './MultiChartGallery.vue'
+import { matchesSemanticSearch } from '../utils/semanticSearch'
 import {
   contentionApi,
   type DataLedgerRow,
@@ -220,8 +221,8 @@ const filteredRows = computed<DataLedgerRow[]>(() => {
     }
 
     if (kw) {
-      const hay = `${r.program_name} ${r.config_label} ${r.core_summary} ${r.dataset_group} ${r.note} ${r.source_title}`.toLowerCase()
-      if (!hay.includes(kw)) return false
+      const hay = `${r.program_name} ${r.config_label} ${r.core_summary} ${r.dominant_channel || ''} ${r.dataset_group} ${r.note} ${r.source_title}`
+      if (!matchesSemanticSearch(hay, kw)) return false
     }
     return true
   })

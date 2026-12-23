@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useUserStore } from '../store'
+import { matchesSemanticSearch } from '../utils/semanticSearch'
 import {
   VIDEO_CHAPTERS_16,
   FULL_12STAGE_EXPERIMENT,
@@ -57,16 +58,14 @@ function matchesModule(m: ManualModuleSpec, q: string): boolean {
     m.keyNote,
     ...m.workflowSteps,
     ...m.controls.flatMap((c) => [c.name, c.locationAndTrigger, c.optionsOrRange, c.effectAndFeedback]),
-  ]
-    .join(' ')
-    .toLowerCase()
-  return hay.includes(q)
+  ].join(' ')
+  return matchesSemanticSearch(hay, q)
 }
 
 function controlRowHit(c: { name: string; locationAndTrigger: string; optionsOrRange: string; effectAndFeedback: string }): boolean {
   const q = controlQuery.value.trim().toLowerCase()
   if (!q) return false
-  return [c.name, c.locationAndTrigger, c.optionsOrRange, c.effectAndFeedback].join(' ').toLowerCase().includes(q)
+  return matchesSemanticSearch([c.name, c.locationAndTrigger, c.optionsOrRange, c.effectAndFeedback].join(' '), q)
 }
 
 const filteredModules = computed(() => {

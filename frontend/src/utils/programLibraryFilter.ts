@@ -1,5 +1,6 @@
 import type { CProgramCompatIssue, CProgramLibraryItem } from '../api/client'
 import { parseCodeParamTags } from './codeParamTags'
+import { matchesSemanticSearch } from './semanticSearch'
 
 export const SHARED_RESOURCE_OPTIONS = [
   'Shared LLC',
@@ -160,7 +161,7 @@ export function filterAndSortPrograms(
 
     if (qTokens.length > 0) {
       const issueWords = (p.compat?.issues || []).map((i) => `${i.short_tag} ${i.category} ${i.code}`).join(' ')
-      const haystack = [
+      const primaryHaystack = [
         p.name,
         p.key,
         p.category,
@@ -174,7 +175,6 @@ export function filterAndSortPrograms(
         ...meta.sharedResources,
         ...meta.extraTags,
         p.sensitivity_tags,
-        p.description,
         `${p.working_set_kb}kib`,
         `${p.working_set_kb}kb`,
         `${p.working_set_kb}k`,
@@ -183,13 +183,11 @@ export function filterAndSortPrograms(
         p.compat?.tier_label || '',
         p.compat?.llc_fit_tag || '',
         issueWords,
-      ]
-        .join(' ')
-        .toLowerCase()
+      ].join(' ')
 
-      for (const tk of qTokens) {
-        if (!haystack.includes(tk)) return false
-      }
+      const rawQ = (criteria.query || '').trim().toLowerCase()
+      const descLiteralMatch = qTokens.every((tk) => (p.description || '').toLowerCase().includes(tk))
+      if (!matchesSemanticSearch(primaryHaystack, rawQ) && !descLiteralMatch) return false
     }
     return true
   })

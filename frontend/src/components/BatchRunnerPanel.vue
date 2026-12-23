@@ -6,6 +6,7 @@ import MultiChartGallery from './MultiChartGallery.vue'
 import BoardCompatGuideBar from './BoardCompatGuideBar.vue'
 import { getPrimitiveParamSpec } from '../utils/primitiveRanges'
 import { buildDefaultTagValues, parseCodeParamTags } from '../utils/codeParamTags'
+import { matchesSemanticSearch } from '../utils/semanticSearch'
 import {
   SHARED_RESOURCE_OPTIONS,
   filterAndSortPrograms,
@@ -965,11 +966,8 @@ const filteredFlatRows = computed(() => {
   let rows = [...(activeBatchJob.value?.result?.flat_rows || [])]
   const kw = tableFilter.value.trim().toLowerCase()
   if (kw) {
-    rows = rows.filter(
-      (r) =>
-        r.prog_name.toLowerCase().includes(kw) ||
-        r.cfg_label.toLowerCase().includes(kw) ||
-        r.cfg_tag.toLowerCase().includes(kw),
+    rows = rows.filter((r) =>
+      matchesSemanticSearch(`${r.prog_name} ${r.cfg_label} ${r.cfg_tag}`, kw),
     )
   }
   if (flatQuickSlice.value === 'OVERRUN') {

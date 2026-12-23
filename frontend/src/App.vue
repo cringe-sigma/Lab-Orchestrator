@@ -211,7 +211,7 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
       },
       {
         id: 'topology',
-        label: '共享存储拓扑',
+        label: '共享存储拓扑与 PMU',
         to: { path: '/contention', query: { view: 'topology' } },
         match: () => route.path === '/contention' && route.query.view === 'topology',
       },
@@ -227,8 +227,8 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
     id: 'results',
     label: '结果与多板',
     icon: 'chart',
-    to: { path: '/contention', query: { tab: 'analytics' } },
-    summary: '耗时分布与 WCET、历史测试数据图表与多板协同流水线',
+    to: { path: '/contention', query: { tab: 'analytics', layer: 'wcet_timing' } },
+    summary: '耗时分布与 WCET、PMU 硬件性能计数与瓶颈归因、历史数据图表与多板协同测试',
     match: () =>
       route.path === '/contention' &&
       ['analytics', 'workbook', 'multiboard'].includes(String(route.query.tab || '')),
@@ -236,8 +236,20 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
       {
         id: 'analytics',
         label: '耗时分布与 WCET',
-        to: { path: '/contention', query: { tab: 'analytics' } },
-        match: () => route.path === '/contention' && route.query.tab === 'analytics',
+        to: { path: '/contention', query: { tab: 'analytics', layer: 'wcet_timing' } },
+        match: () =>
+          route.path === '/contention' &&
+          route.query.tab === 'analytics' &&
+          route.query.layer !== 'pmu_attribution',
+      },
+      {
+        id: 'pmu_analytics',
+        label: 'PMU 性能计数与归因',
+        to: { path: '/contention', query: { tab: 'analytics', layer: 'pmu_attribution' } },
+        match: () =>
+          route.path === '/contention' &&
+          route.query.tab === 'analytics' &&
+          route.query.layer === 'pmu_attribution',
       },
       {
         id: 'workbook',

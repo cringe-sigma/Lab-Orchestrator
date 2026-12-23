@@ -47,9 +47,23 @@ const visualEntryCards = [
   {
     key: 'analytics',
     title: '耗时分布与 WCET',
-    tag: '时限与 PMU',
-    desc: '查看执行时间分布曲线、最坏耗时与硬件性能计数',
-    to: { path: '/contention', query: { tab: 'analytics' } },
+    tag: '实时时限与分位',
+    desc: '查看单核/并发执行时间分布、实测最坏耗时 WCET 与截止时限余量',
+    to: { path: '/contention', query: { tab: 'analytics', layer: 'wcet_timing' } },
+  },
+  {
+    key: 'pmu',
+    title: 'PMU 性能计数与归因',
+    tag: '硬件事件与争用瓶颈',
+    desc: '查看 Linux perf PMU 硬件性能计数器、事件速率归因与共享存储争用路径',
+    to: { path: '/contention', query: { tab: 'analytics', layer: 'pmu_attribution' } },
+  },
+  {
+    key: 'multiboard',
+    title: '多板协同测试',
+    tag: '分布式因果链',
+    desc: '激光 SLAM 与车载舱驾多板流水线端到端实时时限评估',
+    to: { path: '/contention', query: { tab: 'multiboard' } },
   },
 ]
 
