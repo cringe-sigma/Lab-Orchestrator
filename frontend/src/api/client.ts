@@ -1459,6 +1459,14 @@ export interface PaperAnalysisPayload {
   }
   slow_and_steady: SlowAndSteadyStats
   pmu_topology?: PmuResourceTopology
+  pmu_runs_history?: Array<{
+    run_id: number
+    run_name: string
+    slowdown_ratio: number
+    solo_mean_ms: number
+    corun_mean_ms: number
+    topology: PmuResourceTopology
+  }>
   multicore_timing_profile?: MulticoreTimingProfile
   duty_response_curve: Array<{
     duty_pct: number

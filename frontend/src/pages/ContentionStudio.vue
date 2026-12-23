@@ -8,6 +8,7 @@ const DataWorkbookPanel = defineAsyncComponent(() => import('../components/DataW
 const MultiChartGallery = defineAsyncComponent(() => import('../components/MultiChartGallery.vue'))
 const PaperAnalyticsPanel = defineAsyncComponent(() => import('../components/PaperAnalyticsPanel.vue'))
 import PmuResourceDiagram from '../components/PmuResourceDiagram.vue'
+import PmuCounterChartsPanel from '../components/PmuCounterChartsPanel.vue'
 const InterferenceCodeVisualizer = defineAsyncComponent(() => import('../components/InterferenceCodeVisualizer.vue'))
 import HighlightedCodePane from '../components/HighlightedCodePane.vue'
 import CodeParamTagsBar from '../components/CodeParamTagsBar.vue'
@@ -6097,10 +6098,10 @@ function exportSelectedCsv() {
                     type="button"
                     class="stt-chip-btn"
                     :class="{ active: topoLayer === 'pmu_table' }"
-                    title="PMU 硬件性能计数器单核 Solo 基线与多核并发使用程度三线表"
+                    title="查看 PMU 硬件性能计数器归一化倍率柱图、对数计数值柱图、派生指标双轨图、雷达图与三线表"
                     @click="topoLayer = 'pmu_table'"
                   >
-                    PMU 性能计数器表
+                    PMU 性能计数图表
                   </button>
                   <button
                     type="button"
@@ -6502,57 +6503,21 @@ function exportSelectedCsv() {
               />
             </div>
 
-            <!-- 层级 C：PMU 硬件性能计数器 Solo vs 并发对比三线表 -->
+            <!-- 层级 C：PMU 硬件性能计数器图表与对比三线表 -->
             <div
               v-if="topoLayer === 'pmu_table' || visiblePinnedTopoLayers.includes('pmu_table')"
               class="sl-topo-layer-block"
               :class="{ 'is-pinned-dock': topoLayer !== 'pmu_table' }"
             >
               <div v-if="topoLayer !== 'pmu_table'" class="sl-topo-pin-banner">
-                <strong>📌 PMU 性能计数器表</strong>
+                <strong>📌 PMU 性能计数器</strong>
                 <div>
                   <button type="button" class="sl-link-btn" @click="topoLayer = 'pmu_table'">设为主视图</button>
                   <span class="sct-dot">·</span>
                   <button type="button" class="sl-link-btn muted" @click="togglePinTopoLayer('pmu_table')">✕ 取消固定</button>
                 </div>
               </div>
-              <table class="sl-clean-table pmu-summary-tbl">
-                <thead>
-                  <tr>
-                    <th>性能计数器指标 (PMU Event)</th>
-                    <th>关联存储组件</th>
-                    <th class="num" style="width: 96px">单核 Solo</th>
-                    <th class="num" style="width: 96px">多核并发</th>
-                    <th class="num" style="width: 96px">变化幅度</th>
-                    <th style="width: 210px">组件使用程度</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="row in activePmuTopology.pmu_table" :key="row.event">
-                    <td><strong>{{ row.event }}</strong></td>
-                    <td class="muted-cell">{{ row.target_component }}</td>
-                    <td class="num">{{ row.solo }}</td>
-                    <td class="num"><strong>{{ row.corun }}</strong></td>
-                    <td class="num" :class="row.usage_pct >= 60 ? 'accent' : ''">
-                      {{ row.delta_pct >= 0 ? '+' : '' }}{{ row.delta_pct }}%
-                    </td>
-                    <td>
-                      <div class="stm-meter-cell">
-                        <div class="smz-line stm-bar">
-                          <div
-                            class="smz-fill"
-                            :class="tierOfUsagePct(row.usage_pct).level"
-                            :style="{ width: `${Math.min(100, row.usage_pct)}%` }"
-                          ></div>
-                        </div>
-                        <span class="str-tier-badge" :class="tierOfUsagePct(row.usage_pct).level">
-                          {{ row.usage_pct }}% {{ tierOfUsagePct(row.usage_pct).levelText.slice(0, 2) }}
-                        </span>
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+              <PmuCounterChartsPanel :topology="activePmuTopology" compact />
             </div>
           </div>
         </div>

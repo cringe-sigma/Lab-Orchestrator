@@ -993,6 +993,7 @@ async def get_multi_paper_analysis(
     latest_ovh_ms: float = 0.14
     latest_interferers: list[dict[str, Any]] = []
     latest_run_name = ""
+    pmu_runs_history: list[dict[str, Any]] = []
 
     for r in completed_runs:
         try:
@@ -1013,7 +1014,7 @@ async def get_multi_paper_analysis(
             latest_ovh_ms = float(summ.get("overhead_mean_ms") or 0.14)
             latest_interferers = cfg.get("interferers") or []
         run_has_hw_pmu = bool(summ.get("pmu_events") and summ["pmu_events"].get("instructions", 0) > 0)
-        if latest_pmu_topo is None or (run_has_hw_pmu and latest_pmu_topo.get("pmu_mode") != "hardware_perf"):
+        if run_has_hw_pmu or latest_pmu_topo is None:
             cand_topo = compute_pmu_resource_topology(
                 interferers=cfg.get("interferers") or [],
                 victim_kind=(cfg.get("victim") or {}).get("kind", "sliding_window_2d"),
@@ -1026,7 +1027,19 @@ async def get_multi_paper_analysis(
             )
             cand_topo["source_run_id"] = r.id
             cand_topo["source_run_name"] = r.name
-            latest_pmu_topo = cand_topo
+            if run_has_hw_pmu:
+                pmu_runs_history.append(
+                    {
+                        "run_id": r.id,
+                        "run_name": r.name,
+                        "slowdown_ratio": float(summ.get("slowdown_ratio", 1.0)),
+                        "solo_mean_ms": float(summ.get("solo_mean_ms", 0.0)),
+                        "corun_mean_ms": float(summ.get("corun_mean_ms", 0.0)),
+                        "topology": cand_topo,
+                    }
+                )
+            if latest_pmu_topo is None or (run_has_hw_pmu and latest_pmu_topo.get("pmu_mode") != "hardware_perf"):
+                latest_pmu_topo = cand_topo
         corun_vals = [float(pt.get("corun_ms", 0.0)) for pt in rds if pt.get("corun_ms") is not None]
         live_records.append(
             {
@@ -1099,6 +1112,7 @@ async def get_multi_paper_analysis(
                 "tim_coupling": {"single_channels": [], "combined_synergy": [], "amc20193_evidence_rows": []},
                 "slow_and_steady": None,
                 "pmu_topology": None,
+                "pmu_runs_history": [],
                 "multicore_timing_profile": None,
                 "duty_response_curve": [],
                 "framework_comparison": [],
@@ -1116,6 +1130,7 @@ async def get_multi_paper_analysis(
         base_payload["slow_and_steady_run_name"] = latest_run_name
     if latest_pmu_topo:
         base_payload["pmu_topology"] = latest_pmu_topo
+    base_payload["pmu_runs_history"] = pmu_runs_history
     base_payload["multicore_timing_profile"] = build_multicore_timing_profile(
         solo_base_ms=latest_solo_ms,
         overhead_ms=latest_ovh_ms,

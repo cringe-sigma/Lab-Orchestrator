@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import MulticoreTimingViewer from './MulticoreTimingViewer.vue'
+import PmuCounterChartsPanel from './PmuCounterChartsPanel.vue'
 import { contentionApi, type PaperAnalysisPayload } from '../api/client'
 
 const props = defineProps<{
@@ -42,7 +43,6 @@ const paLayer = ref<PaLayerKey>(resolveLayerFromQuery(route.query.layer))
 const pinnedPaLayers = ref<PaLayerKey[]>([])
 const couplingSubTab = ref<'duty_curve' | 'single_ch' | 'synergy_eta'>('duty_curve')
 const mechSubTab = ref<'overview' | 'sweet_spot'>('overview')
-const pmuSubTab = ref<'raw_counts' | 'derived_ratios'>('raw_counts')
 
 watch(
   () => route.query.layer,
@@ -849,159 +849,26 @@ function onPaDutyLeave() {
         </div>
       </div>
 
-      <!-- ===== 层级 4：纯粹 PMU 硬件性能计数（perf 原始事件计数值 + 算术派生比例） ===== -->
+      <!-- ===== 层级 4：纯粹 PMU 硬件性能计数（多类可切换图表 + 明细三线表） ===== -->
       <div
         v-if="(paLayer === 'pmu_attribution' || visiblePinnedPaLayers.includes('pmu_attribution')) && payload.pmu_topology"
         class="card"
       >
-        <div class="pa-sub-bar">
-          <div class="pas-tabs">
-            <span class="pal-prefix">计数视图：</span>
-            <button
-              type="button"
-              :class="{ active: pmuSubTab === 'raw_counts' }"
-              @click="pmuSubTab = 'raw_counts'"
-            >
-              perf 原始事件计数值 ({{ payload.pmu_topology.raw_pmu_rows?.length || 0 }})
-            </button>
-            <button
-              type="button"
-              :class="{ active: pmuSubTab === 'derived_ratios' }"
-              @click="pmuSubTab = 'derived_ratios'"
-            >
-              算术派生比例 (CPI / 缺失率 / MPKI)
-            </button>
-          </div>
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-            <span
-              class="pmu-src-pill"
-              :class="payload.pmu_topology.pmu_mode === 'hardware_perf' ? 'ok' : 'warn'"
-            >
-              {{
-                payload.pmu_topology.pmu_mode === 'hardware_perf'
-                  ? '✓ 实板 Linux perf 硬件寄存器计数'
-                  : '未开启 perf 硬件采集（仅参考值）'
-              }}
-            </span>
-            <small v-if="payload.pmu_topology.source_run_name" style="color: #526071; font-size: 11.5px">
-              记录：{{ payload.pmu_topology.source_run_name }}
-            </small>
-            <button
-              v-if="paLayer !== 'pmu_attribution'"
-              type="button"
-              class="pal-clear"
-              @click="togglePinPaLayer('pmu_attribution')"
-            >
-              ✕ 取消固定
-            </button>
-          </div>
-        </div>
-
-        <!-- 子视图 1：Linux perf 原始硬件事件整数计数值表 -->
-        <div v-if="pmuSubTab === 'raw_counts'">
-          <div
-            v-if="payload.pmu_topology.raw_pmu_rows && payload.pmu_topology.raw_pmu_rows.length > 0"
+        <div v-if="paLayer !== 'pmu_attribution'" class="pa-sub-bar">
+          <strong>📌 PMU 性能计数</strong>
+          <button
+            type="button"
+            class="pal-clear"
+            @click="togglePinPaLayer('pmu_attribution')"
           >
-            <table class="pmu-hem-tbl">
-              <thead>
-                <tr>
-                  <th>perf 事件标识符</th>
-                  <th>计数器说明</th>
-                  <th class="num">单核 Solo 计数值</th>
-                  <th class="num">多核并发计数值</th>
-                  <th class="num">差值 (ΔCount)</th>
-                  <th class="num">相对增减 (Δ%)</th>
-                  <th style="width: 155px">Solo vs 并发计数条</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="rw in payload.pmu_topology.raw_pmu_rows" :key="rw.event_key">
-                  <td><code>{{ rw.event_key }}</code></td>
-                  <td><strong>{{ rw.label }}</strong></td>
-                  <td class="num">{{ rw.solo_count.toLocaleString() }}</td>
-                  <td class="num"><strong>{{ rw.corun_count.toLocaleString() }}</strong></td>
-                  <td class="num">
-                    {{ rw.delta_count >= 0 ? '+' : '' }}{{ rw.delta_count.toLocaleString() }}
-                  </td>
-                  <td class="num">
-                    <strong :style="{ color: rw.delta_pct > 15 ? '#8c3727' : '#1e293b' }">
-                      {{ rw.delta_pct >= 0 ? '+' : '' }}{{ rw.delta_pct }}%
-                    </strong>
-                  </td>
-                  <td>
-                    <div class="pmu-dual-mini">
-                      <div
-                        class="pdm-bar solo"
-                        :style="{
-                          width: `${Math.max(3, Math.round((rw.solo_count / Math.max(1, rw.solo_count, rw.corun_count)) * 100))}%`,
-                        }"
-                        :title="`Solo: ${rw.solo_count.toLocaleString()}`"
-                      ></div>
-                      <div
-                        class="pdm-bar corun"
-                        :style="{
-                          width: `${Math.max(3, Math.round((rw.corun_count / Math.max(1, rw.solo_count, rw.corun_count)) * 100))}%`,
-                        }"
-                        :title="`并发: ${rw.corun_count.toLocaleString()}`"
-                      ></div>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div v-else class="empty-note">
-            当前开发板历史记录尚未采集 <code>perf stat</code> 原始硬件计数值。请在多核干扰实验台顶栏勾选
-            <strong>☑ PMU</strong> 后点击「下发实测」，平台将在主计时结束后独立运行
-            <code>perf stat -e cycles,instructions,cache-references,cache-misses,bus-cycles,dTLB-load-misses</code>
-            记录真实计数值；也可点击上方「算术派生比例」查看派生指标。
-          </div>
+            ✕ 取消固定
+          </button>
         </div>
 
-        <!-- 子视图 2：由原始计数值直接做除法得到的算术派生比例表 -->
-        <div v-else>
-          <table class="pmu-hem-tbl">
-            <thead>
-              <tr>
-                <th>派生计数指标与计算公式</th>
-                <th>统计含义</th>
-                <th class="num">单核 Solo</th>
-                <th class="num">多核并发</th>
-                <th class="num">相对变化 (Δ%)</th>
-                <th style="width: 155px">Solo vs 并发比例条</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in payload.pmu_topology.pmu_table" :key="row.event">
-                <td><strong>{{ row.event }}</strong></td>
-                <td>{{ row.target_component }}</td>
-                <td class="num">{{ row.solo }}</td>
-                <td class="num"><strong>{{ row.corun }}</strong></td>
-                <td class="num">
-                  <strong :style="{ color: row.delta_pct > 15 ? '#8c3727' : '#1e293b' }">
-                    {{ row.delta_pct >= 0 ? '+' : '' }}{{ row.delta_pct }}%
-                  </strong>
-                </td>
-                <td>
-                  <div class="pmu-dual-mini">
-                    <div
-                      class="pdm-bar solo"
-                      :style="{
-                        width: `${Math.max(3, Math.round((row.solo / Math.max(0.001, row.solo, row.corun)) * 100))}%`,
-                      }"
-                    ></div>
-                    <div
-                      class="pdm-bar corun"
-                      :style="{
-                        width: `${Math.max(3, Math.round((row.corun / Math.max(0.001, row.solo, row.corun)) * 100))}%`,
-                      }"
-                    ></div>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <PmuCounterChartsPanel
+          :topology="payload.pmu_topology"
+          :runs-history="payload.pmu_runs_history"
+        />
       </div>
 
       <!-- ===== 层级 5：仅参考集模式下展示的多类争用调参机制对比 ===== -->
