@@ -237,12 +237,122 @@ async def benchmark_gcc_opts_endpoint(
 
 @router.get("/multiboard/catalog")
 async def get_multiboard_scenarios_catalog(
+    db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("experiments:read")),
 ):
-    """获取多板协同调度场景模板（Autoware SLAM / Bosch WATERS 舱驾一体 / EuRoC 协同 VIO）及公开数据集目录"""
+    """获取多板协同调度场景模板、公开数据集目录及本平台『最坏干扰搜索 (AutoTune)』历史搜出的最坏配置候选"""
+    boards_res = await db.execute(select(Board))
+    board_name_map = {b.id: b.name for b in boards_res.scalars().all()}
+
+    jobs_res = await db.execute(
+        select(AutoTuneJob)
+        .where(AutoTuneJob.status.in_(["completed", "stopped"]))
+        .order_by(AutoTuneJob.created_at.desc())
+        .limit(15)
+    )
+    worst_search_options: list[dict[str, Any]] = []
+    for job in jobs_res.scalars().all():
+        try:
+            res_obj = json.loads(job.result_json or "{}")
+        except ValueError:
+            continue
+        top_suite = res_obj.get("top_suite") or []
+        b_name = board_name_map.get(job.board_id, f"Board#{job.board_id}")
+        for rank_idx, cand in enumerate(top_suite[:5]):
+            ifs = cand.get("interferers") or []
+            if not ifs:
+                continue
+            per_prog_map: dict[str, float] = {}
+            for pp in cand.get("per_program") or []:
+                pk = pp.get("prog_key")
+                if pk and pp.get("slowdown"):
+                    per_prog_map[str(pk)] = round(float(pp["slowdown"]), 3)
+            geo_if = round(float(cand.get("geo_slowdown") or 1.0), 3)
+            worst_search_options.append(
+                {
+                    "option_id": f"job_{job.id}_top_{rank_idx + 1}",
+                    "source_type": "autotune_job",
+                    "job_id": job.id,
+                    "job_name": job.name,
+                    "board_id": job.board_id,
+                    "board_name": b_name,
+                    "rank": rank_idx + 1,
+                    "geo_slowdown": geo_if,
+                    "short_tag": f"搜索#{job.id} Top{rank_idx + 1} ({geo_if:.2f}×)",
+                    "title": f"[{b_name}] {job.name} · Top-{rank_idx + 1} ({geo_if:.2f}×)",
+                    "detail": str(cand.get("label") or ""),
+                    "interferers": ifs,
+                    "per_program_slowdown": per_prog_map,
+                }
+            )
+
+    # 追加 3 组体系结构标准最坏争用包络模板（供尚未运行过 AutoTune 的新开发板或特定通道边界验证使用）
+    worst_search_options.extend(
+        [
+            {
+                "option_id": "tpl_hetero_3ch",
+                "source_type": "arch_envelope",
+                "job_id": None,
+                "job_name": "三通道正交最坏争用包络",
+                "board_id": None,
+                "board_name": "通用多核包络",
+                "rank": 1,
+                "geo_slowdown": 2.35,
+                "short_tag": "三通道异构最坏包络",
+                "title": "[通用上界] DRAM跨行(2M/8K) + TLB跨页(2M/4K) + 缓存脏写(1M/64B)",
+                "detail": "C1:row_buffer(2048K/8192B/write) + C2:tlb(2048K/4096B/rmw) + C3:cache(1024K/64B/write)",
+                "interferers": [
+                    {"core_id": 1, "enabled": True, "primitive": "row_buffer", "working_set_kb": 2048, "stride_bytes": 8192, "access_mode": "write", "duty_pct": 100},
+                    {"core_id": 2, "enabled": True, "primitive": "tlb", "working_set_kb": 2048, "stride_bytes": 4096, "access_mode": "rmw", "duty_pct": 100},
+                    {"core_id": 3, "enabled": True, "primitive": "cache", "working_set_kb": 1024, "stride_bytes": 64, "access_mode": "write", "duty_pct": 100},
+                ],
+                "per_program_slowdown": {},
+            },
+            {
+                "option_id": "tpl_mem_row_sat",
+                "source_type": "arch_envelope",
+                "job_id": None,
+                "job_name": "主存带宽与行冲突极限压测",
+                "board_id": None,
+                "board_name": "通用多核包络",
+                "rank": 2,
+                "geo_slowdown": 2.20,
+                "short_tag": "主存+跨行极限包络",
+                "title": "[通用上界] 双核主存写流(4M/64B) + DRAM跨行冲突(4M/8K)",
+                "detail": "C1:memory(4096K/64B/write) + C2:memory(4096K/64B/write) + C3:row_buffer(4096K/8192B/write)",
+                "interferers": [
+                    {"core_id": 1, "enabled": True, "primitive": "memory", "working_set_kb": 4096, "stride_bytes": 64, "access_mode": "write", "duty_pct": 100},
+                    {"core_id": 2, "enabled": True, "primitive": "memory", "working_set_kb": 4096, "stride_bytes": 64, "access_mode": "write", "duty_pct": 100},
+                    {"core_id": 3, "enabled": True, "primitive": "row_buffer", "working_set_kb": 4096, "stride_bytes": 8192, "access_mode": "write", "duty_pct": 100},
+                ],
+                "per_program_slowdown": {},
+            },
+            {
+                "option_id": "tpl_ptr_bus_walk",
+                "source_type": "arch_envelope",
+                "job_id": None,
+                "job_name": "反预取随机指针与原子总线争用",
+                "board_id": None,
+                "board_name": "通用多核包络",
+                "rank": 3,
+                "geo_slowdown": 2.05,
+                "short_tag": "反预取+总线一致性包络",
+                "title": "[通用上界] 随机指针追逐(2M) + 原子一致性总线 + TLB跨页(2M)",
+                "detail": "C1:ss_ptr_chase(2048K/64B/rmw) + C2:bus_coherency(1024K/64B/rmw) + C3:tlb(2048K/4096B/write)",
+                "interferers": [
+                    {"core_id": 1, "enabled": True, "primitive": "ss_ptr_chase", "working_set_kb": 2048, "stride_bytes": 64, "access_mode": "rmw", "duty_pct": 100},
+                    {"core_id": 2, "enabled": True, "primitive": "bus_coherency", "working_set_kb": 1024, "stride_bytes": 64, "access_mode": "rmw", "duty_pct": 100},
+                    {"core_id": 3, "enabled": True, "primitive": "tlb", "working_set_kb": 2048, "stride_bytes": 4096, "access_mode": "write", "duty_pct": 100},
+                ],
+                "per_program_slowdown": {},
+            },
+        ]
+    )
+
     return {
         "scenarios": PUBLIC_MULTIBOARD_SCENARIOS,
         "public_datasets": PUBLIC_DATASETS_META,
+        "worst_search_options": worst_search_options,
     }
 
 
@@ -265,8 +375,22 @@ async def execute_multiboard_scenario_endpoint(
                 raise HTTPException(status_code=404, detail=f"开发板 #{bid} 不存在或已停用")
             await verify_board_exclusive_access(db, b_obj, user, require_booking=True)
             boards_by_id[bid] = b_obj
+
+    c_res = await db.execute(select(CustomCProgram).where(CustomCProgram.is_active == True))
+    custom_progs_map = {
+        f"custom:{row.id}": {
+            "name": row.name,
+            "c_code": row.c_code or "",
+            "working_set_kb": row.working_set_kb or 1024,
+        }
+        for row in c_res.scalars().all()
+    }
     try:
-        return await run_multiboard_scenario(req=req, boards_by_id=boards_by_id)
+        return await run_multiboard_scenario(
+            req=req,
+            boards_by_id=boards_by_id,
+            custom_progs_map=custom_progs_map,
+        )
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

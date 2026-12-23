@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   contentionApi,
   type BoardData,
   type CProgramLibraryItem,
+  type CoreInterfererSpec,
+  type MultiBoardBgMode,
   type MultiBoardLinkSpec,
   type MultiBoardRunResponse,
   type MultiBoardScenarioTemplate,
   type MultiBoardStageResult,
   type MultiBoardStageSpec,
+  type MultiBoardWorstSearchOption,
   type PublicDatasetMeta,
 } from '../api/client'
 
@@ -18,8 +22,10 @@ const props = defineProps<{
   programs?: CProgramLibraryItem[]
 }>()
 
+const router = useRouter()
 const scenarios = ref<MultiBoardScenarioTemplate[]>([])
 const publicDatasets = ref<PublicDatasetMeta[]>([])
+const worstSearchOptions = ref<MultiBoardWorstSearchOption[]>([])
 const activeScenarioKey = ref<string>('autoware_slam_pipeline')
 
 const editableDeadlineMs = ref<number>(50)
@@ -29,8 +35,14 @@ const links = ref<MultiBoardLinkSpec[]>([])
 const selectedStageId = ref<string>('')
 
 const running = ref(false)
+const comparingDual = ref(false)
 const errorMsg = ref('')
 const runResult = ref<MultiBoardRunResponse | null>(null)
+const dualCompare = ref<{
+  realApps: MultiBoardRunResponse
+  worstSearch: MultiBoardRunResponse
+} | null>(null)
+
 const showDatasetsDrawer = ref(false)
 type MbViewLayer = 'topology' | 'gantt' | 'table'
 const mbViewLayer = ref<MbViewLayer>('topology')
@@ -51,55 +63,202 @@ const onlineBoards = computed(() =>
 )
 
 const PROG_SHORT_CN: Record<string, string> = {
-  'builtin:disparity_sad': '双目视差滑窗计算',
-  'builtin:stencil_conv2d': '二维图像卷积滤波',
-  'builtin:kalman_gemm': '状态估计矩阵乘法',
-  'builtin:fft_butterfly': 'FFT频谱蝶形变换',
+  idle: '空闲隔离',
+  'builtin:disparity_sad': '双目视差滑窗',
+  'builtin:stencil_conv2d': '二维图像卷积',
+  'builtin:kalman_gemm': '状态矩阵乘法',
+  'builtin:fft_butterfly': 'FFT频谱变换',
   'builtin:bfs_csr_traverse': '稀疏图广度遍历',
-  'builtin:btree_cursor_scan': 'B树索引随机查找',
-  'builtin:hash_page_probe': '跨页哈希表随机探测',
-  'builtin:wal_page_commit': '日志页批量内存拷贝',
-  'builtin:lz_ring_compress': '环形缓冲滑动压缩',
-  'builtin:packet_dma_stream': '传感器连续数据流合成',
+  'builtin:btree_cursor_scan': 'B树索引查找',
+  'builtin:hash_page_probe': '跨页哈希探测',
+  'builtin:wal_page_commit': '日志页批量拷贝',
+  'builtin:lz_ring_compress': '环形缓冲压缩',
+  'builtin:packet_dma_stream': '传感器数据流',
+}
+
+const PRIM_SHORT_CN: Record<string, string> = {
+  cache: '缓存写',
+  memory: '主存流',
+  row_buffer: '跨行冲突',
+  tlb: 'TLB跨页',
+  ss_ptr_chase: '随机指针',
+  bus_coherency: '原子总线',
+  asm_micro: '微架构指令',
 }
 
 function progShortTitle(progKey: string): string {
+  if (!progKey || progKey === 'idle') return '空闲隔离'
   const found = (props.programs || []).find((p) => p.key === progKey)
   if (found) return found.name.split(' ')[0]
   return PROG_SHORT_CN[progKey] || progKey.replace('builtin:', '')
 }
 
-const builtinProgOptions = computed(() => {
-  const list = (props.programs || []).filter((p) => p.key.startsWith('builtin:'))
+function progCompactChip(progKey: string): string {
+  const full = progShortTitle(progKey)
+  return full.length > 5 ? full.slice(0, 5) : full
+}
+
+const allProgOptions = computed(() => {
+  const list = props.programs || []
   if (list.length) return list
   return [
-    { key: 'builtin:disparity_sad', name: '双目视差滑窗计算' },
-    { key: 'builtin:stencil_conv2d', name: '二维图像卷积滤波' },
-    { key: 'builtin:kalman_gemm', name: '状态估计矩阵乘法' },
-    { key: 'builtin:bfs_csr_traverse', name: '稀疏图广度遍历' },
-    { key: 'builtin:hash_page_probe', name: '跨页哈希表随机探测' },
-    { key: 'builtin:btree_cursor_scan', name: 'B树索引随机查找' },
-  ]
+    { key: 'builtin:disparity_sad', name: '双目视差滑窗计算', is_builtin: true },
+    { key: 'builtin:stencil_conv2d', name: '二维图像卷积滤波', is_builtin: true },
+    { key: 'builtin:kalman_gemm', name: '状态估计矩阵乘法', is_builtin: true },
+    { key: 'builtin:fft_butterfly', name: 'FFT频谱蝶形变换', is_builtin: true },
+    { key: 'builtin:bfs_csr_traverse', name: '稀疏图广度遍历', is_builtin: true },
+    { key: 'builtin:btree_cursor_scan', name: 'B树索引随机查找', is_builtin: true },
+    { key: 'builtin:hash_page_probe', name: '跨页哈希表随机探测', is_builtin: true },
+    { key: 'builtin:wal_page_commit', name: '日志页批量内存拷贝', is_builtin: true },
+    { key: 'builtin:lz_ring_compress', name: '环形缓冲滑动压缩', is_builtin: true },
+    { key: 'builtin:packet_dma_stream', name: '传感器连续数据流合成', is_builtin: true },
+  ] as CProgramLibraryItem[]
 })
+
+const autotuneJobOptions = computed(() =>
+  worstSearchOptions.value.filter((o) => o.source_type === 'autotune_job'),
+)
+const archEnvelopeOptions = computed(() =>
+  worstSearchOptions.value.filter((o) => o.source_type !== 'autotune_job'),
+)
 
 const currentScenarioTpl = computed(
   () => scenarios.value.find((s) => s.key === activeScenarioKey.value) || scenarios.value[0] || null,
 )
 
+/**
+ * 为指定节点与 C0 受测程序自动匹配最佳的「最坏干扰搜索」结果：
+ * 优先选同一开发板且对该 C0 程序实测减速比最高的 AutoTune 候选；若无则选全局最高减速比候选
+ */
+function pickBestWorstOptionForStage(
+  boardId: number | null | undefined,
+  progKey: string,
+): MultiBoardWorstSearchOption | null {
+  const opts = worstSearchOptions.value
+  if (!opts.length) return null
+  const jobOpts = opts.filter((o) => o.source_type === 'autotune_job')
+  const pool = jobOpts.length > 0 ? jobOpts : opts
+
+  let best = pool[0]
+  let bestScore = -1
+  for (const cand of pool) {
+    const boardBonus = boardId && cand.board_id === boardId ? 10 : 0
+    const progIf = cand.per_program_slowdown?.[progKey]
+    const ifScore = progIf ? progIf * 2.0 : cand.geo_slowdown
+    const total = boardBonus + ifScore
+    if (total > bestScore) {
+      bestScore = total
+      best = cand
+    }
+  }
+  return best
+}
+
+function applyWorstOptionToStage(st: MultiBoardStageSpec, opt: MultiBoardWorstSearchOption | null) {
+  if (!opt) return
+  st.selected_worst_opt_id = opt.option_id
+  st.bg_interferers = opt.interferers.map((c) => ({ ...c }))
+  const progSpecIf = opt.per_program_slowdown?.[st.prog_key]
+  st.bg_search_label = progSpecIf
+    ? `${opt.short_tag.split(' (')[0]} (${progSpecIf.toFixed(2)}×)`
+    : opt.short_tag
+}
+
+function normalizeStageOnLoad(st: MultiBoardStageSpec, boardId: number | null): MultiBoardStageSpec {
+  const reals = [...(st.bg_real_progs || ['builtin:stencil_conv2d', 'builtin:packet_dma_stream', 'idle'])]
+  while (reals.length < 3) reals.push('idle')
+  const copy: MultiBoardStageSpec = {
+    ...st,
+    board_id: boardId,
+    bg_mode: (st.bg_mode === 'worst_search' ? 'worst_search' : 'real_apps') as MultiBoardBgMode,
+    bg_real_progs: reals.slice(0, 3),
+    bg_interferers: (st.bg_interferers || []).map((c) => ({ ...c })),
+    bg_search_label: st.bg_search_label || '最坏干扰搜索',
+  }
+  const bestOpt = pickBestWorstOptionForStage(boardId, copy.prog_key)
+  if (bestOpt) {
+    applyWorstOptionToStage(copy, bestOpt)
+  }
+  return copy
+}
+
 function loadScenarioTemplate(tpl: MultiBoardScenarioTemplate, autoBindOnline = true) {
   activeScenarioKey.value = tpl.key
   editableDeadlineMs.value = tpl.e2e_deadline_ms
+  dualCompare.value = null
   const online = onlineBoards.value
-  stages.value = tpl.stages.map((st, idx) => ({
-    ...st,
-    board_id:
-      autoBindOnline && online.length > 0
-        ? online[idx % online.length].id
-        : null,
-  }))
+  stages.value = tpl.stages.map((st, idx) => {
+    const bId = autoBindOnline && online.length > 0 ? online[idx % online.length].id : null
+    return normalizeStageOnLoad(st, bId)
+  })
   links.value = tpl.links.map((lk) => ({ ...lk }))
   selectedStageId.value = stages.value[0]?.stage_id || ''
-  // 立即进行一次轻量公开基准数字孪生即时推演，确保打开即有完整甘特与拓扑图，无需空白等待
+  triggerRun(false)
+}
+
+// 当前整条链路的模式分布状态（全真实应用 / 全最坏搜索 / 节点混搭）
+const globalPipelineModeState = computed<'all_real' | 'all_worst' | 'mixed'>(() => {
+  if (!stages.value.length) return 'all_real'
+  const allReal = stages.value.every((s) => (s.bg_mode || 'real_apps') === 'real_apps')
+  if (allReal) return 'all_real'
+  const allWorst = stages.value.every((s) => s.bg_mode === 'worst_search')
+  if (allWorst) return 'all_worst'
+  return 'mixed'
+})
+
+function setPipelineBgStrategy(strategy: 'all_real' | 'all_worst' | 'mixed_by_crit') {
+  for (const st of stages.value) {
+    if (strategy === 'all_real') {
+      st.bg_mode = 'real_apps'
+    } else if (strategy === 'all_worst') {
+      st.bg_mode = 'worst_search'
+      if (!st.selected_worst_opt_id) {
+        applyWorstOptionToStage(st, pickBestWorstOptionForStage(st.board_id, st.prog_key))
+      }
+    } else {
+      // 按安全关键级混搭：高安全隔离控制节点 (ASIL-D) 保持真实轻载/隔离，共享感知/座舱节点注入最坏搜索包络
+      st.bg_mode = st.criticality === 'ASIL-D' ? 'real_apps' : 'worst_search'
+      if (st.bg_mode === 'worst_search' && !st.selected_worst_opt_id) {
+        applyWorstOptionToStage(st, pickBestWorstOptionForStage(st.board_id, st.prog_key))
+      }
+    }
+  }
+  triggerRun(false)
+}
+
+function switchStageBgMode(st: MultiBoardStageSpec, mode: MultiBoardBgMode) {
+  st.bg_mode = mode
+  if (mode === 'worst_search' && !st.selected_worst_opt_id) {
+    applyWorstOptionToStage(st, pickBestWorstOptionForStage(st.board_id, st.prog_key))
+  }
+  triggerRun(false)
+}
+
+function onSelectWorstOption(st: MultiBoardStageSpec, optId: string) {
+  const found = worstSearchOptions.value.find((o) => o.option_id === optId) || null
+  if (found) {
+    applyWorstOptionToStage(st, found)
+    triggerRun(false)
+  }
+}
+
+function autoMatchStageWorstOption(st: MultiBoardStageSpec) {
+  const best = pickBestWorstOptionForStage(st.board_id, st.prog_key)
+  if (best) {
+    applyWorstOptionToStage(st, best)
+    triggerRun(false)
+  }
+}
+
+function resetStageDefaultRealApps(st: MultiBoardStageSpec) {
+  const tplStage = currentScenarioTpl.value?.stages.find((x) => x.stage_id === st.stage_id)
+  const defs = tplStage?.bg_real_progs || ['builtin:stencil_conv2d', 'builtin:packet_dma_stream', 'idle']
+  st.bg_real_progs = [defs[0] || 'idle', defs[1] || 'idle', defs[2] || 'idle']
+  triggerRun(false)
+}
+
+function setStageAllBgIdle(st: MultiBoardStageSpec) {
+  st.bg_real_progs = ['idle', 'idle', 'idle']
   triggerRun(false)
 }
 
@@ -146,9 +305,99 @@ async function triggerRun(usePhysicalBoards: boolean) {
   }
 }
 
+/**
+ * 一键同屏对照：对比当前拓扑在『全节点固定真实应用组』与『全节点最坏干扰搜索上界』下的端到端时延差异
+ */
+async function runDualModeComparison(usePhysicalBoards = false) {
+  if (!stages.value.length) return
+  errorMsg.value = ''
+  comparingDual.value = true
+  try {
+    const realStages = stages.value.map((st) => ({
+      ...st,
+      board_id: usePhysicalBoards ? st.board_id || null : null,
+      bg_mode: 'real_apps' as MultiBoardBgMode,
+    }))
+    const worstStages = stages.value.map((st) => {
+      const clone: MultiBoardStageSpec = {
+        ...st,
+        board_id: usePhysicalBoards ? st.board_id || null : null,
+        bg_mode: 'worst_search' as MultiBoardBgMode,
+      }
+      if (!clone.bg_interferers?.length) {
+        applyWorstOptionToStage(clone, pickBestWorstOptionForStage(st.board_id, st.prog_key))
+      }
+      return clone
+    })
+
+    const basePayload = {
+      scenario_key: activeScenarioKey.value,
+      scenario_name: currentScenarioTpl.value?.name || '',
+      topology_kind: currentScenarioTpl.value?.topology_kind || 'pipeline',
+      e2e_deadline_ms: editableDeadlineMs.value,
+      rounds: editableRounds.value,
+      links: links.value,
+    }
+
+    // 若走物理板卡则顺序执行两次以防同一块板并发争抢互斥锁；孪生推演则直接并行秒回
+    if (usePhysicalBoards && stages.value.some((s) => s.board_id)) {
+      const r1 = await contentionApi.runMultiBoardScenario({ ...basePayload, stages: realStages })
+      const r2 = await contentionApi.runMultiBoardScenario({ ...basePayload, stages: worstStages })
+      dualCompare.value = { realApps: r1.data, worstSearch: r2.data }
+    } else {
+      const [r1, r2] = await Promise.all([
+        contentionApi.runMultiBoardScenario({ ...basePayload, stages: realStages }),
+        contentionApi.runMultiBoardScenario({ ...basePayload, stages: worstStages }),
+      ])
+      dualCompare.value = { realApps: r1.data, worstSearch: r2.data }
+    }
+  } catch (err: any) {
+    errorMsg.value = err?.response?.data?.detail || err?.message || '双模式对比执行失败'
+  } finally {
+    comparingDual.value = false
+  }
+}
+
 const activeStageEdit = computed(
   () => stages.value.find((s) => s.stage_id === selectedStageId.value) || stages.value[0] || null,
 )
+
+function formatInterfererChip(c: CoreInterfererSpec): string {
+  if (!c.enabled) return `C${c.core_id}: 空闲隔离`
+  const pName = PRIM_SHORT_CN[c.primitive] || c.primitive
+  const ws =
+    c.working_set_kb >= 1024 && c.working_set_kb % 1024 === 0
+      ? `${c.working_set_kb / 1024}MiB`
+      : `${c.working_set_kb}KiB`
+  const md = c.access_mode === 'write' ? '写' : c.access_mode === 'rmw' ? '读写' : '读'
+  return `C${c.core_id}: ${pName} (${ws} · ${c.stride_bytes}B · ${md})`
+}
+
+function stageCoreChipLabels(st: MultiBoardStageSpec, res: MultiBoardStageResult | null): Array<{ label: string; idle: boolean }> {
+  if (res?.bg_core_labels?.length === 3 && res.bg_mode === st.bg_mode) {
+    return res.bg_core_labels.map((lbl) => ({
+      label: lbl.length > 5 ? lbl.slice(0, 5) : lbl,
+      idle: lbl === '空闲隔离',
+    }))
+  }
+  if ((st.bg_mode || 'real_apps') === 'real_apps') {
+    const reals = st.bg_real_progs || ['idle', 'idle', 'idle']
+    return [0, 1, 2].map((i) => {
+      const pk = reals[i] || 'idle'
+      return {
+        label: pk === 'idle' ? '空闲' : progCompactChip(pk),
+        idle: pk === 'idle',
+      }
+    })
+  }
+  const ifs = st.bg_interferers || []
+  return [1, 2, 3].map((cid) => {
+    const found = ifs.find((x) => Number(x.core_id) === cid)
+    if (!found || !found.enabled) return { label: '空闲', idle: true }
+    const pName = PRIM_SHORT_CN[found.primitive] || found.primitive
+    return { label: pName.slice(0, 5), idle: false }
+  })
+}
 
 const stageResultMap = computed(() => {
   const m = new Map<string, MultiBoardStageResult>()
@@ -169,6 +418,8 @@ interface DagNodeBox {
   boardLabel: string
   isLive: boolean
   isBottleneck: boolean
+  isWorstMode: boolean
+  bgCores: Array<{ label: string; idle: boolean }>
   soloPct: number
   netPct: number
 }
@@ -184,20 +435,20 @@ const dagScene = computed(() => {
   const list = stages.value
   const isForkJoin = currentScenarioTpl.value?.topology_kind === 'fork_join' && list.length >= 3
   const W = 1040
-  const H = isForkJoin ? 258 : 196
-  const nodeW = isForkJoin ? 260 : 252
-  const nodeH = isForkJoin ? 104 : 138
+  const H = isForkJoin ? 266 : 200
+  const nodeW = isForkJoin ? 264 : 258
+  const nodeH = isForkJoin ? 108 : 140
 
   const coords: Array<{ x: number; y: number }> = isForkJoin
     ? [
-        { x: 48, y: 16 },
-        { x: 48, y: 138 },
-        { x: 600, y: 76 },
+        { x: 46, y: 16 },
+        { x: 46, y: 140 },
+        { x: 598, y: 78 },
       ]
     : [
         { x: 12, y: 30 },
-        { x: 394, y: 30 },
-        { x: 776, y: 30 },
+        { x: 391, y: 30 },
+        { x: 770, y: 30 },
       ]
 
   const nodes: DagNodeBox[] = list.slice(0, 3).map((st, idx) => {
@@ -207,6 +458,7 @@ const dagScene = computed(() => {
     const solo = res ? res.solo_ms : st.ref_solo_ms
     const net = res ? res.net_delay_ms : Math.max(0, st.ref_corun_ms - st.ref_solo_ms)
     const denom = Math.max(st.stage_budget_ms * 1.15, solo + net, 1)
+    const isWorstMode = (st.bg_mode || 'real_apps') === 'worst_search'
     return {
       st,
       res,
@@ -217,6 +469,8 @@ const dagScene = computed(() => {
       boardLabel: bFound ? bFound.name : '基准孪生节点',
       isLive: Boolean(bFound),
       isBottleneck: runResult.value?.bottleneck_stage_id === st.stage_id,
+      isWorstMode,
+      bgCores: stageCoreChipLabels(st, res),
       soloPct: Math.min(100, Math.round((solo / denom) * 100)),
       netPct: Math.min(100 - Math.min(95, Math.round((solo / denom) * 100)), Math.round((net / denom) * 100)),
     }
@@ -269,10 +523,8 @@ const ganttScene = computed(() => {
     return {
       st,
       laneOffset,
-      // Track 1: Solo
       sX: xOf(st.start_solo_ms),
       sW: Math.max(3, xOf(st.end_solo_ms) - xOf(st.start_solo_ms)),
-      // Track 2: Contended (Base Solo + Contention Delta + HWM Tail)
       cBaseX: xOf(st.start_corun_ms),
       cBaseW: Math.max(3, xOf(st.start_corun_ms + st.solo_ms) - xOf(st.start_corun_ms)),
       cNetX: xOf(st.start_corun_ms + st.solo_ms),
@@ -307,6 +559,7 @@ onMounted(async () => {
     const { data } = await contentionApi.getMultiBoardCatalog()
     scenarios.value = data.scenarios || []
     publicDatasets.value = data.public_datasets || []
+    worstSearchOptions.value = data.worst_search_options || []
     if (scenarios.value.length > 0) {
       loadScenarioTemplate(scenarios.value[0], true)
     }
@@ -364,13 +617,22 @@ watch(
           class="mb-btn ghost"
           @click="setAllStagesDatasetTwin"
         >
-          纯公开基准推演
+          公开基准推演
         </button>
         <label class="mb-dl-inp" title="端到端因果链截止期 D_E2E (ms)">
           <span>D<sub>E2E</sub></span>
           <input v-model.number="editableDeadlineMs" type="number" min="10" max="500" step="5" />
           <small>ms</small>
         </label>
+        <button
+          type="button"
+          class="mb-btn outline"
+          :disabled="comparingDual || running"
+          title="同屏对比『固定真实应用组』与『最坏干扰搜索上界』两条端到端链路的耗时差距"
+          @click="runDualModeComparison(false)"
+        >
+          {{ comparingDual ? '双模式对比中...' : '⇄ 双模式对比' }}
+        </button>
         <button
           type="button"
           class="mb-btn primary"
@@ -382,8 +644,92 @@ watch(
       </div>
     </div>
 
+    <!-- 全链路背景负载策略一键切换条（同时支持在下方点击单个节点独立切换） -->
+    <div class="mb-mode-strip">
+      <div class="mms-left">
+        <span class="mms-lbl">背景负载来源：</span>
+        <div class="mms-seg">
+          <button
+            type="button"
+            :class="{ active: globalPipelineModeState === 'all_real' }"
+            @click="setPipelineBgStrategy('all_real')"
+          >
+            全节点：固定真实应用组（实际部署工况）
+          </button>
+          <button
+            type="button"
+            :class="{ active: globalPipelineModeState === 'all_worst' }"
+            @click="setPipelineBgStrategy('all_worst')"
+          >
+            全节点：最坏干扰搜索结果（安全上界包络）
+          </button>
+          <button
+            type="button"
+            :class="{ active: globalPipelineModeState === 'mixed' }"
+            title="ASIL-D 控制/安全节点保持真实轻载或隔离，非关键/共享感知节点注入最坏搜索包络"
+            @click="setPipelineBgStrategy('mixed_by_crit')"
+          >
+            按安全等级混搭（推荐）
+          </button>
+        </div>
+      </div>
+
+      <div class="mms-right">
+        <span v-if="autotuneJobOptions.length > 0" class="mms-tag ok">
+          ● 已接入「最坏干扰搜索」实板候选 {{ autotuneJobOptions.length }} 组（最高 {{ Math.max(...autotuneJobOptions.map((o) => o.geo_slowdown)).toFixed(2) }}×）
+        </span>
+        <span v-else class="mms-tag">
+          当前使用通用三通道最坏包络（可在「最坏干扰搜索」生成板卡专属结果）
+        </span>
+      </div>
+    </div>
+
     <div v-if="errorMsg" class="mb-err">
       <strong>提示：</strong>{{ errorMsg }}
+    </div>
+
+    <!-- 双模式同屏对比摘要条（点击「⇄ 双模式对比」后展开） -->
+    <div v-if="dualCompare" class="mb-dual-compare-card">
+      <div class="mdcc-head">
+        <strong>端到端双模式对照（实际部署真实应用组 vs 最坏干扰搜索安全上界 · 截止期 {{ editableDeadlineMs }} ms）</strong>
+        <button type="button" class="mbl-clr" @click="dualCompare = null">✕ 收起对比</button>
+      </div>
+      <div class="mdcc-grid">
+        <div class="mdcc-col real">
+          <span class="mdcc-tag real">模式 1 · 固定真实应用组</span>
+          <div class="mdcc-val mono">
+            均值 <strong>{{ dualCompare.realApps.e2e_corun_ms.toFixed(2) }} ms</strong>
+            · 最坏 <strong>{{ dualCompare.realApps.e2e_hwm_ms.toFixed(2) }} ms</strong>
+          </div>
+          <div class="mdcc-sub" :class="dualCompare.realApps.deadline_met ? 'ok' : 'danger'">
+            余量 {{ dualCompare.realApps.e2e_slack_ms >= 0 ? '+' : '' }}{{ dualCompare.realApps.e2e_slack_ms.toFixed(2) }} ms
+            ({{ dualCompare.realApps.deadline_met ? '常态达标 ✓' : '常态即超时 ✗' }})
+          </div>
+        </div>
+
+        <div class="mdcc-col worst">
+          <span class="mdcc-tag worst">模式 2 · 最坏干扰搜索上界</span>
+          <div class="mdcc-val mono">
+            均值 <strong>{{ dualCompare.worstSearch.e2e_corun_ms.toFixed(2) }} ms</strong>
+            · 最坏 <strong>{{ dualCompare.worstSearch.e2e_hwm_ms.toFixed(2) }} ms</strong>
+          </div>
+          <div class="mdcc-sub" :class="dualCompare.worstSearch.deadline_met ? 'ok' : 'danger'">
+            余量 {{ dualCompare.worstSearch.e2e_slack_ms >= 0 ? '+' : '' }}{{ dualCompare.worstSearch.e2e_slack_ms.toFixed(2) }} ms
+            ({{ dualCompare.worstSearch.deadline_met ? '极限上界仍达标 ✓' : '极端争用下存在超时风险 ✗' }})
+          </div>
+        </div>
+
+        <div class="mdcc-col delta">
+          <span class="mdcc-tag delta">安全包络差值 (最坏搜索 − 真实应用)</span>
+          <div class="mdcc-val mono warn">
+            +{{ Math.max(0, dualCompare.worstSearch.e2e_hwm_ms - dualCompare.realApps.e2e_hwm_ms).toFixed(2) }} ms
+            <em>(最坏端到端增量)</em>
+          </div>
+          <div class="mdcc-sub">
+            瓶颈节点：{{ dualCompare.worstSearch.bottleneck_stage_id }}（建议对该板做核心隔离或带宽限流）
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- 可选展开：真实公开数据集名录三线表 (默认折叠，不占视觉面积) -->
@@ -452,7 +798,7 @@ watch(
       </div>
     </div>
 
-    <!-- 多板协同分层视图切换条（默认仅聚焦因果链节点拓扑单图，按需切换或固定时序甘特图与阶段汇总表） -->
+    <!-- 多板协同分层视图切换条 -->
     <div class="mb-layer-bar">
       <span class="mbl-lbl">视图层级：</span>
       <div
@@ -493,10 +839,10 @@ watch(
       </button>
     </div>
 
-    <!-- 3. 图示一：交互式多板架构与跨域因果链 DAG 拓扑图 (点击任意节点即可在下方单行调参) -->
+    <!-- 3. 图示一：交互式多板架构与跨域因果链 DAG 拓扑图 -->
     <div v-if="mbViewLayer === 'topology' || isMbLayerPinned('topology')" class="mb-diagram-zone">
       <div class="mbd-head">
-        <strong>{{ mbViewLayer !== 'topology' ? '📌 ' : '' }}多板节点映射与因果链拓扑图（点击节点可切换绑定开发板与干扰程序）</strong>
+        <strong>{{ mbViewLayer !== 'topology' ? '📌 ' : '' }}多板节点映射与因果链拓扑图（点击任意节点可在下方自由切换「固定真实应用」或「最坏干扰搜索」）</strong>
         <button
           v-if="mbViewLayer !== 'topology'"
           type="button"
@@ -552,8 +898,8 @@ watch(
             :height="nd.h"
             rx="4"
             :fill="selectedStageId === nd.st.stage_id ? '#f3f8fb' : '#ffffff'"
-            :stroke="selectedStageId === nd.st.stage_id ? '#2f5568' : nd.isBottleneck ? '#c46d56' : '#cbd5e1'"
-            :stroke-width="selectedStageId === nd.st.stage_id ? 2 : 1.3"
+            :stroke="selectedStageId === nd.st.stage_id ? '#1e6f5c' : nd.isBottleneck ? '#c46d56' : '#cbd5e1'"
+            :stroke-width="selectedStageId === nd.st.stage_id ? 2.1 : 1.3"
           />
           <!-- 关键级左色带 -->
           <rect
@@ -565,9 +911,28 @@ watch(
             :fill="critColor(nd.st.criticality)"
           />
 
-          <!-- 节点头: ID + 角色 + 安全等级 + 频率 -->
+          <!-- 节点头: ID + 角色 + 背景模式徽章 + 安全等级 + 频率 -->
           <text :x="nd.x + 12" :y="nd.y + 18" class="svg-nd-title">
             {{ nd.st.stage_id }} · {{ nd.st.role_code }}
+          </text>
+          <rect
+            :x="nd.x + nd.w - 142"
+            :y="nd.y + 7"
+            width="52"
+            height="15"
+            rx="2.5"
+            :fill="nd.isWorstMode ? '#fef3c7' : '#e6f4f0'"
+            :stroke="nd.isWorstMode ? '#f59e0b' : '#99cfc2'"
+            stroke-width="0.8"
+          />
+          <text
+            :x="nd.x + nd.w - 116"
+            :y="nd.y + 17.5"
+            text-anchor="middle"
+            class="svg-mode-pill"
+            :class="nd.isWorstMode ? 'worst' : 'real'"
+          >
+            {{ nd.isWorstMode ? '最坏搜索' : '真实应用' }}
           </text>
           <rect
             :x="nd.x + nd.w - 86"
@@ -595,31 +960,36 @@ watch(
             {{ nd.boardLabel }}
           </text>
           <text :x="nd.x + nd.w - 10" :y="nd.y + 37.5" text-anchor="end" class="svg-prog-txt">
-            {{ progShortTitle(nd.st.prog_key) }} ({{ nd.st.compile_flags }})
+            ★C0 {{ progShortTitle(nd.st.prog_key) }} ({{ nd.st.compile_flags }})
           </text>
 
-          <!-- 4 核微缩负载示意格 (C0 受测 + C1..C3 并发背景负载) -->
+          <!-- 4 核微缩负载示意格 (C0 受测 + C1..C3 实际共跑程序或最坏搜索通道) -->
           <g :transform="`translate(${nd.x + 12}, ${nd.y + 47})`">
-            <rect x="0" y="0" width="54" height="15" rx="2" fill="#2f5568" />
-            <text x="27" y="10.5" text-anchor="middle" class="svg-core-pill">C0 被测</text>
-            <g v-for="ci in 3" :key="ci" :transform="`translate(${58 + (ci - 1) * 60}, 0)`">
-              <rect x="0" y="0" width="56" height="15" rx="2" fill="#edf2f7" />
+            <rect x="0" y="0" width="52" height="16" rx="2" fill="#2f5568" />
+            <text x="26" y="11" text-anchor="middle" class="svg-core-pill">C0 被测</text>
+            <g
+              v-for="(bc, ci) in nd.bgCores"
+              :key="ci"
+              :transform="`translate(${56 + ci * 62}, 0)`"
+            >
               <rect
                 x="0"
                 y="0"
-                :width="Math.round((56 * nd.st.bg_intensity_pct) / 100)"
-                height="15"
+                width="58"
+                height="16"
                 rx="2"
-                fill="#d8b4a6"
+                :fill="bc.idle ? '#f1f5f9' : nd.isWorstMode ? '#fde8dc' : '#e6f2ef'"
+                :stroke="bc.idle ? '#cbd5e1' : nd.isWorstMode ? '#d98a74' : '#9dc5bb'"
+                stroke-width="0.8"
               />
-              <text x="28" y="10.5" text-anchor="middle" class="svg-core-bg">
-                C{{ ci }} {{ nd.st.bg_intensity_pct }}%
+              <text x="29" y="11" text-anchor="middle" class="svg-core-bg" :class="{ muted: bc.idle }">
+                C{{ ci + 1 }} {{ bc.label }}
               </text>
             </g>
           </g>
 
           <!-- 阶段预算水位条 (Solo + ΔT Contention vs Budget) -->
-          <g :transform="`translate(${nd.x + 12}, ${nd.y + 72})`">
+          <g :transform="`translate(${nd.x + 12}, ${nd.y + 73})`">
             <rect x="0" y="0" :width="nd.w - 24" height="10" rx="2" fill="#edf2f7" />
             <rect
               x="0"
@@ -634,7 +1004,7 @@ watch(
               y="0"
               :width="((nd.w - 24) * nd.netPct) / 100"
               height="10"
-              fill="#c46d56"
+              :fill="nd.isWorstMode ? '#c46d56' : '#3a8672'"
             />
             <text x="0" y="23" class="svg-lat-txt">
               单核 {{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}ms →
@@ -647,70 +1017,178 @@ watch(
         </g>
       </svg>
 
-      <!-- 选中节点的单行无框参数编辑条 -->
-      <div v-if="activeStageEdit" class="mb-node-editor">
-        <span class="mne-badge">{{ activeStageEdit.stage_id }} · {{ activeStageEdit.title }}</span>
-        <label>
-          <span>执行节点</span>
-          <select v-model="activeStageEdit.board_id" class="mb-sel">
-            <option :value="null">公开数据集孪生基线</option>
-            <option v-for="b in boards" :key="b.id" :value="b.id">
-              {{ b.name }} ({{ b.status }})
-            </option>
-          </select>
-        </label>
-        <label>
-          <span>C0 受测核程序</span>
-          <select v-model="activeStageEdit.prog_key" class="mb-sel">
-            <option v-for="p in builtinProgOptions" :key="p.key" :value="p.key">
-              {{ p.name.split(' ')[0] }}
-            </option>
-          </select>
-        </label>
-        <label>
-          <span>GCC</span>
-          <select v-model="activeStageEdit.compile_flags" class="mb-sel mono">
-            <option value="-O0">-O0</option>
-            <option value="-O1">-O1</option>
-            <option value="-O2">-O2</option>
-            <option value="-O3">-O3</option>
-            <option value="-Os">-Os</option>
-          </select>
-        </label>
-        <label>
-          <span>背景干扰程序</span>
-          <select v-model="activeStageEdit.bg_profile" class="mb-sel">
-            <option value="dma_stream">主存连续带宽 + 共享缓存写入</option>
-            <option value="map_tlb_row">TLB 跨页表访问 + DRAM 跨行冲突</option>
-            <option value="cockpit_heavy">主存带宽 + TLB跨页 + DRAM跨行</option>
-            <option value="coherency_lock">多核原子锁总线争用</option>
-            <option value="light_cache">单核轻量共享缓存写入</option>
-          </select>
-        </label>
-        <label>
-          <span>干扰强度 {{ activeStageEdit.bg_intensity_pct }}%</span>
-          <input
-            v-model.number="activeStageEdit.bg_intensity_pct"
-            type="range"
-            min="0"
-            max="100"
-            step="5"
-            class="mb-range"
-          />
-        </label>
+      <!-- 选中节点的双模式无框参数编辑面板 -->
+      <div v-if="activeStageEdit" class="mb-node-editor-card">
+        <div class="mne-row-top">
+          <span class="mne-badge">{{ activeStageEdit.stage_id }} · {{ activeStageEdit.title }}</span>
+
+          <label>
+            <span>执行节点</span>
+            <select v-model="activeStageEdit.board_id" class="mb-sel" @change="triggerRun(false)">
+              <option :value="null">公开数据集孪生基线</option>
+              <option v-for="b in boards" :key="b.id" :value="b.id">
+                {{ b.name }} ({{ b.status }})
+              </option>
+            </select>
+          </label>
+
+          <label>
+            <span>★C0 被测程序</span>
+            <select
+              v-model="activeStageEdit.prog_key"
+              class="mb-sel"
+              @change="() => { if (activeStageEdit?.bg_mode === 'worst_search') autoMatchStageWorstOption(activeStageEdit); else triggerRun(false) }"
+            >
+              <option v-for="p in allProgOptions" :key="p.key" :value="p.key">
+                {{ p.name.split(' ')[0] }}
+              </option>
+            </select>
+          </label>
+
+          <label>
+            <span>编译</span>
+            <select v-model="activeStageEdit.compile_flags" class="mb-sel mono" @change="triggerRun(false)">
+              <option value="-O0">-O0</option>
+              <option value="-O1">-O1</option>
+              <option value="-O2">-O2</option>
+              <option value="-O3">-O3</option>
+              <option value="-Os">-Os</option>
+            </select>
+          </label>
+
+          <!-- 单节点背景负载双模式切换开关 -->
+          <div class="mne-mode-switch">
+            <span class="mms-sub-lbl">本板后台核 (CPU 1~3) 模式：</span>
+            <div class="mne-seg">
+              <button
+                type="button"
+                :class="{ active: (activeStageEdit.bg_mode || 'real_apps') === 'real_apps' }"
+                @click="switchStageBgMode(activeStageEdit, 'real_apps')"
+              >
+                固定真实应用组
+              </button>
+              <button
+                type="button"
+                :class="{ active: activeStageEdit.bg_mode === 'worst_search' }"
+                @click="switchStageBgMode(activeStageEdit, 'worst_search')"
+              >
+                最坏干扰搜索结果
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 子视图 A：固定真实应用组共跑 (为 CPU 1 / CPU 2 / CPU 3 各自指定真实业务 C 程序或空闲隔离) -->
+        <div
+          v-if="(activeStageEdit.bg_mode || 'real_apps') === 'real_apps' && activeStageEdit.bg_real_progs"
+          class="mne-row-sub real"
+        >
+          <span class="mrs-tag real">实际部署共跑应用</span>
+          <label v-for="cIdx in [0, 1, 2]" :key="'rc-' + cIdx" class="mrs-core-pick">
+            <span class="cp-badge">CPU {{ cIdx + 1 }}</span>
+            <select
+              v-model="activeStageEdit.bg_real_progs[cIdx]"
+              class="mb-sel"
+              @change="triggerRun(false)"
+            >
+              <option value="idle">空闲隔离（不跑后台程序）</option>
+              <option v-for="p in allProgOptions" :key="p.key" :value="p.key">
+                {{ p.name.split(' ')[0] }}{{ p.is_builtin ? '' : ' [自定义]' }}
+              </option>
+            </select>
+          </label>
+
+          <div class="mrs-quick-btns">
+            <button type="button" class="mrs-link-btn" @click="resetStageDefaultRealApps(activeStageEdit)">
+              恢复场景默认组
+            </button>
+            <button type="button" class="mrs-link-btn" @click="setStageAllBgIdle(activeStageEdit)">
+              全部设为空闲
+            </button>
+          </div>
+        </div>
+
+        <!-- 子视图 B：导入「最坏干扰搜索 (AutoTune)」搜出的最坏干扰组合 -->
+        <div v-else class="mne-row-sub worst">
+          <span class="mrs-tag worst">最坏搜索安全包络</span>
+          <label class="mrs-search-pick">
+            <span>选择搜索结果</span>
+            <select
+              :value="activeStageEdit.selected_worst_opt_id || ''"
+              class="mb-sel wide"
+              @change="onSelectWorstOption(activeStageEdit, ($event.target as HTMLSelectElement).value)"
+            >
+              <optgroup
+                v-if="autotuneJobOptions.length > 0"
+                label="本平台「最坏干扰搜索」实板搜出结果"
+              >
+                <option
+                  v-for="opt in autotuneJobOptions"
+                  :key="opt.option_id"
+                  :value="opt.option_id"
+                >
+                  {{ opt.title }}
+                  {{
+                    opt.per_program_slowdown?.[activeStageEdit.prog_key]
+                      ? ` · 对当前C0程序 ${opt.per_program_slowdown[activeStageEdit.prog_key].toFixed(2)}×`
+                      : ''
+                  }}
+                </option>
+              </optgroup>
+              <optgroup label="体系结构标准三通道最坏包络模板">
+                <option
+                  v-for="opt in archEnvelopeOptions"
+                  :key="opt.option_id"
+                  :value="opt.option_id"
+                >
+                  {{ opt.title }}
+                </option>
+              </optgroup>
+            </select>
+          </label>
+
+          <button
+            type="button"
+            class="mrs-link-btn"
+            title="从历史搜索记录中自动挑选使当前 C0 程序减速最大的候选配置"
+            @click="autoMatchStageWorstOption(activeStageEdit)"
+          >
+            自动匹配当前C0最坏项
+          </button>
+
+          <button
+            type="button"
+            class="mrs-link-btn accent"
+            title="前往『最坏干扰搜索』为目标开发板运行新一轮自动搜索"
+            @click="router.push({ path: '/contention', query: { tab: 'autotune' } })"
+          >
+            去跑新搜索 →
+          </button>
+
+          <div v-if="activeStageEdit.bg_interferers?.length" class="mrs-if-chips">
+            <span
+              v-for="c in activeStageEdit.bg_interferers"
+              :key="'ifc-' + c.core_id"
+              class="if-chip"
+              :class="{ idle: !c.enabled }"
+            >
+              {{ formatInterfererChip(c) }}
+            </span>
+          </div>
+        </div>
       </div>
     </div>
 
-    <!-- 4. 图示二：端到端因果链双轨时序甘特瀑布图与截止期红线（按需切换或固定对照） -->
+    <!-- 4. 图示二：端到端因果链双轨时序甘特瀑布图与截止期红线 -->
     <div
       v-if="ganttScene && runResult && (mbViewLayer === 'gantt' || isMbLayerPinned('gantt'))"
       class="mb-diagram-zone"
     >
       <div class="mbd-head">
-        <strong>{{ mbViewLayer !== 'gantt' ? '📌 ' : '' }}端到端因果链时序甘特图（单核理想链路 vs 多核争用链路）</strong>
+        <strong>{{ mbViewLayer !== 'gantt' ? '📌 ' : '' }}端到端因果链时序甘特图（单核理想链路 vs 当前背景负载链路）</strong>
         <div class="mb-gantt-legend">
           <span><i class="g-sw solo" />单核计算耗时</span>
-          <span><i class="g-sw net" />多核共享存储争用延时 (+ΔT)</span>
+          <span><i class="g-sw net" />同板多核争用延时 (+ΔT)</span>
           <span><i class="g-sw hwm" />最坏抖动上界</span>
           <span><i class="g-sw dl" />端到端截止期 D<sub>E2E</sub></span>
           <button
@@ -732,7 +1210,6 @@ watch(
           </pattern>
         </defs>
 
-        <!-- 时间刻度网格 -->
         <g v-for="(tk, ti) in ganttScene.ticks" :key="ti">
           <line :x1="tk.x" y1="14" :x2="tk.x" :y2="ganttScene.H - 22" stroke="#edf2f7" stroke-width="1" />
           <text :x="tk.x" :y="ganttScene.H - 6" text-anchor="middle" class="svg-axis-txt">
@@ -740,11 +1217,9 @@ watch(
           </text>
         </g>
 
-        <!-- 轨道标签 -->
         <text x="10" y="39" class="svg-track-lbl">单核理想链路</text>
-        <text x="10" :y="ganttScene.isForkJoin ? 94 : 84" class="svg-track-lbl">多核争用链路</text>
+        <text x="10" :y="ganttScene.isForkJoin ? 94 : 84" class="svg-track-lbl">多核并发链路</text>
 
-        <!-- Track 1: Solo 理想无争用链 -->
         <g v-for="b in ganttScene.bars" :key="'gs-' + b.st.stage_id">
           <rect
             :x="b.sX"
@@ -766,7 +1241,6 @@ watch(
           </text>
         </g>
 
-        <!-- Track 2: 多核/跨域争用实测链 -->
         <g v-for="b in ganttScene.bars" :key="'gc-' + b.st.stage_id">
           <rect
             :x="b.cBaseX"
@@ -784,7 +1258,6 @@ watch(
             height="20"
             fill="url(#mb-hatch)"
           />
-          <!-- HWM 尾部触须 -->
           <line
             :x1="b.cNetX + b.cNetW"
             :y1="78 + b.laneOffset"
@@ -812,7 +1285,6 @@ watch(
           </text>
         </g>
 
-        <!-- 端到端截止时限红线 D_E2E -->
         <line
           :x1="ganttScene.deadlineX"
           y1="12"
@@ -836,7 +1308,7 @@ watch(
       </svg>
     </div>
 
-    <!-- 5. 紧凑三线表：各节点实板/孪生指标汇总（按需切换或固定对照） -->
+    <!-- 5. 紧凑三线表：各节点实板/孪生指标汇总 -->
     <div
       v-if="runResult?.stages?.length && (mbViewLayer === 'table' || isMbLayerPinned('table'))"
       class="mb-table-zone"
@@ -854,7 +1326,8 @@ watch(
             <th>节点</th>
             <th>关键级 / 频率</th>
             <th>绑定节点来源</th>
-            <th>被测程序 (GCC)</th>
+            <th>★C0 被测程序</th>
+            <th>后台核负载模式与配置 (CPU 1~3)</th>
             <th>单核基线</th>
             <th>并发耗时</th>
             <th>争用延时 +ΔT</th>
@@ -877,6 +1350,12 @@ watch(
               </span>
             </td>
             <td>{{ progShortTitle(st.prog_key) }} <code class="mono">{{ st.compile_flags }}</code></td>
+            <td>
+              <span class="tbl-mode-badge" :class="st.bg_mode === 'worst_search' ? 'worst' : 'real'">
+                {{ st.bg_mode === 'worst_search' ? '最坏搜索' : '真实应用' }}
+              </span>
+              <span class="tbl-bg-desc">{{ st.bg_summary }}</span>
+            </td>
             <td class="mono">{{ st.solo_ms.toFixed(2) }} ms</td>
             <td class="mono">{{ st.corun_ms.toFixed(2) }} ms ({{ st.if_ratio }}×)</td>
             <td class="mono warn">+{{ st.net_delay_ms.toFixed(2) }} ms</td>
@@ -895,10 +1374,156 @@ watch(
 .mb-orchestrator {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   padding: 14px 22px 24px;
   background: #ffffff;
   color: #1e293b;
+}
+
+.mb-mode-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 12px;
+  background: #f4f8f6;
+  border: 1px solid #d5e3de;
+  border-radius: 5px;
+}
+
+.mms-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mms-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.mms-seg {
+  display: inline-flex;
+  background: #ffffff;
+  border: 1px solid #c5d6d0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.mms-seg button {
+  background: transparent;
+  border: none;
+  border-right: 1px solid #dce7e3;
+  padding: 4px 11px;
+  font-size: 11.8px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+}
+
+.mms-seg button:last-child {
+  border-right: none;
+}
+
+.mms-seg button:hover {
+  background: #eef5f2;
+}
+
+.mms-seg button.active {
+  background: var(--rvs-accent, #1e6f5c);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.mms-right {
+  font-size: 11.3px;
+}
+
+.mms-tag {
+  color: #64748b;
+}
+
+.mms-tag.ok {
+  color: #1f5447;
+  font-weight: 600;
+}
+
+.mb-dual-compare-card {
+  background: #fbfdfc;
+  border: 1px solid #c8dad3;
+  border-left: 3.5px solid var(--rvs-accent, #1e6f5c);
+  border-radius: 5px;
+  padding: 9px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mdcc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12.2px;
+  color: #0f172a;
+}
+
+.mdcc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.mdcc-col {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mdcc-tag {
+  display: inline-block;
+  align-self: flex-start;
+  font-size: 10.8px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+
+.mdcc-tag.real {
+  background: #e6f4f0;
+  color: #1e6f5c;
+}
+
+.mdcc-tag.worst {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.mdcc-tag.delta {
+  background: #f1f5f9;
+  color: #334155;
+}
+
+.mdcc-val {
+  font-size: 12.5px;
+  color: #0f172a;
+}
+
+.mdcc-val em {
+  font-style: normal;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.mdcc-sub {
+  font-size: 11.3px;
+  color: #475569;
 }
 
 .mb-layer-bar {
@@ -1022,6 +1647,16 @@ watch(
   background: #e2e8f0;
 }
 
+.mb-btn.outline {
+  background: #ffffff;
+  color: var(--rvs-accent, #1e6f5c);
+  border: 1px solid var(--rvs-accent, #1e6f5c);
+}
+
+.mb-btn.outline:hover {
+  background: #f0f7f4;
+}
+
 .mb-btn.primary {
   background: var(--rvs-accent);
   color: #ffffff;
@@ -1138,12 +1773,6 @@ watch(
   font-size: 12.5px;
 }
 
-.mbd-src {
-  font-size: 11.2px;
-  color: #64748b;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-
 .mb-dag-svg,
 .mb-gantt-svg {
   width: 100%;
@@ -1158,9 +1787,22 @@ watch(
 
 .svg-nd-title {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.2px;
+  font-size: 11px;
   font-weight: 700;
   fill: #0f172a;
+}
+
+.svg-mode-pill {
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.svg-mode-pill.real {
+  fill: #1e6f5c;
+}
+
+.svg-mode-pill.worst {
+  fill: #92400e;
 }
 
 .svg-crit-txt {
@@ -1172,13 +1814,13 @@ watch(
 
 .svg-hz-txt {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 9.8px;
+  font-size: 9.6px;
   fill: #64748b;
 }
 
 .svg-board-txt {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 10px;
+  font-size: 9.8px;
   fill: #64748b;
 }
 
@@ -1189,22 +1831,26 @@ watch(
 
 .svg-prog-txt {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 9.6px;
+  font-size: 9.5px;
   fill: #334155;
 }
 
 .svg-core-pill {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 8.8px;
+  font-size: 8.6px;
   font-weight: 700;
   fill: #ffffff;
 }
 
 .svg-core-bg {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 8.8px;
+  font-size: 8.4px;
   font-weight: 600;
-  fill: #334155;
+  fill: #1e293b;
+}
+
+.svg-core-bg.muted {
+  fill: #94a3b8;
 }
 
 .svg-lat-txt {
@@ -1225,33 +1871,120 @@ watch(
   fill: var(--rvs-accent);
 }
 
-.mb-node-editor {
+.mb-node-editor-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 12px;
+  background: #f8fafc;
+  border: 1px solid #dbe4ec;
+  border-left: 3.5px solid var(--rvs-accent, #1e6f5c);
+  border-radius: 4px;
+  font-size: 11.8px;
+}
+
+.mne-row-top {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  padding: 6px 10px;
-  background: #f8fafc;
-  border-left: 3px solid var(--rvs-accent);
-  font-size: 11.8px;
 }
 
 .mne-badge {
   font-weight: 700;
   color: #1e3a4c;
-  margin-right: 4px;
+  margin-right: 2px;
 }
 
-.mb-node-editor label {
+.mne-row-top label,
+.mne-row-sub label {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   color: #475569;
 }
 
-.mb-sel {
+.mne-mode-switch {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mms-sub-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.mne-seg {
+  display: inline-flex;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.mne-seg button {
+  background: transparent;
   border: none;
-  background: #edf2f7;
+  border-right: 1px solid #e2e8f0;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+}
+
+.mne-seg button:last-child {
+  border-right: none;
+}
+
+.mne-seg button.active {
+  background: var(--rvs-accent, #1e6f5c);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.mne-row-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 7px;
+  border-top: 1px dashed #cbd5e1;
+}
+
+.mrs-tag {
+  font-size: 10.8px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 3px;
+}
+
+.mrs-tag.real {
+  background: #e6f4f0;
+  color: #1e6f5c;
+}
+
+.mrs-tag.worst {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.cp-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #334155;
+  background: #e2e8f0;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.mb-sel {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
   color: #0f172a;
   font-size: 11.6px;
   font-weight: 600;
@@ -1259,9 +1992,83 @@ watch(
   border-radius: 3px;
 }
 
-.mb-range {
-  width: 84px;
-  accent-color: var(--rvs-accent);
+.mb-sel.wide {
+  min-width: 280px;
+  max-width: 440px;
+}
+
+.mrs-quick-btns {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.mrs-link-btn {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  border-radius: 3px;
+  padding: 3px 8px;
+  font-size: 11.2px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mrs-link-btn:hover {
+  background: #f1f5f9;
+}
+
+.mrs-link-btn.accent {
+  border-color: var(--rvs-accent, #1e6f5c);
+  color: var(--rvs-accent, #1e6f5c);
+}
+
+.mrs-if-chips {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.if-chip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  background: #fff8ed;
+  border: 1px solid #fed7aa;
+  color: #7c2d12;
+  padding: 2px 7px;
+  border-radius: 3px;
+}
+
+.if-chip.idle {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #64748b;
+}
+
+.tbl-mode-badge {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  margin-right: 5px;
+}
+
+.tbl-mode-badge.real {
+  background: #e6f4f0;
+  color: #1e6f5c;
+}
+
+.tbl-mode-badge.worst {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.tbl-bg-desc {
+  font-size: 11.2px;
+  color: #334155;
 }
 
 .mb-gantt-legend {

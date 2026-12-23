@@ -517,6 +517,24 @@ export interface GccOptBenchmarkResponse {
   ab_delta?: GccOptAbDelta | null
 }
 
+export type MultiBoardBgMode = 'real_apps' | 'worst_search'
+
+export interface MultiBoardWorstSearchOption {
+  option_id: string
+  source_type: 'autotune_job' | 'arch_envelope' | string
+  job_id: number | null
+  job_name: string
+  board_id: number | null
+  board_name: string
+  rank: number
+  geo_slowdown: number
+  short_tag: string
+  title: string
+  detail: string
+  interferers: CoreInterfererSpec[]
+  per_program_slowdown: Record<string, number>
+}
+
 export interface MultiBoardStageSpec {
   stage_id: string
   title: string
@@ -528,6 +546,11 @@ export interface MultiBoardStageSpec {
   compile_flags: string
   working_set_kb: number
   iterations: number
+  bg_mode?: MultiBoardBgMode
+  bg_real_progs?: string[]
+  bg_interferers?: CoreInterfererSpec[]
+  bg_search_label?: string
+  selected_worst_opt_id?: string
   bg_profile: string
   bg_intensity_pct: number
   stage_budget_ms: number
@@ -568,6 +591,9 @@ export interface PublicDatasetMeta {
 export interface MultiBoardStageResult extends MultiBoardStageSpec {
   exec_source: 'live_board' | 'public_dataset_twin' | string
   board_name: string
+  bg_mode?: MultiBoardBgMode
+  bg_summary?: string
+  bg_core_labels?: string[]
   solo_ms: number
   corun_ms: number
   hwm_ms: number
@@ -984,9 +1010,11 @@ export const contentionApi = {
     run_on_board?: boolean
   }) => api.post<GccOptBenchmarkResponse>('/contention/benchmark-gcc-opts', data),
   getMultiBoardCatalog: () =>
-    api.get<{ scenarios: MultiBoardScenarioTemplate[]; public_datasets: PublicDatasetMeta[] }>(
-      '/contention/multiboard/catalog',
-    ),
+    api.get<{
+      scenarios: MultiBoardScenarioTemplate[]
+      public_datasets: PublicDatasetMeta[]
+      worst_search_options?: MultiBoardWorstSearchOption[]
+    }>('/contention/multiboard/catalog'),
   runMultiBoardScenario: (data: {
     scenario_key: string
     scenario_name?: string
