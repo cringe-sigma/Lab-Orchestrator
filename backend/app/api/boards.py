@@ -1,6 +1,8 @@
 """板子管理、SSH 自动发现维护、排他锁控制与远程 Agent 轮询 API"""
 from __future__ import annotations
 
+import asyncio
+import json
 import secrets
 from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Header, Query
@@ -8,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.database import get_db
+from app.db.database import get_db, async_session_factory
 from app.models.board import Board, BoardStatus, BoardType, ConnType, DiscoverySource
 from app.models.user import User
 from app.models.audit_log import record_audit_log
@@ -18,6 +20,13 @@ from app.api.auth import (
     get_effective_permissions,
 )
 from app.services.board_manager import board_manager
+from app.services.board_power import (
+    POWER_DRIVER_LABELS,
+    POWER_PRESET_TEMPLATES,
+    default_power_config,
+    extract_board_power_config,
+    execute_board_power_action,
+)
 from app.services.board_discovery import (
     parse_hw_info_json,
     ensure_memory_topology_in_hw_info,
@@ -159,6 +168,14 @@ async def _build_board_responses(
     items: list[BoardResponse] = []
     for b in boards:
         token_val = b.board_token if (show_token and b.conn_type == ConnType.REMOTE.value) else None
+        parsed_hw = ensure_memory_topology_in_hw_info(
+            parse_hw_info_json(b.hw_info),
+            board_name=b.name,
+            board_type=b.board_type,
+            conn_type=b.conn_type,
+            description=b.description or "",
+        )
+        parsed_hw["power_control"] = extract_board_power_config(parsed_hw, mask_secret=True)
         items.append(
             BoardResponse(
                 id=b.id,
@@ -172,13 +189,7 @@ async def _build_board_responses(
                 ssh_alias=b.ssh_alias or "",
                 discovery_source=b.discovery_source or DiscoverySource.MANUAL.value,
                 auto_maintain=True if b.auto_maintain is None else bool(b.auto_maintain),
-                hw_info=ensure_memory_topology_in_hw_info(
-                    parse_hw_info_json(b.hw_info),
-                    board_name=b.name,
-                    board_type=b.board_type,
-                    conn_type=b.conn_type,
-                    description=b.description or "",
-                ),
+                hw_info=parsed_hw,
                 jump_host=b.jump_host or "",
                 serial_port=b.serial_port or "",
                 serial_baud=b.serial_baud or 115200,
@@ -201,6 +212,17 @@ async def get_auto_detected_candidates(
 ):
     """返回后台守护协程自动感知到的本机未纳管 SSH / USB 串口开发板快照"""
     return get_auto_detected_unmanaged_snapshot()
+
+
+@router.get("/power-presets")
+async def get_board_power_presets(
+    _user: User = Depends(require_permission("boards:read")),
+):
+    """返回常用远程电源控制与物理按键接口预设模板"""
+    return {
+        "drivers": POWER_DRIVER_LABELS,
+        "presets": POWER_PRESET_TEMPLATES,
+    }
 
 
 @router.get("/", response_model=list[BoardResponse])
@@ -822,6 +844,176 @@ async def delete_board(
     )
 
     return {"success": True, "message": f"板子 '{board_name}' 已删除"}
+
+
+# ================================================================
+#  远程电源控制与物理开关/复位按键连接口 API
+# ================================================================
+
+
+class BoardPowerConfigUpdate(BaseModel):
+    driver: str = "ssh_soft"
+    wiring_mode: str = "power_rail"
+    wol_mac: str = ""
+    http_method: str = "GET"
+    on_url: str = ""
+    off_url: str = ""
+    cycle_url: str = ""
+    button_short_url: str = ""
+    button_long_url: str = ""
+    status_url: str = ""
+    auth_token: str = ""          # 留空保持原密钥不变
+    clear_auth_token: bool = False
+    headers_json: str = ""
+    on_body: str = ""
+    off_body: str = ""
+    relay_port: str = ""
+    relay_baud: int = 9600
+    payload_format: str = "hex"
+    on_payload: str = "A0 01 01 A2"
+    off_payload: str = "A0 01 00 A1"
+    aux_board_id: int | None = None
+    gpio_pin: int = 17
+    active_low: bool = False
+    on_cmd: str = ""
+    off_cmd: str = ""
+    pulse_cmd: str = ""
+    cycle_delay_sec: float = 3.5
+    pulse_short_ms: int = 300
+    pulse_long_ms: int = 4500
+    safe_shutdown_before_off: bool = True
+
+
+class BoardPowerActionRequest(BaseModel):
+    action: str  # on | off | cycle | button_short | button_long | soft_reboot | soft_poweroff | test
+    force: bool = False
+
+
+async def _schedule_post_boot_reprobe(board_id: int) -> None:
+    """在远程上电或重启后于后台按 12s / 24s / 38s 梯度探测一次，连通即自动恢复在线"""
+    for wait_s in (12.0, 12.0, 14.0):
+        await asyncio.sleep(wait_s)
+        try:
+            async with async_session_factory() as session:
+                b = await session.get(Board, board_id)
+                if not b or not b.is_active:
+                    return
+                if b.conn_type == ConnType.SSH.value and b.host:
+                    await probe_single_ssh_board(session, b, force_even_if_locked=True, manual_trigger=True)
+                    if b.status in (BoardStatus.ONLINE.value, BoardStatus.BUSY.value):
+                        return
+        except Exception:
+            continue
+
+
+@router.put("/{board_id}/power-config", response_model=BoardResponse)
+async def update_board_power_config(
+    board_id: int,
+    body: BoardPowerConfigUpdate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:exec")),
+):
+    """配置开发板绑定的外部远程开关机/物理按键连接口参数"""
+    board = await db.get(Board, board_id)
+    if not board or not board.is_active:
+        raise HTTPException(status_code=404, detail="板子不存在")
+
+    perms = await get_effective_permissions(user, db)
+    if board.locked_by and board.locked_by != user.id and "users:manage" not in perms:
+        raise HTTPException(status_code=409, detail="该开发板当前正被其他成员独占锁定，无法修改电源接口")
+
+    hw = parse_hw_info_json(board.hw_info)
+    prev_cfg = default_power_config()
+    if isinstance(hw.get("power_control"), dict):
+        prev_cfg.update(hw["power_control"])
+
+    new_cfg = default_power_config()
+    dump = body.model_dump()
+    clear_tok = bool(dump.pop("clear_auth_token", False))
+    incoming_tok = str(dump.pop("auth_token", "") or "").strip()
+
+    for k, v in dump.items():
+        if k in new_cfg:
+            new_cfg[k] = v
+
+    if clear_tok:
+        new_cfg["auth_token"] = ""
+    elif incoming_tok:
+        new_cfg["auth_token"] = incoming_tok
+    else:
+        new_cfg["auth_token"] = prev_cfg.get("auth_token", "")
+
+    new_cfg["last_power_state"] = prev_cfg.get("last_power_state", "unknown")
+    new_cfg["last_action"] = prev_cfg.get("last_action", "")
+    new_cfg["last_action_at"] = prev_cfg.get("last_action_at", "")
+
+    hw["power_control"] = new_cfg
+    board.hw_info = json.dumps(hw, ensure_ascii=False)
+    await record_audit_log(
+        db,
+        user_id=user.id,
+        username=user.username,
+        action="board:power_config",
+        board_id=board.id,
+        board_name=board.name,
+        details=f"配置远程电源/按键接口: driver={new_cfg['driver']}, mode={new_cfg['wiring_mode']}",
+        commit=False,
+    )
+    await db.commit()
+    await db.refresh(board)
+    resp = await _build_board_responses([board], db, show_token=("boards:create" in perms))
+    return resp[0]
+
+
+@router.post("/{board_id}/power")
+async def trigger_board_power_action(
+    board_id: int,
+    body: BoardPowerActionRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:exec")),
+):
+    """触发开发板远程开机、关机、断电硬重启、点按实体电源/复位按键或单次接口连通测试"""
+    board = await db.get(Board, board_id)
+    if not board or not board.is_active:
+        raise HTTPException(status_code=404, detail="板子不存在")
+
+    perms = await get_effective_permissions(user, db)
+    is_admin = "users:manage" in perms
+    if body.action != "test":
+        if board.locked_by and board.locked_by != user.id:
+            if not (is_admin and body.force):
+                raise HTTPException(
+                    status_code=409,
+                    detail="该板卡正被其他成员独占锁定实验中，为防损毁实验数据已拦截电源操作（管理员可强制执行）",
+                )
+
+    try:
+        res = await execute_board_power_action(db, board, body.action)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"远程电源/开关接口执行失败: {exc}")
+
+    if body.action != "test":
+        await record_audit_log(
+            db,
+            user_id=user.id,
+            username=user.username,
+            action=f"board:power:{body.action}",
+            board_id=board.id,
+            board_name=board.name,
+            details=res.get("message", ""),
+            commit=False,
+        )
+        await db.commit()
+        if res.get("expect_boot"):
+            asyncio.create_task(_schedule_post_boot_reprobe(board.id))
+
+    resp = await _build_board_responses([board], db, show_token=("boards:create" in perms))
+    return {
+        **res,
+        "board": resp[0],
+    }
 
 
 # ================================================================

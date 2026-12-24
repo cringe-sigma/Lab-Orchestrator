@@ -147,6 +147,54 @@ export interface BoardMemoryTopology {
   }
 }
 
+export interface BoardPowerConfig {
+  driver: 'ssh_soft' | 'http_webhook' | 'usb_serial_relay' | 'aux_gpio' | 'custom_cmd' | string
+  driver_label?: string
+  has_hardware_switch?: boolean
+  wiring_mode: 'power_rail' | 'physical_button' | string
+  wol_mac?: string
+  http_method?: string
+  on_url?: string
+  off_url?: string
+  cycle_url?: string
+  button_short_url?: string
+  button_long_url?: string
+  status_url?: string
+  auth_token?: string
+  has_auth_token?: boolean
+  clear_auth_token?: boolean
+  headers_json?: string
+  on_body?: string
+  off_body?: string
+  relay_port?: string
+  relay_baud?: number
+  payload_format?: 'hex' | 'text' | string
+  on_payload?: string
+  off_payload?: string
+  aux_board_id?: number | null
+  gpio_pin?: number
+  active_low?: boolean
+  on_cmd?: string
+  off_cmd?: string
+  pulse_cmd?: string
+  cycle_delay_sec?: number
+  pulse_short_ms?: number
+  pulse_long_ms?: number
+  safe_shutdown_before_off?: boolean
+  last_power_state?: string
+  last_action?: string
+  last_action_at?: string
+}
+
+export interface BoardPowerPresetItem {
+  id: string
+  name: string
+  driver: string
+  wiring_mode: string
+  tip: string
+  config: Partial<BoardPowerConfig>
+}
+
 export interface BoardHwInfo {
   hostname?: string
   model?: string
@@ -171,6 +219,7 @@ export interface BoardHwInfo {
   load_avg?: string
   memory_topology?: BoardMemoryTopology
   memory_topology_overrides?: Record<string, any>
+  power_control?: BoardPowerConfig
   polling_paused_for_lock?: boolean
   retry_halted?: boolean
   last_error?: string
@@ -319,6 +368,24 @@ export const boardApi = {
     api.post<BoardData>(`/boards/${id}/unlock`, { force }),
   exec: (id: number, command: string, password?: string) =>
     api.post<{ output: string }>(`/boards/${id}/exec`, { command, password: password || '' }),
+  powerPresets: () =>
+    api.get<{ drivers: Record<string, string>; presets: BoardPowerPresetItem[] }>('/boards/power-presets'),
+  savePowerConfig: (id: number, config: Partial<BoardPowerConfig>) =>
+    api.put<BoardData>(`/boards/${id}/power-config`, config),
+  powerAction: (
+    id: number,
+    action: 'on' | 'off' | 'cycle' | 'button_short' | 'button_long' | 'soft_reboot' | 'soft_poweroff' | 'test',
+    force = false,
+  ) =>
+    api.post<{
+      ok: boolean
+      action: string
+      driver: string
+      power_state?: string
+      expect_boot?: boolean
+      message: string
+      board: BoardData
+    }>(`/boards/${id}/power`, { action, force }),
   delete: (id: number, password: string) =>
     api.delete(`/boards/${id}`, { data: { password } }),
 }

@@ -32,7 +32,8 @@ _DATA_DIR = os.path.join(_BACKEND_ROOT, "data")
 _CONFIG_PATH = os.path.join(_DATA_DIR, "tunnel_config.json")
 
 _TRYCF_URL_RE = re.compile(r"(https://[a-zA-Z0-9-]+\.trycloudflare\.com)")
-_LHR_URL_RE = re.compile(r"(https://[a-zA-Z0-9-]+\.lhr\.life)")
+_LHR_URL_RE = re.compile(r"(https://[a-zA-Z0-9.-]+\.lhr\.life)")
+_PINGGY_URL_RE = re.compile(r"(https://[a-zA-Z0-9.-]+\.pinggy\.(?:net|link|io))")
 
 # Cloudflare Argo Tunnel 官方全球 Anycast 边缘节点 IPv4 兜底列表 (Port 7844 TCP/UDP)
 _CF_FALLBACK_EDGE_IPS = (
@@ -157,6 +158,7 @@ class PublicTunnelManager:
         self._last_error: str = ""
         self._transport_protocol: str = "quic"  # quic (首选抗丢包) | http2 (UDP 受阻自动回退)
         self._quic_fallback_triggered: bool = False
+        self._runtime_fallback_mode: str = ""  # trycloudflare 匿名限流时自动切换 localhost_run / pinggy_443
         self._direct_edges: list[str] = []
         self._bypassed_fake_ip: bool = False
         self._registered_conns: int = 0
@@ -250,7 +252,10 @@ class PublicTunnelManager:
             self._logs.append(clean)
 
     def _build_command(self) -> tuple[list[str], dict[str, str]]:
-        mode = self._config.get("mode", "cloudflare_quick")
+        cfg_mode = self._config.get("mode", "cloudflare_quick")
+        with self._lock:
+            rt_fb = self._runtime_fallback_mode if cfg_mode == "cloudflare_quick" else ""
+        mode = rt_fb or cfg_mode
         env = _sanitize_tunnel_env()
 
         if mode in ("cloudflare_quick", "cloudflare_token"):
@@ -315,16 +320,22 @@ class PublicTunnelManager:
             ssh_bin = find_ssh_binary()
             if not os.path.isfile(ssh_bin):
                 raise RuntimeError("未检测到系统 OpenSSH 客户端")
+            lhr_ips = _resolve_doh_ipv4("localhost.run", timeout=2.5)
+            host_opts = ["-o", f"HostName={lhr_ips[0]}"] if lhr_ips else []
             with self._lock:
-                self._transport_protocol = "ssh-http"
-                self._direct_edges = []
+                self._transport_protocol = "ssh-https"
+                self._direct_edges = [f"{lhr_ips[0]}:22"] if lhr_ips else []
+                self._bypassed_fake_ip = bool(lhr_ips)
             return (
                 [
                     ssh_bin,
                     "-N",
                     "-T",
+                    *host_opts,
                     "-o",
                     "StrictHostKeyChecking=accept-new",
+                    "-o",
+                    "ConnectTimeout=8",
                     "-o",
                     "ServerAliveInterval=20",
                     "-o",
@@ -334,6 +345,41 @@ class PublicTunnelManager:
                     "-R",
                     f"80:127.0.0.1:{self.local_port}",
                     "nokey@localhost.run",
+                ],
+                env,
+            )
+
+        if mode == "pinggy_443":
+            ssh_bin = find_ssh_binary()
+            if not os.path.isfile(ssh_bin):
+                raise RuntimeError("未检测到系统 OpenSSH 客户端")
+            pg_ips = _resolve_doh_ipv4("a.pinggy.io", timeout=2.5)
+            host_opts = ["-o", f"HostName={pg_ips[0]}"] if pg_ips else []
+            with self._lock:
+                self._transport_protocol = "ssh-443-https"
+                self._direct_edges = [f"{pg_ips[0]}:443"] if pg_ips else []
+                self._bypassed_fake_ip = bool(pg_ips)
+            return (
+                [
+                    ssh_bin,
+                    "-p",
+                    "443",
+                    "-N",
+                    "-T",
+                    *host_opts,
+                    "-o",
+                    "StrictHostKeyChecking=accept-new",
+                    "-o",
+                    "ConnectTimeout=8",
+                    "-o",
+                    "ServerAliveInterval=20",
+                    "-o",
+                    "ServerAliveCountMax=2",
+                    "-o",
+                    "ExitOnForwardFailure=yes",
+                    "-R",
+                    f"0:127.0.0.1:{self.local_port}",
+                    "nokey@a.pinggy.io",
                 ],
                 env,
             )
@@ -436,18 +482,37 @@ class PublicTunnelManager:
                 self._append_log(raw_line)
                 m_cf = _TRYCF_URL_RE.search(raw_line)
                 m_lhr = _LHR_URL_RE.search(raw_line)
-                found_url = m_cf.group(1) if m_cf else (m_lhr.group(1) if m_lhr else "")
+                m_pg = _PINGGY_URL_RE.search(raw_line) if "dashboard.pinggy" not in raw_line else None
+                found_url = (
+                    m_cf.group(1)
+                    if m_cf
+                    else (m_lhr.group(1) if m_lhr else (m_pg.group(1) if m_pg else ""))
+                )
                 if found_url:
                     with self._lock:
                         if self._proc is proc:
                             self._public_url = found_url
-                            if self._registered_conns > 0 or m_lhr:
+                            if self._registered_conns > 0 or m_lhr or m_pg:
                                 self._state = "running"
                                 self._last_error = ""
                                 self._url_ready_event.set()
                             print(
                                 f"[PublicTunnel] 校外公网 HTTPS 隧道域名已就绪 ({self._transport_protocol.upper()}): {found_url}"
                             )
+
+                low_line = raw_line.lower()
+                if "failed to unmarshal quick tunnel" in low_line or "error code: 1015" in low_line:
+                    with self._lock:
+                        if self._proc is proc and self._config.get("mode") == "cloudflare_quick":
+                            self._runtime_fallback_mode = "localhost_run"
+                            self._append_log(
+                                "[AutoFailover] trycloudflare 匿名隧道触发临时配额限流，已自动无感切换至备用免配置 HTTPS 隧道 (localhost.run)"
+                            )
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                    return
 
                 if "Registered tunnel connection" in raw_line or (
                     "Connection" in raw_line and "registered" in raw_line
@@ -637,6 +702,7 @@ class PublicTunnelManager:
                 elif tok_val:
                     self._config["cf_token"] = tok_val
             self._quic_fallback_triggered = False
+            self._runtime_fallback_mode = ""
             self._save_config()
             enabled = bool(self._config.get("enabled", True))
 
@@ -650,6 +716,7 @@ class PublicTunnelManager:
         with self._lock:
             self._config["enabled"] = True
             self._quic_fallback_triggered = False
+            self._runtime_fallback_mode = ""
             self._save_config()
         self._terminate_process()
         self.start_background_watchdog(self.local_port)
@@ -661,11 +728,12 @@ class PublicTunnelManager:
         with self._lock:
             proc = self._proc
             alive = proc is not None and proc.poll() is None
+            eff_mode = self._runtime_fallback_mode or self._config.get("mode", "cloudflare_quick")
             state = self._state
             if not self._config.get("enabled", True):
                 state = "stopped"
             elif alive and self._public_url and (
-                self._registered_conns > 0 or self._config.get("mode") not in ("cloudflare_quick", "cloudflare_token")
+                self._registered_conns > 0 or eff_mode not in ("cloudflare_quick", "cloudflare_token")
             ):
                 state = "running"
             elif alive and state == "stopped":

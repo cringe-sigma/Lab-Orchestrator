@@ -36,6 +36,8 @@ const activeTab = ref<MobileTab>('status')
 const loading = ref(true)
 const refreshingBoardId = ref<number | null>(null)
 const lockingBoardId = ref<number | null>(null)
+const powerExpandedBoardId = ref<number | null>(null)
+const powerBusyBoardId = ref<number | null>(null)
 const toastMsg = ref('')
 const errorMsg = ref('')
 
@@ -354,6 +356,28 @@ function syncPolling() {
   } else if (pollTimer !== null) {
     window.clearInterval(pollTimer)
     pollTimer = null
+  }
+}
+
+async function handleMobilePower(
+  b: BoardData,
+  action: 'on' | 'off' | 'cycle' | 'button_short' | 'soft_reboot',
+) {
+  const confirmMap: Record<string, string> = {
+    off: `确定远程关闭/断电 "${b.name}" 吗？`,
+    cycle: `确定对 "${b.name}" 执行断电硬重启吗？`,
+    soft_reboot: `确定对 "${b.name}" 执行 SSH 软重启吗？`,
+  }
+  if (confirmMap[action] && !window.confirm(confirmMap[action])) return
+  powerBusyBoardId.value = b.id
+  try {
+    const res = await boardApi.powerAction(b.id, action)
+    showToast(res.data.message || '远程开关指令已执行')
+    await loadAll(true)
+  } catch (err: any) {
+    showError(err.response?.data?.detail || err.message || '远程开关操作失败')
+  } finally {
+    powerBusyBoardId.value = null
   }
 }
 
@@ -849,11 +873,62 @@ onUnmounted(() => {
             </button>
             <button
               type="button"
+              class="mpc-btn ghost"
+              @click="powerExpandedBoardId = powerExpandedBoardId === b.id ? null : b.id"
+            >
+              ⚡ {{ powerExpandedBoardId === b.id ? '收起电源' : '远程开关' }}
+            </button>
+            <button
+              type="button"
               class="mpc-btn primary"
               :disabled="b.status !== 'online' && b.status !== 'busy'"
               @click="jumpToLaunchForBoard(b.id)"
             >
               选方案实测 →
+            </button>
+          </div>
+
+          <div v-if="powerExpandedBoardId === b.id" class="mpc-power-strip">
+            <button
+              type="button"
+              class="mpc-pbtn on"
+              :disabled="powerBusyBoardId === b.id"
+              @click="handleMobilePower(b, 'on')"
+            >
+              开机/上电
+            </button>
+            <button
+              type="button"
+              class="mpc-pbtn pulse"
+              :disabled="powerBusyBoardId === b.id"
+              @click="handleMobilePower(b, 'button_short')"
+            >
+              点按按键
+            </button>
+            <button
+              type="button"
+              class="mpc-pbtn cycle"
+              :disabled="powerBusyBoardId === b.id"
+              @click="handleMobilePower(b, 'cycle')"
+            >
+              硬重启
+            </button>
+            <button
+              v-if="b.conn_type === 'ssh'"
+              type="button"
+              class="mpc-pbtn"
+              :disabled="powerBusyBoardId === b.id || b.status !== 'online'"
+              @click="handleMobilePower(b, 'soft_reboot')"
+            >
+              软重启
+            </button>
+            <button
+              type="button"
+              class="mpc-pbtn off"
+              :disabled="powerBusyBoardId === b.id"
+              @click="handleMobilePower(b, 'off')"
+            >
+              关机/断电
             </button>
           </div>
         </div>
@@ -2442,5 +2517,44 @@ onUnmounted(() => {
 .mti-txt {
   font-size: 11.5px;
   font-weight: 700;
+}
+.mpc-power-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--rvs-border, #d8e2ef);
+}
+.mpc-pbtn {
+  flex: 1 1 auto;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.mpc-pbtn.on {
+  background: #ecfdf5;
+  border-color: #8cc9b0;
+  color: #0f5132;
+}
+.mpc-pbtn.pulse {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1e40af;
+}
+.mpc-pbtn.cycle {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+.mpc-pbtn.off {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #991b1b;
 }
 </style>

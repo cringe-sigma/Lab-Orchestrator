@@ -343,7 +343,15 @@ function copyStr(txt: string, tag: string) {
                 <input v-model="form.mode" type="radio" value="localhost_run" />
                 <div>
                   <strong>备用免注册 OpenSSH 公网 HTTPS 隧道（localhost.run）</strong>
-                  <span>当网络环境访问 Cloudflare 边缘节点受阻时，一键切换至基于 SSH 端口转发的备用 HTTPS 隧道。</span>
+                  <span>当 Cloudflare 匿名配额限流或边缘节点受阻时自动启用，基于直连 SSH 端口转发生成免配置公网 HTTPS 网址。</span>
+                </div>
+              </label>
+
+              <label class="pfc-radio" :class="{ active: form.mode === 'pinggy_443' }">
+                <input v-model="form.mode" type="radio" value="pinggy_443" />
+                <div>
+                  <strong>备用 443 端口穿透公网 HTTPS 隧道（Pinggy.io over Port 443）</strong>
+                  <span>当校园网同时封锁 UDP 与外部 22 端口时，走标准 HTTPS 443 端口建立公网加密隧道。</span>
                 </div>
               </label>
             </div>

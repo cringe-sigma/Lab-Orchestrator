@@ -4,6 +4,8 @@ import {
   boardApi,
   bookingApi,
   type BoardData,
+  type BoardPowerConfig,
+  type BoardPowerPresetItem,
   type LanDeviceCandidate,
   type LocalSerialCandidate,
   type LocalBoardDiscoveryResult,
@@ -827,6 +829,200 @@ function formatHeartbeatAgo(isoStr: string | null): string {
   if (diffMin < 60) return `${diffMin}m 前`
   return new Date(isoStr).toLocaleTimeString()
 }
+
+// ==================== 远程电源控制与物理开关按键连接口 ====================
+const powerPanelBoardId = ref<number | null>(null)
+const powerBusyId = ref<number | null>(null)
+const powerActionMsgMap = ref<Record<number, { ok: boolean; text: string }>>({})
+const powerConfigTarget = ref<BoardData | null>(null)
+const powerPresets = ref<BoardPowerPresetItem[]>([])
+const powerSelectedPresetId = ref('')
+const powerPresetTip = ref('')
+const powerSaving = ref(false)
+const powerTesting = ref(false)
+const powerModalMsg = ref<{ ok: boolean; text: string } | null>(null)
+
+const powerForm = ref<BoardPowerConfig>({
+  driver: 'ssh_soft',
+  wiring_mode: 'power_rail',
+  wol_mac: '',
+  http_method: 'GET',
+  on_url: '',
+  off_url: '',
+  cycle_url: '',
+  button_short_url: '',
+  button_long_url: '',
+  status_url: '',
+  auth_token: '',
+  clear_auth_token: false,
+  headers_json: '',
+  on_body: '',
+  off_body: '',
+  relay_port: 'COM4',
+  relay_baud: 9600,
+  payload_format: 'hex',
+  on_payload: 'A0 01 01 A2',
+  off_payload: 'A0 01 00 A1',
+  aux_board_id: null,
+  gpio_pin: 17,
+  active_low: false,
+  on_cmd: '',
+  off_cmd: '',
+  pulse_cmd: '',
+  cycle_delay_sec: 3.5,
+  pulse_short_ms: 300,
+  pulse_long_ms: 4500,
+  safe_shutdown_before_off: true,
+})
+
+function getBoardPowerSummary(board: BoardData): string {
+  const pc = board.hw_info?.power_control
+  const drv = pc?.driver || 'ssh_soft'
+  if (drv === 'http_webhook') return pc?.wiring_mode === 'physical_button' ? 'HTTP 按键器' : 'HTTP 智能插座'
+  if (drv === 'usb_serial_relay') return pc?.wiring_mode === 'physical_button' ? 'USB 继电器按键' : 'USB 继电器供电'
+  if (drv === 'aux_gpio') return `辅助板 GPIO${pc?.gpio_pin ?? 17}`
+  if (drv === 'custom_cmd') return '自定义控制口'
+  return pc?.wol_mac ? 'SSH + WoL唤醒' : 'SSH 软控制'
+}
+
+function togglePowerPanel(boardId: number) {
+  powerPanelBoardId.value = powerPanelBoardId.value === boardId ? null : boardId
+}
+
+async function ensurePowerPresetsLoaded() {
+  if (powerPresets.value.length > 0) return
+  try {
+    const res = await boardApi.powerPresets()
+    powerPresets.value = res.data.presets || []
+  } catch {
+    powerPresets.value = []
+  }
+}
+
+async function openPowerConfigModal(board: BoardData) {
+  await ensurePowerPresetsLoaded()
+  const pc = board.hw_info?.power_control
+  powerConfigTarget.value = board
+  powerSelectedPresetId.value = ''
+  powerPresetTip.value = ''
+  powerModalMsg.value = null
+  powerForm.value = {
+    driver: pc?.driver || 'ssh_soft',
+    wiring_mode: pc?.wiring_mode || 'power_rail',
+    wol_mac: pc?.wol_mac || '',
+    http_method: pc?.http_method || 'GET',
+    on_url: pc?.on_url || '',
+    off_url: pc?.off_url || '',
+    cycle_url: pc?.cycle_url || '',
+    button_short_url: pc?.button_short_url || '',
+    button_long_url: pc?.button_long_url || '',
+    status_url: pc?.status_url || '',
+    auth_token: '',
+    clear_auth_token: false,
+    headers_json: pc?.headers_json || '',
+    on_body: pc?.on_body || '',
+    off_body: pc?.off_body || '',
+    relay_port: pc?.relay_port || 'COM4',
+    relay_baud: pc?.relay_baud || 9600,
+    payload_format: pc?.payload_format || 'hex',
+    on_payload: pc?.on_payload || 'A0 01 01 A2',
+    off_payload: pc?.off_payload || 'A0 01 00 A1',
+    aux_board_id: pc?.aux_board_id ?? null,
+    gpio_pin: pc?.gpio_pin ?? 17,
+    active_low: Boolean(pc?.active_low),
+    on_cmd: pc?.on_cmd || '',
+    off_cmd: pc?.off_cmd || '',
+    pulse_cmd: pc?.pulse_cmd || '',
+    cycle_delay_sec: pc?.cycle_delay_sec ?? 3.5,
+    pulse_short_ms: pc?.pulse_short_ms ?? 300,
+    pulse_long_ms: pc?.pulse_long_ms ?? 4500,
+    safe_shutdown_before_off: pc?.safe_shutdown_before_off !== false,
+  }
+}
+
+function applyPowerPreset(presetId: string) {
+  const found = powerPresets.value.find((p) => p.id === presetId)
+  if (!found) return
+  powerSelectedPresetId.value = presetId
+  powerPresetTip.value = found.tip
+  Object.assign(powerForm.value, found.config)
+}
+
+async function savePowerConfigOnly(closeAfter = true): Promise<boolean> {
+  if (!powerConfigTarget.value) return false
+  powerSaving.value = true
+  powerModalMsg.value = null
+  try {
+    const res = await boardApi.savePowerConfig(powerConfigTarget.value.id, powerForm.value)
+    replaceBoard(res.data)
+    powerConfigTarget.value = res.data
+    if (closeAfter) {
+      powerConfigTarget.value = null
+      syncBanner.value = `已保存 "${res.data.name}" 的远程电源与开关按键连接口配置`
+      setTimeout(() => {
+        syncBanner.value = ''
+      }, 4000)
+    }
+    return true
+  } catch (err: any) {
+    powerModalMsg.value = {
+      ok: false,
+      text: err.response?.data?.detail || err.message || '保存电源连接口配置失败',
+    }
+    return false
+  } finally {
+    powerSaving.value = false
+  }
+}
+
+async function handleTestPowerInterface() {
+  if (!powerConfigTarget.value) return
+  const savedOk = await savePowerConfigOnly(false)
+  if (!savedOk || !powerConfigTarget.value) return
+  powerTesting.value = true
+  try {
+    const res = await boardApi.powerAction(powerConfigTarget.value.id, 'test')
+    powerModalMsg.value = { ok: res.data.ok, text: res.data.message }
+  } catch (err: any) {
+    powerModalMsg.value = {
+      ok: false,
+      text: err.response?.data?.detail || err.message || '连接口连通测试失败',
+    }
+  } finally {
+    powerTesting.value = false
+  }
+}
+
+async function triggerBoardPower(
+  board: BoardData,
+  action: 'on' | 'off' | 'cycle' | 'button_short' | 'button_long' | 'soft_reboot',
+) {
+  const dangerLabels: Record<string, string> = {
+    off: `确定要对开发板 "${board.name}" 执行远程关机/断电吗？`,
+    cycle: `确定要对开发板 "${board.name}" 执行断电硬重启 (Power Cycle) 吗？正在运行的进程将中断。`,
+    soft_reboot: `确定要向开发板 "${board.name}" 发送 SSH 软重启 (reboot) 指令吗？`,
+    button_long: `确定要长按开发板 "${board.name}" 实体电源键 4.5 秒强制关机吗？`,
+  }
+  if (dangerLabels[action] && !window.confirm(dangerLabels[action])) {
+    return
+  }
+  powerBusyId.value = board.id
+  powerActionMsgMap.value[board.id] = { ok: true, text: '正在下发远程开关指令...' }
+  try {
+    const res = await boardApi.powerAction(board.id, action)
+    if (res.data.board) {
+      replaceBoard(res.data.board)
+    }
+    powerActionMsgMap.value[board.id] = { ok: res.data.ok, text: res.data.message }
+  } catch (err: any) {
+    powerActionMsgMap.value[board.id] = {
+      ok: false,
+      text: err.response?.data?.detail || err.message || '远程电源操作失败',
+    }
+  } finally {
+    powerBusyId.value = null
+  }
+}
 </script>
 
 <template>
@@ -1206,6 +1402,14 @@ function formatHeartbeatAgo(isoStr: string | null): string {
             >
               {{ execBoardId === board.id ? '▾ 收起快捷指令' : '快捷指令' }}
             </button>
+            <button
+              class="btn-sm btn-power-toggle"
+              :class="{ active: powerPanelBoardId === board.id }"
+              title="远程开关机、断电硬重启、点按实体电源/复位按键及外部开关硬件接口配置"
+              @click="togglePowerPanel(board.id)"
+            >
+              ⚡ {{ powerPanelBoardId === board.id ? '▾ 远程开关' : '远程开关' }}
+            </button>
           </template>
 
           <button
@@ -1244,6 +1448,99 @@ function formatHeartbeatAgo(isoStr: string | null): string {
           >
             移除
           </button>
+        </div>
+
+        <!-- 内嵌远程电源与物理开关按键操作栏 -->
+        <div
+          v-if="powerPanelBoardId === board.id && !isLockedByOther(board)"
+          class="power-ctl-panel"
+        >
+          <div class="pcp-head">
+            <div class="pcp-left">
+              <strong class="pcp-title">远程电源与开关按键控制</strong>
+              <span
+                class="pcp-drv-badge"
+                :class="{ hw: board.hw_info?.power_control?.has_hardware_switch }"
+              >
+                当前接口：{{ getBoardPowerSummary(board) }}
+              </span>
+            </div>
+            <button
+              type="button"
+              class="pcp-cfg-btn"
+              @click="openPowerConfigModal(board)"
+            >
+              ⚙ 配置开关连接口
+            </button>
+          </div>
+
+          <div class="pcp-btn-row">
+            <button
+              type="button"
+              class="pcp-btn on"
+              :disabled="powerBusyId === board.id"
+              title="通过外部智能插座/USB继电器/GPIO上电开机，或发送 WoL 唤醒包"
+              @click="triggerBoardPower(board, 'on')"
+            >
+              🟢 远程开机 / 上电
+            </button>
+
+            <button
+              type="button"
+              class="pcp-btn pulse"
+              :disabled="powerBusyId === board.id"
+              :title="`脉冲短接开发板实体 PWR_BTN / RUN / RESET 按键 (${board.hw_info?.power_control?.pulse_short_ms || 300}ms)，等效人手按一下实体按键`"
+              @click="triggerBoardPower(board, 'button_short')"
+            >
+              🔘 点按实体开关/复位键
+            </button>
+
+            <button
+              type="button"
+              class="pcp-btn cycle"
+              :disabled="powerBusyId === board.id"
+              title="外部断电放电后再重新上电（专治极限压测死机/SSH 卡死；未配硬件开关时回退软重启）"
+              @click="triggerBoardPower(board, 'cycle')"
+            >
+              🔄 断电硬重启
+            </button>
+
+            <button
+              v-if="board.conn_type === 'ssh'"
+              type="button"
+              class="pcp-btn soft"
+              :disabled="powerBusyId === board.id || board.status !== 'online'"
+              title="免外设通过 SSH 发送 sync && sudo reboot 安全软重启"
+              @click="triggerBoardPower(board, 'soft_reboot')"
+            >
+              🔁 SSH 软重启
+            </button>
+
+            <button
+              type="button"
+              class="pcp-btn off"
+              :disabled="powerBusyId === board.id"
+              title="先行 SSH sync 安全落盘（若在线），再切断外部供电或长按电源键关机"
+              @click="triggerBoardPower(board, 'off')"
+            >
+              🔴 关机 / 断电
+            </button>
+          </div>
+
+          <div
+            v-if="!board.hw_info?.power_control?.has_hardware_switch"
+            class="pcp-hint"
+          >
+            提示：树莓派等嵌入式板卡无主板 BMC，纯 SSH 关机或死机后无法靠纯软件重新开机；点击右上「⚙ 配置开关连接口」可接入<strong>智能插座 HTTP 接口、15 元 USB 继电器（串接电源或并联实体按键）或辅助板 GPIO</strong>实现随时远程上下电与点按实体键。
+          </div>
+
+          <div
+            v-if="powerActionMsgMap[board.id]"
+            class="pcp-feedback"
+            :class="powerActionMsgMap[board.id].ok ? 'ok' : 'err'"
+          >
+            {{ powerActionMsgMap[board.id].text }}
+          </div>
         </div>
 
         <!-- 内嵌一键快捷指令面板（主打一键点按巡检/维护，输出自动对齐到新发送命令起始处；长交互引导至大窗 SSH 终端） -->
@@ -1768,6 +2065,233 @@ function formatHeartbeatAgo(isoStr: string | null): string {
       </div>
     </div>
 
+    <!-- ===== 远程电源与物理开关按键连接口配置弹窗 ===== -->
+    <div v-if="powerConfigTarget" class="modal-overlay" @click.self="powerConfigTarget = null">
+      <div class="scan-modal power-cfg-modal">
+        <div class="scan-head">
+          <div>
+            <h3>配置远程电源与物理开关按键连接口 — #{{ powerConfigTarget.id }} {{ powerConfigTarget.name }}</h3>
+            <p>支持智能插座/PDU 网络接口、USB 串口继电器（供电通断或并联开发板实体开机/复位按键）、辅助树莓派 GPIO 及自定义脚本</p>
+          </div>
+          <button class="btn-sm" @click="powerConfigTarget = null">关闭</button>
+        </div>
+
+        <!-- 一键套用常用硬件连接方案 -->
+        <div class="pcm-preset-box">
+          <div class="pcm-row-inline">
+            <label class="pcm-lbl">常用硬件接线方案一键套用：</label>
+            <select
+              :value="powerSelectedPresetId"
+              class="pcm-sel"
+              @change="applyPowerPreset(($event.target as HTMLSelectElement).value)"
+            >
+              <option value="">-- 选择常见智能插座 / USB 继电器 / 实体按键改装模板 --</option>
+              <option v-for="pt in powerPresets" :key="pt.id" :value="pt.id">
+                {{ pt.name }}
+              </option>
+            </select>
+          </div>
+          <div v-if="powerPresetTip" class="pcm-tip-banner">
+            <strong>硬件接线提示：</strong>{{ powerPresetTip }}
+          </div>
+        </div>
+
+        <div class="form-row" style="margin-top: 10px">
+          <div class="form-group">
+            <label>开关连接口类型</label>
+            <select v-model="powerForm.driver">
+              <option value="ssh_soft">SSH 软控制 + Wake-on-LAN (免外设默认)</option>
+              <option value="http_webhook">HTTP 智能插座 / 网络继电器 / PDU / 按键器</option>
+              <option value="usb_serial_relay">本机 USB 串口继电器模块 (CH340 LCUS-1 等)</option>
+              <option value="aux_gpio">辅助管理板 GPIO 控制口 (另一块常开树莓派)</option>
+              <option value="custom_cmd">自定义宿主机命令 / uhubctl USB 单口供电</option>
+            </select>
+          </div>
+
+          <div v-if="powerForm.driver !== 'ssh_soft'" class="form-group">
+            <label>物理接线形态</label>
+            <select v-model="powerForm.wiring_mode">
+              <option value="power_rail">供电通断模式（串接 5V/12V/220V 电源，通电即开机）</option>
+              <option value="physical_button">并联实体按键脉冲模式（并联板载 PWR_BTN / RUN / RESET 键）</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label>Wake-on-LAN 网卡 MAC（选填，x86/工控板支持）</label>
+            <input v-model="powerForm.wol_mac" placeholder="如 DC:A6:32:12:34:56" />
+          </div>
+        </div>
+
+        <!-- 驱动 A：HTTP 智能插座 / 网络继电器 / 按键器 -->
+        <div v-if="powerForm.driver === 'http_webhook'" class="pcm-section">
+          <div class="form-row form-row-4">
+            <div class="form-group">
+              <label>HTTP 请求方法</label>
+              <select v-model="powerForm.http_method">
+                <option value="GET">GET</option>
+                <option value="POST">POST</option>
+                <option value="PUT">PUT</option>
+              </select>
+            </div>
+            <div class="form-group" style="grid-column: span 3">
+              <label>
+                Bearer / API 鉴权令牌（选填，如 HomeAssistant Token）
+                <em v-if="powerConfigTarget.hw_info?.power_control?.has_auth_token">（已存令牌，留空不改）</em>
+              </label>
+              <input v-model="powerForm.auth_token" type="password" placeholder="免鉴权局域网插座留空即可" />
+            </div>
+          </div>
+
+          <div class="form-row" style="margin-top: 8px">
+            <div class="form-group">
+              <label>{{ powerForm.wiring_mode === 'physical_button' ? '短按开机/触发按键 URL *' : '上电开机 (Power ON) URL *' }}</label>
+              <input v-model="powerForm.on_url" placeholder="http://192.168.138.50/cm?cmnd=Power%20On" />
+            </div>
+            <div class="form-group">
+              <label>{{ powerForm.wiring_mode === 'physical_button' ? '长按强制关机按键 URL' : '断电关机 (Power OFF) URL *' }}</label>
+              <input v-model="powerForm.off_url" placeholder="http://192.168.138.50/cm?cmnd=Power%20Off" />
+            </div>
+          </div>
+
+          <div class="form-row" style="margin-top: 8px">
+            <div class="form-group">
+              <label>实体复位键 / 专用硬重启 URL（选填，留空自动按断电→延时→上电执行）</label>
+              <input v-model="powerForm.cycle_url" placeholder="选填，如 http://192.168.138.51/button/reset/press" />
+            </div>
+            <div class="form-group">
+              <label>状态探测 URL（选填，用于单次测试连接口连通性）</label>
+              <input v-model="powerForm.status_url" placeholder="选填，如 http://192.168.138.50/cm?cmnd=Power" />
+            </div>
+          </div>
+
+          <div v-if="powerForm.http_method !== 'GET'" class="form-row" style="margin-top: 8px">
+            <div class="form-group">
+              <label>上电 / 短按请求 JSON Body（选填）</label>
+              <input v-model="powerForm.on_body" placeholder='如 {"entity_id": "switch.pi4_plug"}' />
+            </div>
+            <div class="form-group">
+              <label>断电 / 长按请求 JSON Body（选填）</label>
+              <input v-model="powerForm.off_body" placeholder='如 {"entity_id": "switch.pi4_plug"}' />
+            </div>
+          </div>
+        </div>
+
+        <!-- 驱动 B：USB 串口继电器 -->
+        <div v-else-if="powerForm.driver === 'usb_serial_relay'" class="pcm-section">
+          <div class="form-row form-row-4">
+            <div class="form-group">
+              <label>继电器串口号 *</label>
+              <input v-model="powerForm.relay_port" placeholder="如 COM4 或 /dev/ttyUSB0" />
+            </div>
+            <div class="form-group">
+              <label>波特率</label>
+              <input v-model.number="powerForm.relay_baud" type="number" />
+            </div>
+            <div class="form-group">
+              <label>指令编码</label>
+              <select v-model="powerForm.payload_format">
+                <option value="hex">HEX 十六进制 (LCUS-1 默认)</option>
+                <option value="text">ASCII 文本指令 (AT/自定义)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>点按脉冲时长 (ms)</label>
+              <input v-model.number="powerForm.pulse_short_ms" type="number" min="80" max="3000" />
+            </div>
+          </div>
+          <div class="form-row" style="margin-top: 8px">
+            <div class="form-group">
+              <label>继电器吸合指令（上电 / 按下按键）*</label>
+              <input v-model="powerForm.on_payload" placeholder="A0 01 01 A2" />
+            </div>
+            <div class="form-group">
+              <label>继电器断开指令（断电 / 松开按键）*</label>
+              <input v-model="powerForm.off_payload" placeholder="A0 01 00 A1" />
+            </div>
+          </div>
+        </div>
+
+        <!-- 驱动 C：辅助管理板 GPIO -->
+        <div v-else-if="powerForm.driver === 'aux_gpio'" class="pcm-section">
+          <div class="form-row form-row-4">
+            <div class="form-group" style="grid-column: span 2">
+              <label>执行 GPIO 控制的辅助管理板（选空则使用宿主机自身 GPIO）</label>
+              <select v-model="powerForm.aux_board_id">
+                <option :value="null">本机服务器自身本地 GPIO</option>
+                <option
+                  v-for="ob in boards.filter((x) => x.id !== powerConfigTarget?.id && x.conn_type === 'ssh')"
+                  :key="ob.id"
+                  :value="ob.id"
+                >
+                  #{{ ob.id }} {{ ob.name }} ({{ ob.host }} · {{ ob.status }})
+                </option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>BCM GPIO 引脚号 *</label>
+              <input v-model.number="powerForm.gpio_pin" type="number" min="0" max="63" />
+            </div>
+            <div class="form-group">
+              <label>有效触发电平</label>
+              <select v-model="powerForm.active_low">
+                <option :value="false">高电平有效 (Active-High)</option>
+                <option :value="true">低电平有效 (Active-Low / 拉低 RUN)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- 驱动 D：自定义宿主机命令 / uhubctl -->
+        <div v-else-if="powerForm.driver === 'custom_cmd'" class="pcm-section">
+          <div class="form-row">
+            <div class="form-group">
+              <label>上电 / 开机命令 *</label>
+              <input v-model="powerForm.on_cmd" placeholder="如 uhubctl -l 1-1 -p 2 -a on" />
+            </div>
+            <div class="form-group">
+              <label>断电 / 关机命令 *</label>
+              <input v-model="powerForm.off_cmd" placeholder="如 uhubctl -l 1-1 -p 2 -a off" />
+            </div>
+            <div class="form-group">
+              <label>点按实体按键脉冲命令（选填）</label>
+              <input v-model="powerForm.pulse_cmd" placeholder="选填，留空则按 开→延时→关 执行脉冲" />
+            </div>
+          </div>
+        </div>
+
+        <!-- 通用安全延时选项 -->
+        <div v-if="powerForm.driver !== 'ssh_soft'" class="jump-toggle" style="margin-top: 10px; display: flex; gap: 18px; align-items: center; flex-wrap: wrap">
+          <label>
+            <input type="checkbox" v-model="powerForm.safe_shutdown_before_off" />
+            断电前若 SSH 在线则先发送 <code>sync &amp;&amp; poweroff</code> 安全落盘（保护 SD 卡防掉电损坏）
+          </label>
+          <label style="display: inline-flex; align-items: center; gap: 6px">
+            <span>硬重启断电放电间隔(秒):</span>
+            <input v-model.number="powerForm.cycle_delay_sec" type="number" step="0.5" min="1" max="20" style="width: 68px; padding: 3px 6px" />
+          </label>
+        </div>
+
+        <div
+          v-if="powerModalMsg"
+          class="pcp-feedback"
+          :class="powerModalMsg.ok ? 'ok' : 'err'"
+          style="margin-top: 10px"
+        >
+          {{ powerModalMsg.text }}
+        </div>
+
+        <div class="delete-buttons" style="margin-top: 14px">
+          <button class="btn-cancel" @click="powerConfigTarget = null">取消</button>
+          <button class="btn-sm btn-maint" :disabled="powerTesting || powerSaving" @click="handleTestPowerInterface">
+            {{ powerTesting ? '测试中...' : '🔍 单次测试连接口' }}
+          </button>
+          <button class="btn-primary" :disabled="powerSaving" @click="savePowerConfigOnly(true)">
+            {{ powerSaving ? '保存中...' : '保存开关接口配置' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- ===== 删除确认弹窗 ===== -->
     <div v-if="deleteTarget" class="modal-overlay" @click.self="deleteTarget = null">
       <div class="delete-modal">
@@ -2243,6 +2767,174 @@ function formatHeartbeatAgo(isoStr: string | null): string {
 .delete-buttons { display: flex; gap: 10px; justify-content: flex-end; margin-top: 12px; }
 .btn-cancel { background: #f0f0f0; border: 1px solid #ddd; padding: 7px 16px; border-radius: 6px; cursor: pointer; }
 .btn-danger { background: #e74c3c; color: #fff; border: none; padding: 7px 16px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+
+/* ===== 远程电源与物理开关按键面板 ===== */
+.btn-power-toggle {
+  border-color: #b7d7c8;
+  background: #f2faf6;
+  color: #1c5848;
+  font-weight: 600;
+}
+.btn-power-toggle.active {
+  background: #1e6f5c;
+  border-color: #1e6f5c;
+  color: #ffffff;
+}
+.power-ctl-panel {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: #f7fbf9;
+  border: 1px solid #cde2d8;
+  border-left: 3.5px solid #1e6f5c;
+  border-radius: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pcp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pcp-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pcp-title {
+  font-size: 12.8px;
+  color: #0f172a;
+}
+.pcp-drv-badge {
+  font-size: 11.4px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #e2e8f0;
+  color: #334155;
+}
+.pcp-drv-badge.hw {
+  background: #dff3ea;
+  border: 1px solid #9bd0bc;
+  color: #165645;
+}
+.pcp-cfg-btn {
+  background: #ffffff;
+  border: 1px solid #94b8aa;
+  color: #195847;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.pcp-cfg-btn:hover {
+  background: #eaf6f1;
+}
+.pcp-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.pcp-btn {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 12.2px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.pcp-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.pcp-btn.on {
+  border-color: #8cc9b0;
+  background: #ecfdf5;
+  color: #0f5132;
+}
+.pcp-btn.pulse {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1e40af;
+}
+.pcp-btn.cycle {
+  border-color: #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
+}
+.pcp-btn.off {
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #991b1b;
+}
+.pcp-hint {
+  font-size: 11.8px;
+  color: #475569;
+  line-height: 1.45;
+}
+.pcp-feedback {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 9px;
+  border-radius: 5px;
+}
+.pcp-feedback.ok {
+  background: #e8f7f0;
+  border: 1px solid #9ad3bb;
+  color: #14533e;
+}
+.pcp-feedback.err {
+  background: #fef2f2;
+  border: 1px solid #f5b5b5;
+  color: #991b1b;
+}
+.power-cfg-modal {
+  max-width: 780px;
+}
+.pcm-preset-box {
+  background: #f4faf7;
+  border: 1px solid #cce2d8;
+  border-radius: 6px;
+  padding: 9px 12px;
+}
+.pcm-row-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pcm-lbl {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #164e3f;
+}
+.pcm-sel {
+  flex: 1;
+  min-width: 240px;
+  padding: 6px 8px;
+  border: 1px solid #b8d4c8;
+  border-radius: 5px;
+  font-size: 12.5px;
+}
+.pcm-tip-banner {
+  margin-top: 7px;
+  font-size: 12px;
+  color: #1e463a;
+  line-height: 1.45;
+}
+.pcm-section {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+}
 
 @media (max-width: 900px) {
   .board-grid, .form-row-4 { grid-template-columns: 1fr; }
