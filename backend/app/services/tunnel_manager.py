@@ -33,7 +33,7 @@ _CONFIG_PATH = os.path.join(_DATA_DIR, "tunnel_config.json")
 
 _TRYCF_URL_RE = re.compile(r"(https://[a-zA-Z0-9-]+\.trycloudflare\.com)")
 _LHR_URL_RE = re.compile(r"(https://[a-zA-Z0-9.-]+\.lhr\.life)")
-_PINGGY_URL_RE = re.compile(r"(https://[a-zA-Z0-9.-]+\.pinggy\.(?:net|link|io))")
+_PINGGY_URL_RE = re.compile(r"(https://[a-zA-Z0-9.-]*(?:pinggy-free\.link|pinggy\.(?:net|link|io)))")
 
 # Cloudflare Argo Tunnel 官方全球 Anycast 边缘节点 IPv4 兜底列表 (Port 7844 TCP/UDP)
 _CF_FALLBACK_EDGE_IPS = (
@@ -329,7 +329,6 @@ class PublicTunnelManager:
             return (
                 [
                     ssh_bin,
-                    "-N",
                     "-T",
                     *host_opts,
                     "-o",
@@ -364,7 +363,6 @@ class PublicTunnelManager:
                     ssh_bin,
                     "-p",
                     "443",
-                    "-N",
                     "-T",
                     *host_opts,
                     "-o",
@@ -379,7 +377,7 @@ class PublicTunnelManager:
                     "ExitOnForwardFailure=yes",
                     "-R",
                     f"0:127.0.0.1:{self.local_port}",
-                    "nokey@a.pinggy.io",
+                    "a.pinggy.io",
                 ],
                 env,
             )
