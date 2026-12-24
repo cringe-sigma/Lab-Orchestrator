@@ -219,7 +219,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
       <section id="sec-intro" class="um-hero">
         <div class="uh-top">
           <div>
-            <span class="uh-kicker">LAB-ORCHESTRATOR v0.1.0 · COMPLETE UI CONTROL REFERENCE &amp; 12-STAGE LIVE EXPERIMENT</span>
+            <span class="uh-kicker">LAB-ORCHESTRATOR v0.2.0 · COMPLETE UI CONTROL REFERENCE &amp; 12-STAGE LIVE EXPERIMENT</span>
             <h1>嵌入式实时性与多核共享存储争用实验平台详尽用户手册</h1>
             <p class="uh-lead">
               本手册面向实验人员提供<strong>控件级（Control-Level）操作字典</strong>与<strong>完整实板科研闭环</strong>：① 按<strong>六大功能域拆分全部 30 个页面/子页签/弹窗模块（<code>M01–M30</code>）</strong>，以四列对照表逐一说明<strong>全部 {{ totalControlsCount }} 项可用操作控件的位置、触发手势、参数范围与执行效果</strong>；② 基于在线<strong>树莓派 4B（<code>Pi4-CortexA72</code>，PREEMPT_RT）</strong>完整呈现从硬件体检、GCC <code>-O0/-O2</code> 目标码预检、TIM 单通道解耦与 MuCoTest 三核异构五组配对实测（揭示 <code>η = 1.29×</code> 跨通道超线性耦合）、<code>2×4</code> 批量矩阵、多板 HIL 激光 SLAM 时限评估到论文矢量图与 LaTeX 交付的 <strong>12 阶段全流程实验</strong>；③ 配套 <strong>16 章节 1080p 中文字幕全流程实操演示视频</strong>。
@@ -227,7 +227,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           </div>
           <div class="uh-actions">
             <template v-if="userStore.isLoggedIn">
-              <router-link to="/contention" class="um-btn primary">进入逐核争用实测台 →</router-link>
+              <router-link to="/contention" class="um-btn primary">进入多核干扰实验台 →</router-link>
               <router-link to="/boards" class="um-btn">开发板管理</router-link>
               <router-link :to="{ path: '/contention', query: { tab: 'batch' } }" class="um-btn">批量矩阵扫描</router-link>
               <router-link :to="{ path: '/contention', query: { tab: 'workbook' } }" class="um-btn">数据与十类科研图</router-link>
