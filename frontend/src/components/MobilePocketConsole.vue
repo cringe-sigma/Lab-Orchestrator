@@ -728,8 +728,8 @@ onUnmounted(() => {
             已完成 {{ activeRunningRun.metrics?.rounds?.length || 0 }} /
             {{ activeRunningRun.config?.rounds || '—' }} 轮配对测量
           </span>
-          <span v-else-if="activeRunningBatch">批量参数矩阵扫描进行中...</span>
-          <span v-else>异构争用套件自动搜索进行中...</span>
+          <span v-else-if="activeRunningBatch">批量干扰测试进行中...</span>
+          <span v-else>最坏干扰自动搜索进行中...</span>
         </div>
       </div>
       <button type="button" class="btn-stop-sm" @click="handleStopActiveTask">■ 停止</button>
@@ -1276,9 +1276,9 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <!-- 2) 批量矩阵任务卡片 -->
+        <!-- 2) 批量干扰测试任务卡片 -->
         <template v-else-if="resultCategory === 'batch'">
-          <div v-if="batchJobs.length === 0" class="mpc-empty">暂无批量矩阵扫描记录</div>
+          <div v-if="batchJobs.length === 0" class="mpc-empty">暂无批量干扰测试记录</div>
           <div
             v-for="jb in batchJobs.slice(0, 12)"
             :key="jb.id"
@@ -1311,9 +1311,9 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <!-- 3) 自动调参套件记录 -->
+        <!-- 3) 最坏干扰搜索记录 -->
         <template v-else>
-          <div v-if="tuneJobs.length === 0" class="mpc-empty">暂无异构争用套件调参记录</div>
+          <div v-if="tuneJobs.length === 0" class="mpc-empty">暂无最坏干扰搜索记录</div>
           <div
             v-for="tj in tuneJobs.slice(0, 12)"
             :key="tj.id"

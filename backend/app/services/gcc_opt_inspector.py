@@ -966,19 +966,19 @@ int main(void) {{
             corun_samples[r] = c_ms;
         }}
         __atomic_store_n(&g_phase, 0, __ATOMIC_SEQ_CST);
-        /* 排序去极值/取稳健中位，过滤板端外部进程偶发 CFS 调度抢占毛刺 */
+        /* 保留全部实测轮次计算对称全样本均值与实测最大耗时（禁止对单核/并发采取不对称分位偏置） */
+        double s_sum = 0.0, c_sum = 0.0, c_max = 0.0;
         for (int a = 0; a < {rounds}; ++a) {{
-            for (int b = a + 1; b < {rounds}; ++b) {{
-                if (solo_samples[b] < solo_samples[a]) {{ double t = solo_samples[a]; solo_samples[a] = solo_samples[b]; solo_samples[b] = t; }}
-                if (corun_samples[b] < corun_samples[a]) {{ double t = corun_samples[a]; corun_samples[a] = corun_samples[b]; corun_samples[b] = t; }}
-            }}
+            s_sum += solo_samples[a];
+            c_sum += corun_samples[a];
+            if (a == 0 || corun_samples[a] > c_max) c_max = corun_samples[a];
         }}
-        double solo_avg = ({rounds} >= 3) ? solo_samples[1] : solo_samples[0];
-        double corun_avg = corun_samples[{rounds} / 2];
+        double solo_avg = s_sum / (double){rounds};
+        double corun_avg = c_sum / (double){rounds};
         double net_ms = corun_avg > solo_avg ? (corun_avg - solo_avg) : 0.0;
         double if_ratio = solo_avg > 1e-4 ? (corun_avg / solo_avg) : 1.0;
-        printf("__OPT_ROW__ {{\\"idx\\":%d,\\"solo_ms\\":%.3f,\\"corun_ms\\":%.3f,\\"net_ms\\":%.3f,\\"if_ratio\\":%.3f,\\"checksum\\":\\"%llu\\"}}\\n",
-               oi, solo_avg, corun_avg, net_ms, if_ratio, (unsigned long long)ref_ck);
+        printf("__OPT_ROW__ {{\\"idx\\":%d,\\"solo_ms\\":%.3f,\\"corun_ms\\":%.3f,\\"corun_max_ms\\":%.3f,\\"net_ms\\":%.3f,\\"if_ratio\\":%.3f,\\"checksum\\":\\"%llu\\"}}\\n",
+               oi, solo_avg, corun_avg, c_max, net_ms, if_ratio, (unsigned long long)ref_ck);
         fflush(stdout);
     }}
     __atomic_store_n(&g_phase, -1, __ATOMIC_SEQ_CST);

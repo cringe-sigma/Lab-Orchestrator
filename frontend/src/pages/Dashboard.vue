@@ -105,7 +105,7 @@ onMounted(fetchOverview)
           在线板卡 {{ onlineBoards.length }} / {{ boards.length }} 台 · 累计实测 {{ totalRuns }} 组 · 预约 {{ activeBookingCount }} 项
         </span>
         <h1>今天想开展哪项多核干扰实验？</h1>
-        <p>直接在中心看图挑选干扰方案即可实板开跑；需要换被测程序、逐核微调或批量测试可随时按需跳转</p>
+        <p>无需必选方案模板即可直接测单核基线或自由配核实测；也可按需选用方案、批量测试、搜索最坏干扰或开展多板协同</p>
       </div>
       <div class="ddh-actions">
         <router-link to="/contention" class="ddh-cta-btn">进入实验台 · 开始测试 →</router-link>
@@ -146,7 +146,9 @@ onMounted(fetchOverview)
         <h2>已接入开发板 ({{ boards.length }})</h2>
         <div class="dbs-links">
           <span v-if="lockedCount > 0" class="dbs-lock-tip">{{ lockedCount }} 台排他锁定中</span>
-          <router-link to="/bookings" class="sec-link">预约日历</router-link>
+          <router-link :to="{ path: '/contention', query: { view: 'topology' } }" class="sec-link">硬件存储拓扑</router-link>
+          <span>·</span>
+          <router-link to="/calendar" class="sec-link">预约日历</router-link>
           <span>·</span>
           <router-link to="/boards" class="sec-link">开发板管理 →</router-link>
         </div>

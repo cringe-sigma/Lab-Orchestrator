@@ -393,7 +393,7 @@ function providerLabel(ptype: string): string {
 
           <div v-if="sending" class="msg assistant">
             <div class="msg-meta"><span class="msg-label">诊断助手</span></div>
-            <div class="msg-content thinking">正在推理与调用板端受控工具...</div>
+            <div class="msg-content thinking">正在通过只读分析子用户接口推理...</div>
           </div>
         </div>
 
@@ -439,7 +439,7 @@ function providerLabel(ptype: string): string {
           </summary>
           <div class="rvs-fold-body">
             <ul style="margin: 0; padding-left: 16px; font-size: 12px; color: #475569; line-height: 1.55">
-              <li><strong>最低权限子用户 (`ai_analyst`)</strong>：AI 权限严格低于普通用户，仅开放 7 类只读分析接口，禁止执行板端 SSH 命令、加解锁板卡或创建/修改任何实验数据。</li>
+              <li><strong>最低权限子用户 (<code>ai_analyst</code>)</strong>：AI 权限严格低于普通用户，仅开放 7 类只读分析接口，禁止执行板端 SSH 命令、加解锁板卡或创建/修改任何实验数据。</li>
               <li><strong>全局快捷键</strong>：在任意页面按 <code>Alt+A</code> 弹出悬浮 AI 对话助手，按 <code>Alt+H</code> 直接查看当前页面按钮位置与配置提示。</li>
               <li><strong>外部 AI 接入</strong>：在 <code>Alt+A</code> 悬浮窗「只读接口与子令牌」页签可一键生成受限只读 Token 供外部模型调用。</li>
             </ul>

@@ -267,8 +267,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           </div>
           <div class="ums-tools">
             <a
-              href="/demo/lab_orchestrator_demo.mp4?v=6"
-              download="Lab_Orchestrator_v0.1.0_Full_Operations_1080p.mp4"
+              href="/demo/lab_orchestrator_demo.mp4?v=7"
+              download="Lab_Orchestrator_Full_Operations_1080p.mp4"
               class="um-btn"
             >
               下载 1080p MP4 视频
@@ -281,8 +281,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             ref="demoVideoRef"
             controls
             preload="metadata"
-            poster="/demo/demo_poster.png?v=6"
-            src="/demo/lab_orchestrator_demo.mp4?v=6"
+            poster="/demo/demo_poster.png?v=7"
+            src="/demo/lab_orchestrator_demo.mp4?v=7"
             class="video-player"
             @error="videoAvailable = false"
           ></video>
@@ -442,9 +442,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                 <th>★CPU 0 受测程序</th>
                 <th>后台核 (CPU 1~3) 干扰配置</th>
                 <th class="num">单核 T<sub>solo</sub></th>
-                <th class="num">同步开销 O</th>
+                <th class="num">同步开销 O<sub>sync</sub></th>
                 <th class="num">并发均值 T<sub>corun</sub></th>
-                <th class="num">最坏 WCET</th>
+                <th class="num">实测最大 T<sub>max</sub></th>
                 <th class="num">净争用延迟 ΔT (%)</th>
                 <th class="num">减速比 IF</th>
                 <th>统计判定与机理</th>

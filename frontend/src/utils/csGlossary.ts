@@ -435,6 +435,33 @@ export const CS_GLOSSARY: GlossaryEntry[] = [
     plainDef: '在五维干扰参数空间（工作集、步长、访存模式、占空比、干扰核数）中展示各维度不同取值下的耗时分位箱线分布（最小值、`Q1`、中位数 `P50`、`Q3`、最大值），未实测点之间的细虚线表示区间插值估算。',
     labNote: '箱体跨度（`IQR = Q3 - Q1`）与须线高度直观反映哪一参数维度最显著推高多核并发延迟与波动。',
   },
+  {
+    id: 'ai_readonly_subuser',
+    term: '只读分析子用户与悬浮操作导引（Read-Only AI Sub-User）',
+    en: 'Lowest-Privilege Read-Only AI Analyst (ai_analyst)',
+    category: '实验平台与设备调度',
+    aliases: ['ai_analyst', '只读子用户', '只读令牌', 'AI 助手', 'Alt+A', 'Alt+H'],
+    plainDef: '平台将 AI 模型隔离在低于普通用户的最低权限子用户角色（`ai_analyst < observer < user < admin`），仅允许调用只读分析接口读取历史数据、硬件遥测与界面按钮导引，所有板端执行与写库接口均在认证层强制拦截（`HTTP 403`）。',
+    labNote: '在全站任意页面按 `Alt+A` 弹出只读分析对话窗，按 `Alt+H` 即时查看并脉冲高亮当前页面的关键按钮与推荐参数。',
+  },
+  {
+    id: 'board_topo_autofill',
+    term: '板卡存储层次探测与芯片手册补全（Topology Auto-Completion）',
+    en: 'Sysfs Cache/MMU Probe & SoC Datasheet Synthesis',
+    category: '计算机体系结构',
+    aliases: ['实板探测', '型号规格补全', '手动校订', 'Shared L2', 'Shared L3', 'sysfs', 'getconf'],
+    plainDef: '通过只读读取目标开发板 Linux `sysfs`（`cache/index*`）、`getconf`、DeviceTree 与 `/proc/cpuinfo` 获取实测核数、私有 `L1I/L1D/L2`、共享 `L2/L3` 与页大小，并对内核未暴露的 TLB 项数、一致性协议与 DRAM 代际按芯片手册自动补全。',
+    labNote: '在「程序库与拓扑 → 硬件共享存储拓扑」中逐项标注 `● 实板探测`、`◐ 型号规格补全` 与 `✎ 手动校订` 数据来源。',
+  },
+  {
+    id: 'multiboard_dual_bg_modes',
+    term: '多板节点双背景负载模式（真实共跑应用组 vs 最坏干扰搜索）',
+    en: 'Fixed Real Co-Running Apps vs Worst-Case Search Stressors',
+    category: '嵌入式实时性',
+    aliases: ['固定真实应用组', '最坏干扰搜索结果', '按安全等级混搭', '双模式对比'],
+    plainDef: '多板协同流水线中每个计算节点可独立切换两种片上背景干扰源：一是部署时的典型「固定真实共跑应用组」（评估常态并发余量），二是由单板自动搜索得到的「最坏干扰参数组合」（评估安全关键阶段的最坏端到端时延包络）。',
+    labNote: '支持在车载舱驾一体与机器人 SLAM 场景中对 `ASIL-D` 阶段施加最坏搜索干扰、对 `QM` 阶段施加真实应用组，或一键同屏做双模式 A/B 对比。',
+  },
 ]
 
 const AMBIGUOUS_SHORT_ASCII = new Set(['if', 'cv', 'in', 'on', 'or', 'to', 'at', 'id'])

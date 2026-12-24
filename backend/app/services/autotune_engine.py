@@ -669,23 +669,20 @@ static uint64_t dispatch_prog(int pidx, uint8_t *vbuf, size_t vlen) {{
     }}
 }}
 
-static int cmp_tuner_dbl(const void *a, const void *b) {{
-    double da = *(const double *)a;
-    double db = *(const double *)b;
-    return (da > db) - (da < db);
-}}
-
-static double tuner_trimmed_mean(double *arr, int n) {{
+static double tuner_full_mean(const double *arr, int n) {{
     if (n <= 0) return 0.0;
-    if (n >= 5) {{
-        qsort(arr, (size_t)n, sizeof(double), cmp_tuner_dbl);
-        double s = 0.0;
-        for (int i = 1; i < n - 1; ++i) s += arr[i];
-        return s / (double)(n - 2);
-    }}
     double s = 0.0;
     for (int i = 0; i < n; ++i) s += arr[i];
     return s / (double)n;
+}}
+
+static double tuner_max_val(const double *arr, int n) {{
+    if (n <= 0) return 0.0;
+    double m = arr[0];
+    for (int i = 1; i < n; ++i) {{
+        if (arr[i] > m) m = arr[i];
+    }}
+    return m;
 }}
 
 static void drain_workers(void) {{
@@ -734,7 +731,7 @@ int main(int argc, char **argv) {{
         for (int p = 0; p < NUM_PROGS; ++p) {{
             size_t plen = prog_ws_kb[p] * 1024ULL;
             g_prevent_opt += dispatch_prog(p, vbuf, plen); /* warmup */
-            double s_arr[32], o_arr[32];
+            double s_arr[32], ibg_arr[32];
             for (int r = 0; r < rounds; ++r) {{
                 drain_workers();
                 struct timespec st = {{0, 4000000}};
@@ -752,10 +749,13 @@ int main(int argc, char **argv) {{
                 drain_workers();
 
                 s_arr[r] = s_ms;
-                o_arr[r] = (ibg_ms > s_ms ? (ibg_ms - s_ms) : 0.0);
+                ibg_arr[r] = ibg_ms;
             }}
+            double s_mean = tuner_full_mean(s_arr, rounds);
+            double ibg_mean = tuner_full_mean(ibg_arr, rounds);
+            double ovh_mean = (ibg_mean > s_mean) ? (ibg_mean - s_mean) : 0.0;
             printf("__SOLO__ {{\\"prog_idx\\":%d,\\"solo_ms\\":%.4f,\\"overhead_ms\\":%.4f}}\\n",
-                   p, tuner_trimmed_mean(s_arr, rounds), tuner_trimmed_mean(o_arr, rounds));
+                   p, s_mean, ovh_mean);
             fflush(stdout);
         }}
     }} else if (strcmp(argv[1], "--eval") == 0) {{
@@ -795,8 +795,8 @@ int main(int argc, char **argv) {{
                     c_arr[r] = (now_ms() - t0);
                     drain_workers();
                 }}
-                printf("__EVAL__ {{\\"batch_idx\\":%d,\\"prog_idx\\":%d,\\"corun_ms\\":%.4f,\\"temp_c\\":%.1f}}\\n",
-                       argi - 3, p, tuner_trimmed_mean(c_arr, rounds), read_temp_c());
+                printf("__EVAL__ {{\\"batch_idx\\":%d,\\"prog_idx\\":%d,\\"corun_ms\\":%.4f,\\"corun_max_ms\\":%.4f,\\"temp_c\\":%.1f}}\\n",
+                       argi - 3, p, tuner_full_mean(c_arr, rounds), tuner_max_val(c_arr, rounds), read_temp_c());
                 fflush(stdout);
             }}
         }}

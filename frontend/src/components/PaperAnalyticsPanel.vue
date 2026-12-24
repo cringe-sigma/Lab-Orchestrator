@@ -743,7 +743,7 @@ function onPaDutyLeave() {
             </div>
           </div>
           <div v-if="payload.tim_coupling.combined_synergy.length === 0" class="empty-note">
-            当前实测记录均为单通道同构运行；运行异构组合或「多通道耦合矩阵扫描」后自动解耦 η<sub>synergy</sub>。
+            当前实测记录均为单通道同构运行；运行异构多核组合或「批量干扰测试」后自动解耦 η<sub>synergy</sub>。
           </div>
           <div v-else class="syn-list">
             <div v-for="(sr, idx) in payload.tim_coupling.combined_synergy" :key="idx" class="syn-card">
