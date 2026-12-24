@@ -95,7 +95,7 @@ function progShortTitle(progKey: string): string {
 
 function progCompactChip(progKey: string): string {
   const full = progShortTitle(progKey)
-  return full.length > 5 ? full.slice(0, 5) : full
+  return full.length > 8 ? full.slice(0, 8) : full
 }
 
 const allProgOptions = computed(() => {
@@ -376,8 +376,8 @@ function formatInterfererChip(c: CoreInterfererSpec): string {
 function stageCoreChipLabels(st: MultiBoardStageSpec, res: MultiBoardStageResult | null): Array<{ label: string; idle: boolean }> {
   if (res?.bg_core_labels?.length === 3 && res.bg_mode === st.bg_mode) {
     return res.bg_core_labels.map((lbl) => ({
-      label: lbl.length > 5 ? lbl.slice(0, 5) : lbl,
-      idle: lbl === '空闲隔离',
+      label: lbl.length > 9 ? lbl.slice(0, 9) : lbl,
+      idle: lbl === '空闲隔离' || lbl === '空闲',
     }))
   }
   if ((st.bg_mode || 'real_apps') === 'real_apps') {
@@ -385,7 +385,7 @@ function stageCoreChipLabels(st: MultiBoardStageSpec, res: MultiBoardStageResult
     return [0, 1, 2].map((i) => {
       const pk = reals[i] || 'idle'
       return {
-        label: pk === 'idle' ? '空闲' : progCompactChip(pk),
+        label: pk === 'idle' ? '空闲隔离' : progCompactChip(pk),
         idle: pk === 'idle',
       }
     })
@@ -393,9 +393,13 @@ function stageCoreChipLabels(st: MultiBoardStageSpec, res: MultiBoardStageResult
   const ifs = st.bg_interferers || []
   return [1, 2, 3].map((cid) => {
     const found = ifs.find((x) => Number(x.core_id) === cid)
-    if (!found || !found.enabled) return { label: '空闲', idle: true }
+    if (!found || !found.enabled) return { label: '空闲隔离', idle: true }
     const pName = PRIM_SHORT_CN[found.primitive] || found.primitive
-    return { label: pName.slice(0, 5), idle: false }
+    const wsLabel =
+      found.working_set_kb >= 1024 && found.working_set_kb % 1024 === 0
+        ? `${found.working_set_kb / 1024}M`
+        : `${found.working_set_kb}K`
+    return { label: `${pName} ${wsLabel}`, idle: false }
   })
 }
 
@@ -853,169 +857,290 @@ watch(
         </button>
       </div>
 
-      <svg :viewBox="`0 0 ${dagScene.W} ${dagScene.H}`" class="mb-dag-svg">
-        <defs>
-          <marker id="mb-arrow" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto">
-            <path d="M0,1 L7,4 L0,7 Z" fill="#2f5568" />
-          </marker>
-        </defs>
-
-        <!-- 板间通信链路 (DDS / TSN / VirtIO) -->
-        <g v-for="(ed, ei) in dagScene.edges" :key="ei">
-          <path
-            :d="ed.d"
-            fill="none"
-            stroke="#2f5568"
-            stroke-width="2"
-            marker-end="url(#mb-arrow)"
-          />
-          <rect
-            :x="ed.mx - 58"
-            :y="ed.my - 10"
-            width="116"
-            height="17"
-            rx="3"
-            fill="#f1f5f9"
-            stroke="#cbd5e1"
-            stroke-width="0.9"
-          />
-          <text :x="ed.mx" :y="ed.my + 2" text-anchor="middle" class="svg-ipc-txt">
-            {{ ed.lk.protocol.split(' ')[0] }} · {{ ed.lk.ipc_ms }}ms
-          </text>
-        </g>
-
-        <!-- 分布式板卡 / 域控制器节点 -->
-        <g
-          v-for="nd in dagScene.nodes"
-          :key="nd.st.stage_id"
-          class="svg-stage-node"
-          @click="selectedStageId = nd.st.stage_id"
-        >
-          <rect
-            :x="nd.x"
-            :y="nd.y"
-            :width="nd.w"
-            :height="nd.h"
-            rx="4"
-            :fill="selectedStageId === nd.st.stage_id ? '#f3f8fb' : '#ffffff'"
-            :stroke="selectedStageId === nd.st.stage_id ? '#1e6f5c' : nd.isBottleneck ? '#c46d56' : '#cbd5e1'"
-            :stroke-width="selectedStageId === nd.st.stage_id ? 2.1 : 1.3"
-          />
-          <!-- 关键级左色带 -->
-          <rect
-            :x="nd.x"
-            :y="nd.y"
-            width="4.5"
-            :height="nd.h"
-            rx="2"
-            :fill="critColor(nd.st.criticality)"
-          />
-
-          <!-- 节点头: ID + 角色 + 背景模式徽章 + 安全等级 + 频率 -->
-          <text :x="nd.x + 12" :y="nd.y + 18" class="svg-nd-title">
-            {{ nd.st.stage_id }} · {{ nd.st.role_code }}
-          </text>
-          <rect
-            :x="nd.x + nd.w - 142"
-            :y="nd.y + 7"
-            width="52"
-            height="15"
-            rx="2.5"
-            :fill="nd.isWorstMode ? '#fef3c7' : '#e6f4f0'"
-            :stroke="nd.isWorstMode ? '#f59e0b' : '#99cfc2'"
-            stroke-width="0.8"
-          />
-          <text
-            :x="nd.x + nd.w - 116"
-            :y="nd.y + 17.5"
-            text-anchor="middle"
-            class="svg-mode-pill"
-            :class="nd.isWorstMode ? 'worst' : 'real'"
-          >
-            {{ nd.isWorstMode ? '最坏搜索' : '真实应用' }}
-          </text>
-          <rect
-            :x="nd.x + nd.w - 86"
-            :y="nd.y + 7"
-            width="44"
-            height="15"
-            rx="2.5"
-            :fill="critColor(nd.st.criticality)"
-          />
-          <text :x="nd.x + nd.w - 64" :y="nd.y + 17.5" text-anchor="middle" class="svg-crit-txt">
-            {{ nd.st.criticality }}
-          </text>
-          <text :x="nd.x + nd.w - 10" :y="nd.y + 18" text-anchor="end" class="svg-hz-txt">
-            {{ nd.st.rate_hz }}Hz
-          </text>
-
-          <!-- 物理板卡绑定指示 + C0 受测内核 -->
-          <circle
-            :cx="nd.x + 15"
-            :cy="nd.y + 34"
-            r="3.8"
-            :fill="nd.isLive ? '#2e6b5e' : '#94a3b8'"
-          />
-          <text :x="nd.x + 24" :y="nd.y + 37.5" class="svg-board-txt" :class="{ live: nd.isLive }">
-            {{ nd.boardLabel }}
-          </text>
-          <text :x="nd.x + nd.w - 10" :y="nd.y + 37.5" text-anchor="end" class="svg-prog-txt">
-            ★C0 {{ progShortTitle(nd.st.prog_key) }} ({{ nd.st.compile_flags }})
-          </text>
-
-          <!-- 4 核微缩负载示意格 (C0 受测 + C1..C3 实际共跑程序或最坏搜索通道) -->
-          <g :transform="`translate(${nd.x + 12}, ${nd.y + 47})`">
-            <rect x="0" y="0" width="52" height="16" rx="2" fill="#2f5568" />
-            <text x="26" y="11" text-anchor="middle" class="svg-core-pill">C0 被测</text>
-            <g
-              v-for="(bc, ci) in nd.bgCores"
-              :key="ci"
-              :transform="`translate(${56 + ci * 62}, 0)`"
+      <!-- 高可读性原生 HTML 板卡节点 + 矢量通信链路拓扑（彻底消除 SVG 缩放导致的微缩模糊小字） -->
+      <div
+        class="mb-board-topo"
+        :class="{ 'is-fork-join': currentScenarioTpl?.topology_kind === 'fork_join' && dagScene.nodes.length >= 3 }"
+      >
+        <!-- 模式 A：三级串行流水线 (S1 -> S2 -> S3) -->
+        <template v-if="!(currentScenarioTpl?.topology_kind === 'fork_join' && dagScene.nodes.length >= 3)">
+          <template v-for="(nd, nIdx) in dagScene.nodes" :key="nd.st.stage_id">
+            <div
+              class="mb-board-card"
+              :class="{
+                selected: selectedStageId === nd.st.stage_id,
+                bottleneck: nd.isBottleneck,
+              }"
+              :style="{ '--crit-color': critColor(nd.st.criticality) }"
+              @click="selectedStageId = nd.st.stage_id"
             >
-              <rect
-                x="0"
-                y="0"
-                width="58"
-                height="16"
-                rx="2"
-                :fill="bc.idle ? '#f1f5f9' : nd.isWorstMode ? '#fde8dc' : '#e6f2ef'"
-                :stroke="bc.idle ? '#cbd5e1' : nd.isWorstMode ? '#d98a74' : '#9dc5bb'"
-                stroke-width="0.8"
-              />
-              <text x="29" y="11" text-anchor="middle" class="svg-core-bg" :class="{ muted: bc.idle }">
-                C{{ ci + 1 }} {{ bc.label }}
-              </text>
-            </g>
-          </g>
+              <div class="mbc-head">
+                <strong class="mbc-title">{{ nd.st.stage_id }} · {{ nd.st.role_code }}</strong>
+                <div class="mbc-badges">
+                  <span class="mbc-mode-pill" :class="nd.isWorstMode ? 'worst' : 'real'">
+                    {{ nd.isWorstMode ? '最坏搜索' : '真实应用' }}
+                  </span>
+                  <span class="mbc-crit-pill" :style="{ background: critColor(nd.st.criticality) }">
+                    {{ nd.st.criticality }}
+                  </span>
+                  <span class="mbc-hz">{{ nd.st.rate_hz }}Hz</span>
+                </div>
+              </div>
 
-          <!-- 阶段预算水位条 (Solo + ΔT Contention vs Budget) -->
-          <g :transform="`translate(${nd.x + 12}, ${nd.y + 73})`">
-            <rect x="0" y="0" :width="nd.w - 24" height="10" rx="2" fill="#edf2f7" />
-            <rect
-              x="0"
-              y="0"
-              :width="((nd.w - 24) * nd.soloPct) / 100"
-              height="10"
-              rx="2"
-              fill="#2f5568"
-            />
-            <rect
-              :x="((nd.w - 24) * nd.soloPct) / 100"
-              y="0"
-              :width="((nd.w - 24) * nd.netPct) / 100"
-              height="10"
-              :fill="nd.isWorstMode ? '#c46d56' : '#3a8672'"
-            />
-            <text x="0" y="23" class="svg-lat-txt">
-              单核 {{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}ms →
-              并发 {{ (nd.res?.corun_ms ?? nd.st.ref_corun_ms).toFixed(1) }}ms
-            </text>
-            <text :x="nd.w - 24" y="23" text-anchor="end" class="svg-lat-txt" :class="{ warn: nd.res && !nd.res.budget_met }">
-              预算 {{ nd.st.stage_budget_ms }}ms
-            </text>
-          </g>
-        </g>
-      </svg>
+              <div class="mbc-meta-row">
+                <span class="mbc-board-name" :class="{ live: nd.isLive }">
+                  <i class="mbc-dot" />{{ nd.boardLabel }}
+                </span>
+                <span class="mbc-victim-name">
+                  ★C0 {{ progShortTitle(nd.st.prog_key) }}
+                  <code class="mbc-opt">({{ nd.st.compile_flags }})</code>
+                </span>
+              </div>
+
+              <!-- 2x2 四核负载排布：空间充裕、字号清晰 -->
+              <div class="mbc-cores-grid">
+                <div class="mbc-core-chip victim">
+                  <span class="mc-id">C0</span>
+                  <span class="mc-lbl">★被测计时核</span>
+                </div>
+                <div
+                  v-for="(bc, ci) in nd.bgCores"
+                  :key="ci"
+                  class="mbc-core-chip"
+                  :class="{
+                    idle: bc.idle,
+                    worst: !bc.idle && nd.isWorstMode,
+                    real: !bc.idle && !nd.isWorstMode,
+                  }"
+                >
+                  <span class="mc-id">C{{ ci + 1 }}</span>
+                  <span class="mc-lbl">{{ bc.label }}</span>
+                </div>
+              </div>
+
+              <div class="mbc-meter-wrap">
+                <div class="mbc-bar-track">
+                  <div class="mbc-bar-solo" :style="{ width: `${nd.soloPct}%` }" />
+                  <div
+                    class="mbc-bar-net"
+                    :class="{ worst: nd.isWorstMode }"
+                    :style="{ width: `${nd.netPct}%` }"
+                  />
+                </div>
+                <div class="mbc-lat-row">
+                  <span class="mbc-lat-val">
+                    单核 <strong>{{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}ms</strong>
+                    → 并发 <strong>{{ (nd.res?.corun_ms ?? nd.st.ref_corun_ms).toFixed(1) }}ms</strong>
+                  </span>
+                  <span
+                    class="mbc-budget-val"
+                    :class="{
+                      over: nd.res ? !nd.res.budget_met : (nd.st.ref_corun_ms > nd.st.stage_budget_ms),
+                      tight:
+                        (nd.res?.corun_ms ?? nd.st.ref_corun_ms) >= nd.st.stage_budget_ms * 0.88 &&
+                        (nd.res ? nd.res.budget_met : nd.st.ref_corun_ms <= nd.st.stage_budget_ms),
+                    }"
+                  >
+                    预算 {{ nd.st.stage_budget_ms }}ms
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 串行板间通信箭头 -->
+            <div v-if="nIdx < dagScene.nodes.length - 1" class="mb-link-bridge">
+              <span class="mlb-pill">
+                {{ (links[nIdx]?.protocol || 'DDS').split(' ')[0] }} · {{ links[nIdx]?.ipc_ms ?? 1.0 }}ms
+              </span>
+              <svg viewBox="0 0 84 18" class="mlb-arrow-svg" aria-hidden="true">
+                <line x1="2" y1="9" x2="73" y2="9" stroke="#2f5568" stroke-width="2.2" />
+                <path d="M71,3.5 L81,9 L71,14.5 Z" fill="#2f5568" />
+              </svg>
+            </div>
+          </template>
+        </template>
+
+        <!-- 模式 B：跨域分支汇聚 (Fork-Join: S1 + S2 => S3) -->
+        <template v-else>
+          <div class="mbfj-left-col">
+            <div
+              v-for="nd in dagScene.nodes.slice(0, 2)"
+              :key="nd.st.stage_id"
+              class="mb-board-card"
+              :class="{
+                selected: selectedStageId === nd.st.stage_id,
+                bottleneck: nd.isBottleneck,
+              }"
+              :style="{ '--crit-color': critColor(nd.st.criticality) }"
+              @click="selectedStageId = nd.st.stage_id"
+            >
+              <div class="mbc-head">
+                <strong class="mbc-title">{{ nd.st.stage_id }} · {{ nd.st.role_code }}</strong>
+                <div class="mbc-badges">
+                  <span class="mbc-mode-pill" :class="nd.isWorstMode ? 'worst' : 'real'">
+                    {{ nd.isWorstMode ? '最坏搜索' : '真实应用' }}
+                  </span>
+                  <span class="mbc-crit-pill" :style="{ background: critColor(nd.st.criticality) }">
+                    {{ nd.st.criticality }}
+                  </span>
+                  <span class="mbc-hz">{{ nd.st.rate_hz }}Hz</span>
+                </div>
+              </div>
+              <div class="mbc-meta-row">
+                <span class="mbc-board-name" :class="{ live: nd.isLive }">
+                  <i class="mbc-dot" />{{ nd.boardLabel }}
+                </span>
+                <span class="mbc-victim-name">
+                  ★C0 {{ progShortTitle(nd.st.prog_key) }}
+                  <code class="mbc-opt">({{ nd.st.compile_flags }})</code>
+                </span>
+              </div>
+              <div class="mbc-cores-grid">
+                <div class="mbc-core-chip victim">
+                  <span class="mc-id">C0</span>
+                  <span class="mc-lbl">★被测计时核</span>
+                </div>
+                <div
+                  v-for="(bc, ci) in nd.bgCores"
+                  :key="ci"
+                  class="mbc-core-chip"
+                  :class="{
+                    idle: bc.idle,
+                    worst: !bc.idle && nd.isWorstMode,
+                    real: !bc.idle && !nd.isWorstMode,
+                  }"
+                >
+                  <span class="mc-id">C{{ ci + 1 }}</span>
+                  <span class="mc-lbl">{{ bc.label }}</span>
+                </div>
+              </div>
+              <div class="mbc-meter-wrap">
+                <div class="mbc-bar-track">
+                  <div class="mbc-bar-solo" :style="{ width: `${nd.soloPct}%` }" />
+                  <div
+                    class="mbc-bar-net"
+                    :class="{ worst: nd.isWorstMode }"
+                    :style="{ width: `${nd.netPct}%` }"
+                  />
+                </div>
+                <div class="mbc-lat-row">
+                  <span class="mbc-lat-val">
+                    单核 <strong>{{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}ms</strong>
+                    → 并发 <strong>{{ (nd.res?.corun_ms ?? nd.st.ref_corun_ms).toFixed(1) }}ms</strong>
+                  </span>
+                  <span
+                    class="mbc-budget-val"
+                    :class="{
+                      over: nd.res ? !nd.res.budget_met : (nd.st.ref_corun_ms > nd.st.stage_budget_ms),
+                      tight:
+                        (nd.res?.corun_ms ?? nd.st.ref_corun_ms) >= nd.st.stage_budget_ms * 0.88 &&
+                        (nd.res ? nd.res.budget_met : nd.st.ref_corun_ms <= nd.st.stage_budget_ms),
+                    }"
+                  >
+                    预算 {{ nd.st.stage_budget_ms }}ms
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mbfj-mid-bridge">
+            <svg viewBox="0 0 130 260" class="mbfj-svg" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M 2 62 C 66 62, 64 124, 120 126" fill="none" stroke="#2f5568" stroke-width="2.2" />
+              <path d="M 2 198 C 66 198, 64 136, 120 134" fill="none" stroke="#2f5568" stroke-width="2.2" />
+              <path d="M117,124 L128,130 L117,136 Z" fill="#2f5568" />
+            </svg>
+            <span v-if="links[0]" class="mlb-pill fj-top">
+              {{ links[0].protocol.split(' ')[0] }} · {{ links[0].ipc_ms }}ms
+            </span>
+            <span v-if="links[1]" class="mlb-pill fj-bot">
+              {{ links[1].protocol.split(' ')[0] }} · {{ links[1].ipc_ms }}ms
+            </span>
+          </div>
+
+          <div class="mbfj-right-col">
+            <div
+              v-for="nd in dagScene.nodes.slice(2, 3)"
+              :key="nd.st.stage_id"
+              class="mb-board-card"
+              :class="{
+                selected: selectedStageId === nd.st.stage_id,
+                bottleneck: nd.isBottleneck,
+              }"
+              :style="{ '--crit-color': critColor(nd.st.criticality) }"
+              @click="selectedStageId = nd.st.stage_id"
+            >
+              <div class="mbc-head">
+                <strong class="mbc-title">{{ nd.st.stage_id }} · {{ nd.st.role_code }}</strong>
+                <div class="mbc-badges">
+                  <span class="mbc-mode-pill" :class="nd.isWorstMode ? 'worst' : 'real'">
+                    {{ nd.isWorstMode ? '最坏搜索' : '真实应用' }}
+                  </span>
+                  <span class="mbc-crit-pill" :style="{ background: critColor(nd.st.criticality) }">
+                    {{ nd.st.criticality }}
+                  </span>
+                  <span class="mbc-hz">{{ nd.st.rate_hz }}Hz</span>
+                </div>
+              </div>
+              <div class="mbc-meta-row">
+                <span class="mbc-board-name" :class="{ live: nd.isLive }">
+                  <i class="mbc-dot" />{{ nd.boardLabel }}
+                </span>
+                <span class="mbc-victim-name">
+                  ★C0 {{ progShortTitle(nd.st.prog_key) }}
+                  <code class="mbc-opt">({{ nd.st.compile_flags }})</code>
+                </span>
+              </div>
+              <div class="mbc-cores-grid">
+                <div class="mbc-core-chip victim">
+                  <span class="mc-id">C0</span>
+                  <span class="mc-lbl">★被测计时核</span>
+                </div>
+                <div
+                  v-for="(bc, ci) in nd.bgCores"
+                  :key="ci"
+                  class="mbc-core-chip"
+                  :class="{
+                    idle: bc.idle,
+                    worst: !bc.idle && nd.isWorstMode,
+                    real: !bc.idle && !nd.isWorstMode,
+                  }"
+                >
+                  <span class="mc-id">C{{ ci + 1 }}</span>
+                  <span class="mc-lbl">{{ bc.label }}</span>
+                </div>
+              </div>
+              <div class="mbc-meter-wrap">
+                <div class="mbc-bar-track">
+                  <div class="mbc-bar-solo" :style="{ width: `${nd.soloPct}%` }" />
+                  <div
+                    class="mbc-bar-net"
+                    :class="{ worst: nd.isWorstMode }"
+                    :style="{ width: `${nd.netPct}%` }"
+                  />
+                </div>
+                <div class="mbc-lat-row">
+                  <span class="mbc-lat-val">
+                    单核 <strong>{{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}ms</strong>
+                    → 并发 <strong>{{ (nd.res?.corun_ms ?? nd.st.ref_corun_ms).toFixed(1) }}ms</strong>
+                  </span>
+                  <span
+                    class="mbc-budget-val"
+                    :class="{
+                      over: nd.res ? !nd.res.budget_met : (nd.st.ref_corun_ms > nd.st.stage_budget_ms),
+                      tight:
+                        (nd.res?.corun_ms ?? nd.st.ref_corun_ms) >= nd.st.stage_budget_ms * 0.88 &&
+                        (nd.res ? nd.res.budget_met : nd.st.ref_corun_ms <= nd.st.stage_budget_ms),
+                    }"
+                  >
+                    预算 {{ nd.st.stage_budget_ms }}ms
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
+      </div>
 
       <!-- 选中节点的双模式无框参数编辑面板 -->
       <div v-if="activeStageEdit" class="mb-node-editor-card">
@@ -1770,117 +1895,424 @@ watch(
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 13.8px;
+  color: #0f172a;
 }
 
-.mb-dag-svg,
 .mb-gantt-svg {
   width: 100%;
   height: auto;
   background: #fbfdff;
-  border-radius: 4px;
+  border-radius: 6px;
 }
 
-.svg-stage-node {
+/* ==================== 原生高清晰度多板节点与因果链拓扑卡 ==================== */
+.mb-board-topo {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 6px 8px;
+  background: #f9fcfa;
+  border: 1px solid #e2ece7;
+  border-radius: 8px;
+}
+
+.mb-board-topo.is-fork-join {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px minmax(0, 1fr);
+  align-items: center;
+  gap: 0;
+  padding: 12px 10px;
+}
+
+.mbfj-left-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mbfj-right-col {
+  display: flex;
+  align-items: center;
+}
+
+.mbfj-right-col .mb-board-card {
+  width: 100%;
+}
+
+.mbfj-mid-bridge {
+  position: relative;
+  height: 260px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mbfj-svg {
+  width: 100%;
+  height: 100%;
+}
+
+.mb-board-card {
+  flex: 1 1 0;
+  min-width: 260px;
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  border-left: 5px solid var(--crit-color, #2f5568);
+  border-radius: 7px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 
-.svg-nd-title {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
+.mb-board-card:hover {
+  border-color: #649b88;
+  box-shadow: 0 4px 12px rgba(30, 111, 92, 0.08);
+}
+
+.mb-board-card.bottleneck {
+  border-color: #c96b53;
+}
+
+.mb-board-card.selected {
+  background: #f5fbf8;
+  border-color: #1e6f5c;
+  box-shadow: 0 0 0 2px rgba(30, 111, 92, 0.14);
+}
+
+.mbc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mbc-title {
+  font-size: 15.5px;
   font-weight: 700;
-  fill: #0f172a;
+  color: #0f172a;
+  letter-spacing: 0.1px;
 }
 
-.svg-mode-pill {
-  font-size: 9px;
+.mbc-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mbc-mode-pill {
+  font-size: 12px;
   font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  line-height: 1.35;
 }
 
-.svg-mode-pill.real {
-  fill: #1e6f5c;
+.mbc-mode-pill.real {
+  background: #e6f4f0;
+  border: 1px solid #99cfc2;
+  color: #185c4b;
 }
 
-.svg-mode-pill.worst {
-  fill: #92400e;
+.mbc-mode-pill.worst {
+  background: #fef3c7;
+  border: 1px solid #f5b942;
+  color: #8a4b08;
 }
 
-.svg-crit-txt {
+.mbc-crit-pill {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 9.2px;
+  font-size: 11.8px;
   font-weight: 700;
-  fill: #ffffff;
+  color: #ffffff;
+  padding: 2px 7px;
+  border-radius: 4px;
+  line-height: 1.35;
 }
 
-.svg-hz-txt {
+.mbc-hz {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 9.6px;
-  fill: #64748b;
-}
-
-.svg-board-txt {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 9.8px;
-  fill: #64748b;
-}
-
-.svg-board-txt.live {
-  fill: #1f5447;
-  font-weight: 700;
-}
-
-.svg-prog-txt {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 9.5px;
-  fill: #334155;
-}
-
-.svg-core-pill {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 8.6px;
-  font-weight: 700;
-  fill: #ffffff;
-}
-
-.svg-core-bg {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 8.4px;
+  font-size: 12.5px;
   font-weight: 600;
-  fill: #1e293b;
+  color: #475569;
 }
 
-.svg-core-bg.muted {
-  fill: #94a3b8;
+.mbc-meta-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  font-size: 13.4px;
 }
 
-.svg-lat-txt {
+.mbc-board-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 9.5px;
-  fill: #334155;
+  font-size: 13.2px;
+  font-weight: 600;
+  color: #64748b;
 }
 
-.svg-lat-txt.warn {
-  fill: #b91c1c;
+.mbc-board-name.live {
+  color: #1c5848;
   font-weight: 700;
 }
 
-.svg-ipc-txt {
+.mbc-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #94a3b8;
+  display: inline-block;
+}
+
+.mbc-board-name.live .mbc-dot {
+  background: #227860;
+}
+
+.mbc-victim-name {
+  font-size: 13.2px;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.mbc-opt {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 9.4px;
+  font-size: 12.2px;
+  color: #475569;
+  background: #f1f5f9;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+/* 2x2 四核网格：宽敞易读，彻底告别拥挤单排小字 */
+.mbc-cores-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.mbc-core-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 12.8px;
+  font-weight: 600;
+  line-height: 1.3;
+  min-width: 0;
+}
+
+.mbc-core-chip .mc-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
   font-weight: 700;
-  fill: var(--rvs-accent);
+  padding: 1px 5px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.mbc-core-chip .mc-lbl {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mbc-core-chip.victim {
+  background: #2a4f5e;
+  border: 1px solid #234350;
+  color: #ffffff;
+}
+
+.mbc-core-chip.victim .mc-id {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.mbc-core-chip.real {
+  background: #e7f4ef;
+  border: 1px solid #a3cfc2;
+  color: #16493b;
+}
+
+.mbc-core-chip.real .mc-id {
+  background: #cce6dc;
+  color: #134638;
+}
+
+.mbc-core-chip.worst {
+  background: #fef0e6;
+  border: 1px solid #e5a385;
+  color: #7c2d12;
+}
+
+.mbc-core-chip.worst .mc-id {
+  background: #fbd9c4;
+  color: #7c2d12;
+}
+
+.mbc-core-chip.idle {
+  background: #f3f6f9;
+  border: 1px solid #d7e0ea;
+  color: #64748b;
+}
+
+.mbc-core-chip.idle .mc-id {
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.mbc-meter-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.mbc-bar-track {
+  height: 11px;
+  background: #ebf0f5;
+  border-radius: 4px;
+  overflow: hidden;
+  display: flex;
+}
+
+.mbc-bar-solo {
+  height: 100%;
+  background: #2f5568;
+}
+
+.mbc-bar-net {
+  height: 100%;
+  background: #35846f;
+}
+
+.mbc-bar-net.worst {
+  background: #c46d56;
+}
+
+.mbc-lat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: #334155;
+}
+
+.mbc-lat-val strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13.4px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.mbc-budget-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.mbc-budget-val.tight {
+  color: #b45309;
+}
+
+.mbc-budget-val.over {
+  color: #b91c1c;
+}
+
+.mb-link-bridge {
+  flex: 0 0 112px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.mlb-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: #1c5848;
+  background: #eef6f2;
+  border: 1px solid #bcd9ce;
+  border-radius: 4px;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+
+.mlb-arrow-svg {
+  width: 96px;
+  height: 18px;
+}
+
+.mlb-pill.fj-top {
+  position: absolute;
+  top: 46px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.mlb-pill.fj-bot {
+  position: absolute;
+  bottom: 46px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+@media (max-width: 1120px) {
+  .mb-board-topo {
+    flex-direction: column;
+  }
+  .mb-link-bridge {
+    flex: 0 0 auto;
+    flex-direction: row;
+    padding: 2px 0;
+  }
+  .mlb-arrow-svg {
+    transform: rotate(90deg);
+    width: 36px;
+  }
+  .mb-board-topo.is-fork-join {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .mbfj-mid-bridge {
+    height: auto;
+    gap: 8px;
+    padding: 4px 0;
+  }
+  .mbfj-svg {
+    display: none;
+  }
+  .mlb-pill.fj-top,
+  .mlb-pill.fj-bot {
+    position: static;
+    transform: none;
+  }
 }
 
 .mb-node-editor-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 9px 12px;
+  gap: 9px;
+  padding: 11px 14px;
   background: #f8fafc;
   border: 1px solid #dbe4ec;
   border-left: 3.5px solid var(--rvs-accent, #1e6f5c);
-  border-radius: 4px;
-  font-size: 11.8px;
+  border-radius: 5px;
+  font-size: 13px;
 }
 
 .mne-row-top {
@@ -1986,10 +2418,10 @@ watch(
   border: 1px solid #cbd5e1;
   background: #ffffff;
   color: #0f172a;
-  font-size: 11.6px;
+  font-size: 12.6px;
   font-weight: 600;
-  padding: 3px 7px;
-  border-radius: 3px;
+  padding: 4px 8px;
+  border-radius: 4px;
 }
 
 .mb-sel.wide {
@@ -2032,13 +2464,13 @@ watch(
 }
 
 .if-chip {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
+  font-family: "Microsoft YaHei", "PingFang SC", ui-monospace, SFMono-Regular, Menlo, Consolas, sans-serif;
+  font-size: 12.2px;
   background: #fff8ed;
   border: 1px solid #fed7aa;
   color: #7c2d12;
-  padding: 2px 7px;
-  border-radius: 3px;
+  padding: 3px 8px;
+  border-radius: 4px;
 }
 
 .if-chip.idle {
@@ -2108,28 +2540,28 @@ watch(
 }
 
 .svg-track-lbl {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 10.2px;
+  font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+  font-size: 12.5px;
   font-weight: 700;
-  fill: #334155;
+  fill: #1e293b;
 }
 
 .svg-bar-lbl {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 9.6px;
+  font-size: 11.6px;
   font-weight: 700;
   fill: #ffffff;
 }
 
 .svg-axis-txt {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 9.5px;
-  fill: #64748b;
+  font-size: 11.2px;
+  fill: #475569;
 }
 
 .svg-dl-tag {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 9.4px;
+  font-family: "Microsoft YaHei", "PingFang SC", ui-monospace, sans-serif;
+  font-size: 11.2px;
   font-weight: 700;
   fill: #ffffff;
 }
@@ -2139,7 +2571,7 @@ watch(
   border-collapse: collapse;
   border-top: 1.5px solid #334155;
   border-bottom: 1.5px solid #334155;
-  font-size: 11.8px;
+  font-size: 12.6px;
 }
 
 .mb-clean-table thead th {
