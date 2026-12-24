@@ -95,7 +95,7 @@ function progShortTitle(progKey: string): string {
 
 function progCompactChip(progKey: string): string {
   const full = progShortTitle(progKey)
-  return full.length > 8 ? full.slice(0, 8) : full
+  return full.length > 5 ? full.slice(0, 5) : full
 }
 
 const allProgOptions = computed(() => {
@@ -376,7 +376,7 @@ function formatInterfererChip(c: CoreInterfererSpec): string {
 function stageCoreChipLabels(st: MultiBoardStageSpec, res: MultiBoardStageResult | null): Array<{ label: string; idle: boolean }> {
   if (res?.bg_core_labels?.length === 3 && res.bg_mode === st.bg_mode) {
     return res.bg_core_labels.map((lbl) => ({
-      label: lbl.length > 9 ? lbl.slice(0, 9) : lbl,
+      label: lbl.length > 5 ? lbl.slice(0, 5) : lbl,
       idle: lbl === '空闲隔离' || lbl === '空闲',
     }))
   }
@@ -399,7 +399,7 @@ function stageCoreChipLabels(st: MultiBoardStageSpec, res: MultiBoardStageResult
       found.working_set_kb >= 1024 && found.working_set_kb % 1024 === 0
         ? `${found.working_set_kb / 1024}M`
         : `${found.working_set_kb}K`
-    return { label: `${pName} ${wsLabel}`, idle: false }
+    return { label: `${pName}${wsLabel}`, idle: false }
   })
 }
 
@@ -877,9 +877,6 @@ watch(
               <div class="mbc-head">
                 <strong class="mbc-title">{{ nd.st.stage_id }} · {{ nd.st.role_code }}</strong>
                 <div class="mbc-badges">
-                  <span class="mbc-mode-pill" :class="nd.isWorstMode ? 'worst' : 'real'">
-                    {{ nd.isWorstMode ? '最坏搜索' : '真实应用' }}
-                  </span>
                   <span class="mbc-crit-pill" :style="{ background: critColor(nd.st.criticality) }">
                     {{ nd.st.criticality }}
                   </span>
@@ -887,21 +884,27 @@ watch(
                 </div>
               </div>
 
-              <div class="mbc-meta-row">
+              <div class="mbc-board-row">
                 <span class="mbc-board-name" :class="{ live: nd.isLive }">
                   <i class="mbc-dot" />{{ nd.boardLabel }}
                 </span>
-                <span class="mbc-victim-name">
-                  ★C0 {{ progShortTitle(nd.st.prog_key) }}
-                  <code class="mbc-opt">({{ nd.st.compile_flags }})</code>
+                <span class="mbc-mode-pill" :class="nd.isWorstMode ? 'worst' : 'real'">
+                  {{ nd.isWorstMode ? '最坏搜索' : '真实应用' }}
                 </span>
               </div>
 
-              <!-- 2x2 四核负载排布：空间充裕、字号清晰 -->
+              <div class="mbc-victim-row">
+                <span class="mbc-victim-name">
+                  ★C0 {{ progShortTitle(nd.st.prog_key) }}
+                  <code class="mbc-opt">{{ nd.st.compile_flags }}</code>
+                </span>
+              </div>
+
+              <!-- 2x2 四核负载排布：零截断、单行紧凑清晰 -->
               <div class="mbc-cores-grid">
                 <div class="mbc-core-chip victim">
                   <span class="mc-id">C0</span>
-                  <span class="mc-lbl">★被测计时核</span>
+                  <span class="mc-lbl">★被测核</span>
                 </div>
                 <div
                   v-for="(bc, ci) in nd.bgCores"
@@ -929,8 +932,7 @@ watch(
                 </div>
                 <div class="mbc-lat-row">
                   <span class="mbc-lat-val">
-                    单核 <strong>{{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}ms</strong>
-                    → 并发 <strong>{{ (nd.res?.corun_ms ?? nd.st.ref_corun_ms).toFixed(1) }}ms</strong>
+                    单核 <strong>{{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}</strong> → 并发 <strong>{{ (nd.res?.corun_ms ?? nd.st.ref_corun_ms).toFixed(1) }}ms</strong>
                   </span>
                   <span
                     class="mbc-budget-val"
@@ -947,15 +949,14 @@ watch(
               </div>
             </div>
 
-            <!-- 串行板间通信箭头 -->
+            <!-- 串行板间通信紧凑桥（上协议 · 中箭头 · 下耗时，节省横向空间防溢出） -->
             <div v-if="nIdx < dagScene.nodes.length - 1" class="mb-link-bridge">
-              <span class="mlb-pill">
-                {{ (links[nIdx]?.protocol || 'DDS').split(' ')[0] }} · {{ links[nIdx]?.ipc_ms ?? 1.0 }}ms
-              </span>
-              <svg viewBox="0 0 84 18" class="mlb-arrow-svg" aria-hidden="true">
-                <line x1="2" y1="9" x2="73" y2="9" stroke="#2f5568" stroke-width="2.2" />
-                <path d="M71,3.5 L81,9 L71,14.5 Z" fill="#2f5568" />
+              <span class="mlb-proto">{{ (links[nIdx]?.protocol || 'DDS').split(' ')[0] }}</span>
+              <svg viewBox="0 0 64 14" class="mlb-arrow-svg" aria-hidden="true">
+                <line x1="2" y1="7" x2="54" y2="7" stroke="#2f5568" stroke-width="2" />
+                <path d="M52,2.5 L61,7 L52,11.5 Z" fill="#2f5568" />
               </svg>
+              <span class="mlb-ms">{{ links[nIdx]?.ipc_ms ?? 1.0 }}ms</span>
             </div>
           </template>
         </template>
@@ -977,28 +978,30 @@ watch(
               <div class="mbc-head">
                 <strong class="mbc-title">{{ nd.st.stage_id }} · {{ nd.st.role_code }}</strong>
                 <div class="mbc-badges">
-                  <span class="mbc-mode-pill" :class="nd.isWorstMode ? 'worst' : 'real'">
-                    {{ nd.isWorstMode ? '最坏搜索' : '真实应用' }}
-                  </span>
                   <span class="mbc-crit-pill" :style="{ background: critColor(nd.st.criticality) }">
                     {{ nd.st.criticality }}
                   </span>
                   <span class="mbc-hz">{{ nd.st.rate_hz }}Hz</span>
                 </div>
               </div>
-              <div class="mbc-meta-row">
+              <div class="mbc-board-row">
                 <span class="mbc-board-name" :class="{ live: nd.isLive }">
                   <i class="mbc-dot" />{{ nd.boardLabel }}
                 </span>
+                <span class="mbc-mode-pill" :class="nd.isWorstMode ? 'worst' : 'real'">
+                  {{ nd.isWorstMode ? '最坏搜索' : '真实应用' }}
+                </span>
+              </div>
+              <div class="mbc-victim-row">
                 <span class="mbc-victim-name">
                   ★C0 {{ progShortTitle(nd.st.prog_key) }}
-                  <code class="mbc-opt">({{ nd.st.compile_flags }})</code>
+                  <code class="mbc-opt">{{ nd.st.compile_flags }}</code>
                 </span>
               </div>
               <div class="mbc-cores-grid">
                 <div class="mbc-core-chip victim">
                   <span class="mc-id">C0</span>
-                  <span class="mc-lbl">★被测计时核</span>
+                  <span class="mc-lbl">★被测核</span>
                 </div>
                 <div
                   v-for="(bc, ci) in nd.bgCores"
@@ -1025,8 +1028,7 @@ watch(
                 </div>
                 <div class="mbc-lat-row">
                   <span class="mbc-lat-val">
-                    单核 <strong>{{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}ms</strong>
-                    → 并发 <strong>{{ (nd.res?.corun_ms ?? nd.st.ref_corun_ms).toFixed(1) }}ms</strong>
+                    单核 <strong>{{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}</strong> → 并发 <strong>{{ (nd.res?.corun_ms ?? nd.st.ref_corun_ms).toFixed(1) }}ms</strong>
                   </span>
                   <span
                     class="mbc-budget-val"
@@ -1073,28 +1075,30 @@ watch(
               <div class="mbc-head">
                 <strong class="mbc-title">{{ nd.st.stage_id }} · {{ nd.st.role_code }}</strong>
                 <div class="mbc-badges">
-                  <span class="mbc-mode-pill" :class="nd.isWorstMode ? 'worst' : 'real'">
-                    {{ nd.isWorstMode ? '最坏搜索' : '真实应用' }}
-                  </span>
                   <span class="mbc-crit-pill" :style="{ background: critColor(nd.st.criticality) }">
                     {{ nd.st.criticality }}
                   </span>
                   <span class="mbc-hz">{{ nd.st.rate_hz }}Hz</span>
                 </div>
               </div>
-              <div class="mbc-meta-row">
+              <div class="mbc-board-row">
                 <span class="mbc-board-name" :class="{ live: nd.isLive }">
                   <i class="mbc-dot" />{{ nd.boardLabel }}
                 </span>
+                <span class="mbc-mode-pill" :class="nd.isWorstMode ? 'worst' : 'real'">
+                  {{ nd.isWorstMode ? '最坏搜索' : '真实应用' }}
+                </span>
+              </div>
+              <div class="mbc-victim-row">
                 <span class="mbc-victim-name">
                   ★C0 {{ progShortTitle(nd.st.prog_key) }}
-                  <code class="mbc-opt">({{ nd.st.compile_flags }})</code>
+                  <code class="mbc-opt">{{ nd.st.compile_flags }}</code>
                 </span>
               </div>
               <div class="mbc-cores-grid">
                 <div class="mbc-core-chip victim">
                   <span class="mc-id">C0</span>
-                  <span class="mc-lbl">★被测计时核</span>
+                  <span class="mc-lbl">★被测核</span>
                 </div>
                 <div
                   v-for="(bc, ci) in nd.bgCores"
@@ -1121,8 +1125,7 @@ watch(
                 </div>
                 <div class="mbc-lat-row">
                   <span class="mbc-lat-val">
-                    单核 <strong>{{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}ms</strong>
-                    → 并发 <strong>{{ (nd.res?.corun_ms ?? nd.st.ref_corun_ms).toFixed(1) }}ms</strong>
+                    单核 <strong>{{ (nd.res?.solo_ms ?? nd.st.ref_solo_ms).toFixed(1) }}</strong> → 并发 <strong>{{ (nd.res?.corun_ms ?? nd.st.ref_corun_ms).toFixed(1) }}ms</strong>
                   </span>
                   <span
                     class="mbc-budget-val"
@@ -1882,6 +1885,7 @@ watch(
 }
 
 .mb-diagram-zone {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1910,30 +1914,35 @@ watch(
 .mb-board-topo {
   display: flex;
   align-items: stretch;
-  gap: 8px;
-  padding: 10px 6px 8px;
+  gap: 6px;
+  padding: 10px;
   background: #f9fcfa;
   border: 1px solid #e2ece7;
   border-radius: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  overflow: hidden;
 }
 
 .mb-board-topo.is-fork-join {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 128px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 108px minmax(0, 1fr);
   align-items: center;
   gap: 0;
-  padding: 12px 10px;
+  padding: 10px;
 }
 
 .mbfj-left-col {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
 }
 
 .mbfj-right-col {
   display: flex;
   align-items: center;
+  min-width: 0;
 }
 
 .mbfj-right-col .mb-board-card {
@@ -1942,7 +1951,7 @@ watch(
 
 .mbfj-mid-bridge {
   position: relative;
-  height: 260px;
+  height: 250px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1955,16 +1964,17 @@ watch(
 
 .mb-board-card {
   flex: 1 1 0;
-  min-width: 260px;
+  min-width: 0;
   background: #ffffff;
   border: 1.5px solid #cbd5e1;
-  border-left: 5px solid var(--crit-color, #2f5568);
+  border-left: 4.5px solid var(--crit-color, #2f5568);
   border-radius: 7px;
-  padding: 12px 14px;
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
   cursor: pointer;
+  box-sizing: border-box;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
@@ -1988,29 +1998,34 @@ watch(
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
 }
 
 .mbc-title {
-  font-size: 15.5px;
+  font-size: 14.5px;
   font-weight: 700;
   color: #0f172a;
-  letter-spacing: 0.1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mbc-badges {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
 }
 
 .mbc-mode-pill {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
-  padding: 2px 7px;
+  padding: 1.5px 6px;
   border-radius: 4px;
-  line-height: 1.35;
+  line-height: 1.3;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .mbc-mode-pill.real {
@@ -2027,37 +2042,42 @@ watch(
 
 .mbc-crit-pill {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.8px;
+  font-size: 11.2px;
   font-weight: 700;
   color: #ffffff;
-  padding: 2px 7px;
+  padding: 1.5px 6px;
   border-radius: 4px;
-  line-height: 1.35;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 .mbc-hz {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: #475569;
+  white-space: nowrap;
 }
 
-.mbc-meta-row {
+.mbc-board-row {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  font-size: 13.4px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
 }
 
 .mbc-board-name {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13.2px;
+  font-size: 12.6px;
   font-weight: 600;
   color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mbc-board-name.live {
@@ -2066,56 +2086,67 @@ watch(
 }
 
 .mbc-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: #94a3b8;
   display: inline-block;
+  flex-shrink: 0;
 }
 
 .mbc-board-name.live .mbc-dot {
   background: #227860;
 }
 
+.mbc-victim-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
 .mbc-victim-name {
-  font-size: 13.2px;
+  font-size: 12.8px;
   font-weight: 600;
   color: #1e293b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mbc-opt {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.2px;
+  font-size: 11.6px;
   color: #475569;
   background: #f1f5f9;
-  padding: 1px 5px;
+  padding: 1px 4px;
   border-radius: 3px;
+  margin-left: 3px;
 }
 
-/* 2x2 四核网格：宽敞易读，彻底告别拥挤单排小字 */
+/* 2x2 四核网格：精简内边距让 5 字核心名在 880px 容器中也完整显示无省略号 */
 .mbc-cores-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
 }
 
 .mbc-core-chip {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 5px;
-  font-size: 12.8px;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  font-size: 12.2px;
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 1.25;
   min-width: 0;
 }
 
 .mbc-core-chip .mc-id {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-size: 11.4px;
   font-weight: 700;
-  padding: 1px 5px;
+  padding: 0.5px 4px;
   border-radius: 3px;
   flex-shrink: 0;
 }
@@ -2173,12 +2204,12 @@ watch(
 .mbc-meter-wrap {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   margin-top: auto;
 }
 
 .mbc-bar-track {
-  height: 11px;
+  height: 9px;
   background: #ebf0f5;
   border-radius: 4px;
   overflow: hidden;
@@ -2203,23 +2234,30 @@ watch(
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  font-size: 13px;
+  gap: 6px;
+  font-size: 12.2px;
   color: #334155;
+  white-space: nowrap;
+}
+
+.mbc-lat-val {
+  white-space: nowrap;
 }
 
 .mbc-lat-val strong {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13.4px;
+  font-size: 12.6px;
   font-weight: 700;
   color: #0f172a;
 }
 
 .mbc-budget-val {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13px;
+  font-size: 12.2px;
   font-weight: 700;
   color: #334155;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .mbc-budget-val.tight {
@@ -2230,58 +2268,80 @@ watch(
   color: #b91c1c;
 }
 
+/* 紧凑三段式通信桥（上协议 · 中箭头 · 下延迟），仅占 66px 避免挤压板卡宽度 */
 .mb-link-bridge {
-  flex: 0 0 112px;
+  flex: 0 0 66px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 2px;
+}
+
+.mlb-proto {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.4px;
+  font-weight: 700;
+  color: #1c5848;
+  background: #eef6f2;
+  border: 1px solid #bcd9ce;
+  border-radius: 3px;
+  padding: 1px 5px;
+  white-space: nowrap;
+}
+
+.mlb-ms {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.4px;
+  font-weight: 700;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.mlb-arrow-svg {
+  width: 60px;
+  height: 14px;
 }
 
 .mlb-pill {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-size: 11.4px;
   font-weight: 700;
   color: #1c5848;
   background: #eef6f2;
   border: 1px solid #bcd9ce;
   border-radius: 4px;
-  padding: 3px 8px;
+  padding: 2px 6px;
   white-space: nowrap;
-}
-
-.mlb-arrow-svg {
-  width: 96px;
-  height: 18px;
 }
 
 .mlb-pill.fj-top {
   position: absolute;
-  top: 46px;
+  top: 44px;
   left: 50%;
   transform: translateX(-50%);
 }
 
 .mlb-pill.fj-bot {
   position: absolute;
-  bottom: 46px;
+  bottom: 44px;
   left: 50%;
   transform: translateX(-50%);
 }
 
-@media (max-width: 1120px) {
+@container (max-width: 780px) {
   .mb-board-topo {
     flex-direction: column;
   }
   .mb-link-bridge {
     flex: 0 0 auto;
     flex-direction: row;
+    gap: 8px;
     padding: 2px 0;
   }
   .mlb-arrow-svg {
     transform: rotate(90deg);
-    width: 36px;
+    width: 28px;
   }
   .mb-board-topo.is-fork-join {
     display: flex;
