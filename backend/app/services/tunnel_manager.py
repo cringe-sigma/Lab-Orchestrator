@@ -502,9 +502,9 @@ class PublicTunnelManager:
                 if "failed to unmarshal quick tunnel" in low_line or "error code: 1015" in low_line:
                     with self._lock:
                         if self._proc is proc and self._config.get("mode") == "cloudflare_quick":
-                            self._runtime_fallback_mode = "localhost_run"
+                            self._runtime_fallback_mode = "pinggy_443"
                             self._append_log(
-                                "[AutoFailover] trycloudflare 匿名隧道触发临时配额限流，已自动无感切换至备用免配置 HTTPS 隧道 (localhost.run)"
+                                "[AutoFailover] trycloudflare 匿名隧道触发临时配额限流，已自动无感切换至备用 443 端口 HTTPS 隧道 (Pinggy)"
                             )
                     try:
                         proc.terminate()
@@ -673,8 +673,18 @@ class PublicTunnelManager:
                             self._consecutive_health_failures += 1
                             fails = self._consecutive_health_failures
                             self._append_log(f"[EdgeHealthWarn #{fails}] {detail} ({ms}ms)")
-                    if not ok and self._consecutive_health_failures >= 2:
-                        print(f"[PublicTunnel] 连续两次检测到公网网关异常 ({detail})，正在自动自愈重建隧道...")
+                    # 仅当边缘网关明确返回 HTTP 530/502/504 状态码时才重建隧道；
+                    # 本机 VPN/TUN 切节点引发的本地探测 SSLEOFError/Timeout 绝不误杀已注册隧道（防止随机域名意外轮换导致旧网址 ERR_CONNECTION_CLOSED）
+                    is_edge_http_error = detail.startswith("HTTP/") and any(
+                        code in detail for code in (" 502 ", " 503 ", " 504 ", " 530 ")
+                    )
+                    if (
+                        not ok
+                        and is_edge_http_error
+                        and self._consecutive_health_failures >= 3
+                        and mode in ("cloudflare_quick", "cloudflare_token")
+                    ):
+                        print(f"[PublicTunnel] 连续三次检测到公网边缘网关返回 HTTP 错误 ({detail})，正在自动自愈重建隧道...")
                         self._terminate_process()
                         continue
 

@@ -112,6 +112,7 @@ def build_public_access_info(
             "cloudflare_quick": "内置免配置 Cloudflare 公网 HTTPS 隧道",
             "cloudflare_token": "内置固定域名 Cloudflare 公网 HTTPS 隧道",
             "localhost_run": "内置免配置 OpenSSH 公网 HTTPS 隧道",
+            "pinggy_443": "内置 443 端口穿透公网 HTTPS 隧道 (Pinggy)",
             "ssh_reverse": "内置自有云服务器 SSH 反向隧道",
         }.get(str(tunnel_status.get("mode", "")), "内置公网加密隧道")
         endpoints.append(

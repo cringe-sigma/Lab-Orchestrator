@@ -304,8 +304,9 @@ function copyStr(txt: string, tag: string) {
             </div>
             <code class="pqr-url">{{ selectedQrUrl }}</code>
             <p class="pqr-tip">
-              默认二维码已绑定<strong>最新公网 HTTPS 隧道</strong>：手机<strong>关闭 VPN / 代理软件</strong>后，用 4G/5G 流量或 Wi-Fi 直接扫码即可。<br />
-              <strong>防 502 提示</strong>：① 若曾重启过服务，旧临时网址会失效报 502，请扫当前最新码；② 扫局域网 <code>172.x</code> 或教育网 <code>[2001:da8:...]</code> 直连码时，手机务必关闭 VPN/Clash，否则代理转发内网地址必报 502。
+              默认二维码已绑定<strong>最新公网 HTTPS 隧道</strong>：手机用 4G/5G 流量或 Wi-Fi 直接扫码即可。<br />
+              <strong>电脑开着 VPN 报 ERR_CONNECTION_CLOSED？</strong>
+              ① 部分 VPN 机场节点开启了「审计规则」拦截免费穿透域名，或分流规则对陌生后缀处理异常——在 Clash / Mihomo 分流规则中加入 <code>DOMAIN-SUFFIX,trycloudflare.com,DIRECT</code>（或切换无审计的香港/日本节点）即可直通；② 隧道重启后旧随机子域名会立即断连报 <code>ERR_CONNECTION_CLOSED</code>，请务必复制上方当前最新网址。
             </p>
           </div>
         </div>
