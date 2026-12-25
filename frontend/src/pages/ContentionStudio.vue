@@ -284,6 +284,204 @@ const synthPreviewWsKb = ref<number>(1024)
 const synthPreviewStrideB = ref<number>(64)
 const synthPreviewMode = ref<string>('write')
 const synthPreviewDuty = ref<number>(100)
+const synthPreviewIters = ref<number>(4)
+
+const activeSynthPrimKey = computed(() =>
+  atlasPrimitiveKey.value === 'custom_c' ? 'cache' : atlasPrimitiveKey.value,
+)
+
+const synthPreviewSpec = computed(() =>
+  getPrimitiveParamSpec(activeSynthPrimKey.value, boardLlcKb.value || 1024, {
+    workingSetKb: synthPreviewWsKb.value,
+    strideBytes: synthPreviewStrideB.value,
+    accessMode: synthPreviewMode.value,
+    dutyPct: synthPreviewDuty.value,
+    iterations: synthPreviewIters.value,
+  }),
+)
+
+const synthPreviewWsGroups = computed(() => {
+  const llc = Math.max(128, boardLlcKb.value || 1024)
+  const fmtRatio = (kb: number) => {
+    const r = kb / llc
+    if (Math.abs(r - Math.round(r)) < 0.02 && r >= 1) return `${Math.round(r)}×LLC`
+    return `${Number(r.toFixed(2))}×LLC`
+  }
+  const recWs = synthPreviewSpec.value.wsDefault
+  const buildOpt = (kb: number, hint: string) => ({
+    kb,
+    label: `${kb} KiB (${hint})${kb === recWs ? ' ★推荐' : ''}`,
+  })
+
+  const l1l2Raw = [16, 32, 64, 128, Math.max(64, Math.round(llc * 0.25))]
+  const llcRaw = [
+    Math.max(128, Math.round(llc * 0.5)),
+    Math.max(192, Math.round(llc * 0.75)),
+    llc,
+    Math.round(llc * 1.5),
+  ]
+  const dramRaw = [
+    llc * 2,
+    llc * 3,
+    llc * 4,
+    llc * 8,
+    16384,
+    32768,
+    65536,
+  ]
+
+  const seen = new Set<number>()
+  const dedup = (arr: number[], minV = 4, maxV = 65536) =>
+    arr
+      .map((x) => Math.max(minV, Math.min(maxV, Math.round(x))))
+      .filter((x) => {
+        if (seen.has(x)) return false
+        seen.add(x)
+        return true
+      })
+      .sort((a, b) => a - b)
+
+  const g1 = dedup(l1l2Raw).map((kb) =>
+    buildOpt(kb, kb <= 32 ? 'L1d 私有缓存内' : kb <= 64 ? '2×L1d 小工作集' : fmtRatio(kb)),
+  )
+  const g2 = dedup(llcRaw).map((kb) =>
+    buildOpt(kb, kb === llc ? '1×LLC 容量边界' : fmtRatio(kb)),
+  )
+  const g3 = dedup(dramRaw).map((kb) =>
+    buildOpt(kb, kb >= 16384 ? `${Math.round(kb / 1024)} MiB 主存流` : `${fmtRatio(kb)} 穿透缓存`),
+  )
+
+  const cur = Math.max(4, Math.round(synthPreviewWsKb.value || llc))
+  const customOpt = !seen.has(cur) ? [{ kb: cur, label: `${cur} KiB (自定义 ${fmtRatio(cur)})` }] : []
+
+  return { g1, g2, g3, customOpt }
+})
+
+const synthPreviewStrideGroups = computed(() => {
+  const recSt = synthPreviewSpec.value.strideDefault
+  const tagRec = (b: number, desc: string) => `${b} B (${desc})${b === recSt ? ' ★推荐' : ''}`
+
+  const gElem = [
+    { b: 1, label: tagRec(1, 'uint8/char · 行内64次命中') },
+    { b: 2, label: tagRec(2, 'uint16/short · 行内32次') },
+    { b: 4, label: tagRec(4, 'int32/float · 行内16次') },
+    { b: 8, label: tagRec(8, 'int64/double/指针 · 行内8次') },
+    { b: 16, label: tagRec(16, '128b SIMD/结构体 · 行内4次') },
+    { b: 32, label: tagRec(32, '半缓存行 · 行内2次') },
+  ]
+  const gLine = [
+    { b: 64, label: tagRec(64, '1条缓存行 · 逐行边界') },
+    { b: 128, label: tagRec(128, '2条缓存行 · 跨相邻预取') },
+    { b: 192, label: tagRec(192, '3条缓存行') },
+    { b: 256, label: tagRec(256, '4条缓存行 · 抑制流预取') },
+    { b: 512, label: tagRec(512, '8条缓存行') },
+    { b: 1024, label: tagRec(1024, '1 KiB · 16条缓存行') },
+    { b: 2048, label: tagRec(2048, '2 KiB · 半物理页') },
+  ]
+  const gPageRow = [
+    { b: 4096, label: tagRec(4096, '4 KiB · 1张物理页 / dTLB') },
+    { b: 8192, label: tagRec(8192, '8 KiB · DRAM跨行冲突') },
+    { b: 16384, label: tagRec(16384, '16 KiB · 同Bank跨行') },
+    { b: 32768, label: tagRec(32768, '32 KiB · 大跨度多存储体') },
+    { b: 65536, label: tagRec(65536, '64 KiB · 同Set跨页别名') },
+  ]
+
+  const allPresetSet = new Set([...gElem, ...gLine, ...gPageRow].map((x) => x.b))
+  const cur = Math.max(1, Math.round(synthPreviewStrideB.value || 64))
+  const customOpt = !allPresetSet.has(cur)
+    ? [{ b: cur, label: `${cur} B (自定义步长)` }]
+    : []
+
+  return { gElem, gLine, gPageRow, customOpt }
+})
+
+const synthPreviewModeList = computed(() => {
+  const sp = synthPreviewSpec.value
+  const mapByVal = new Map(sp.modeOptions.map((o) => [o.value, o]))
+  const baseFour = [
+    { value: 'write', fallback: 'WRITE (连续/跨步写入 · 置脏行)' },
+    { value: 'read_write', fallback: 'RMW (读改写 · 双重端口+回写)' },
+    { value: 'read', fallback: 'READ (纯只读加载 · 无脏回写)' },
+    { value: 'random', fallback: 'RANDOM (伪随机索引 · 反预取)' },
+  ]
+  return baseFour.map((item) => {
+    const hit = mapByVal.get(item.value)
+    const isRec = sp.modeDefault === item.value
+    const rawLbl = hit ? hit.label.replace(/^★\s*/, '') : item.fallback
+    return {
+      value: item.value,
+      label: `${isRec ? '★ ' : ''}${rawLbl}`,
+    }
+  })
+})
+
+const synthPreviewDutyPresets = computed(() => {
+  const base = [100, 95, 90, 80, 75, 67, 60, 50, 40, 33, 25, 15, 10, 5]
+  const cur = Math.max(1, Math.min(100, Math.round(synthPreviewDuty.value || 100)))
+  if (!base.includes(cur)) {
+    return [...base, cur].sort((a, b) => b - a)
+  }
+  return base
+})
+
+const synthPreviewIterPresets = computed(() => {
+  const base = [1, 2, 4, 8, 16, 32, 64, 128, 256]
+  const cur = Math.max(1, Math.min(500, Math.round(synthPreviewIters.value || 4)))
+  if (!base.includes(cur)) {
+    return [...base, cur].sort((a, b) => a - b)
+  }
+  return base
+})
+
+const synthPreviewIsModified = computed(() => {
+  const sp = synthPreviewSpec.value
+  return (
+    synthPreviewWsKb.value !== sp.wsDefault ||
+    synthPreviewStrideB.value !== sp.strideDefault ||
+    synthPreviewMode.value !== sp.modeDefault ||
+    synthPreviewDuty.value !== sp.dutyDefault ||
+    synthPreviewIters.value !== 4
+  )
+})
+
+const synthPreviewLiveSummary = computed(() => {
+  const ws = Math.max(4, synthPreviewWsKb.value || 1024)
+  const st = Math.max(1, synthPreviewStrideB.value || 64)
+  const llc = Math.max(128, boardLlcKb.value || 1024)
+  const bytes = ws * 1024
+  const lines = st <= 64 ? Math.max(1, Math.ceil(bytes / 64)) : Math.max(1, Math.ceil(bytes / st))
+  const pages = st <= 4096 ? Math.max(1, Math.ceil(bytes / 4096)) : Math.max(1, Math.ceil(bytes / st))
+  const intra = st < 64 ? ` · 行内复用~${Math.max(1, Math.round(64 / st))}次/行` : ''
+  return `${(ws / llc).toFixed(2)}×LLC · 单趟触达 ${lines.toLocaleString()} 缓存行${intra} · ${pages.toLocaleString()} 页`
+})
+
+function resetSynthPreviewRecommended() {
+  const sp = synthPreviewSpec.value
+  synthPreviewWsKb.value = sp.wsDefault
+  synthPreviewStrideB.value = sp.strideDefault
+  synthPreviewMode.value = sp.modeDefault
+  synthPreviewDuty.value = sp.dutyDefault
+  synthPreviewIters.value = 4
+}
+
+function applySynthPreviewToInterfererCores() {
+  const pKey = activeSynthPrimKey.value
+  let appliedCount = 0
+  interferers.value.forEach((ic) => {
+    if (ic.core_id === victimCoreId.value) return
+    ic.enabled = true
+    ic.source_mode = 'synthetic'
+    ic.primitive = pKey
+    ic.working_set_kb = Math.max(4, Math.min(65536, Math.round(synthPreviewWsKb.value || 1024)))
+    ic.stride_bytes = Math.max(1, Math.min(65536, Math.round(synthPreviewStrideB.value || 64)))
+    ic.access_mode = synthPreviewMode.value || 'write'
+    ic.duty_pct = Math.max(1, Math.min(100, Math.round(synthPreviewDuty.value || 100)))
+    appliedCount++
+  })
+  if (appliedCount > 0) {
+    appliedTuneToast.value = `已将当前预览原语参数（${synthPreviewWsKb.value} KiB / +${synthPreviewStrideB.value} B / ${synthPreviewMode.value} / ${synthPreviewDuty.value}%）同步填入 ${appliedCount} 个并发干扰核`
+  }
+}
 
 const filteredCodeLibPrograms = computed(() => {
   const list = cLibraryPrograms.value || []
@@ -320,10 +518,12 @@ watch(
 function selectSynthLibraryPrimitive(primKey: string) {
   const found = atlasPrimList.find((x) => x.key === primKey && x.key !== 'custom_c') || atlasPrimList[0]
   atlasPrimitiveKey.value = found.key
-  synthPreviewWsKb.value = Math.max(64, Math.round((boardLlcKb.value || 1024) * found.wsMult))
-  synthPreviewStrideB.value = found.stride
-  synthPreviewMode.value = found.mode
-  synthPreviewDuty.value = found.duty
+  const sp = getPrimitiveParamSpec(found.key, boardLlcKb.value || 1024)
+  synthPreviewWsKb.value = sp.wsDefault
+  synthPreviewStrideB.value = sp.strideDefault
+  synthPreviewMode.value = sp.modeDefault
+  synthPreviewDuty.value = sp.dutyDefault
+  synthPreviewIters.value = 4
 }
 
 // ==================== 板卡搜索/探测驱动的『硬件共享存储拓扑』自动补全与静态探索状态 ====================
@@ -6577,44 +6777,145 @@ function exportSelectedCsv() {
             </div>
 
             <div class="clp-synth-params">
-              <span class="csp-lbl">原语代码参数预览：</span>
-              <label>
-                工作集
-                <select v-model.number="synthPreviewWsKb" class="clp-sel mono">
-                  <option :value="Math.max(64, Math.round(boardLlcKb * 0.5))">{{ Math.max(64, Math.round(boardLlcKb * 0.5)) }} KiB (0.5×LLC)</option>
-                  <option :value="boardLlcKb">{{ boardLlcKb }} KiB (1×LLC)</option>
-                  <option :value="boardLlcKb * 2">{{ boardLlcKb * 2 }} KiB (2×LLC)</option>
-                  <option :value="boardLlcKb * 4">{{ boardLlcKb * 4 }} KiB (4×LLC)</option>
-                </select>
-              </label>
-              <label>
-                步长
-                <select v-model.number="synthPreviewStrideB" class="clp-sel mono">
-                  <option :value="64">64 B (缓存行)</option>
-                  <option :value="256">256 B</option>
-                  <option :value="4096">4096 B (4KiB页)</option>
-                  <option :value="8192">8192 B (跨行)</option>
-                  <option :value="16384">16384 B</option>
-                </select>
-              </label>
-              <label>
-                访存方式
-                <select v-model="synthPreviewMode" class="clp-sel">
-                  <option value="write">写 (Write)</option>
-                  <option value="read">只读 (Read)</option>
-                  <option value="read_write">读改写 (RMW)</option>
-                  <option value="random">随机交替</option>
-                </select>
-              </label>
-              <label>
-                占空比
-                <select v-model.number="synthPreviewDuty" class="clp-sel mono">
-                  <option :value="100">100%</option>
-                  <option :value="75">75%</option>
-                  <option :value="50">50%</option>
-                  <option :value="25">25%</option>
-                </select>
-              </label>
+              <div class="csp-top-row">
+                <span class="csp-lbl">原语代码参数预览（支持预设快选或自由输入任意数值）：</span>
+                <span class="csp-live-pill mono">{{ synthPreviewLiveSummary }}</span>
+                <div class="csp-act-group">
+                  <button
+                    v-if="synthPreviewIsModified"
+                    type="button"
+                    class="csp-act-btn reset"
+                    :title="synthPreviewSpec.recMultilineTip"
+                    @click="resetSynthPreviewRecommended"
+                  >
+                    ★ 恢复推荐值
+                  </button>
+                  <button
+                    type="button"
+                    class="csp-act-btn apply"
+                    title="将当前预览的原语类型及工作集、步长、访存方式、占空比一键应用到实验台并发干扰核"
+                    @click="applySynthPreviewToInterfererCores"
+                  >
+                    填入实验台干扰核 →
+                  </button>
+                </div>
+              </div>
+
+              <div class="csp-controls-grid">
+                <label class="csp-field" :title="synthPreviewSpec.wsHoverTip">
+                  <span class="csp-f-title">工作集 <em>(4~65536 KiB)</em></span>
+                  <div class="csp-combo">
+                    <select v-model.number="synthPreviewWsKb" class="clp-sel mono">
+                      <optgroup v-if="synthPreviewWsGroups.customOpt.length" label="当前自定义值">
+                        <option v-for="o in synthPreviewWsGroups.customOpt" :key="'cws-' + o.kb" :value="o.kb">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup label="L1 / L2 私有缓存内小工作集">
+                        <option v-for="o in synthPreviewWsGroups.g1" :key="'ws1-' + o.kb" :value="o.kb">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup :label="`共享末级缓存临界区 (板端 LLC = ${boardLlcKb} KiB)`">
+                        <option v-for="o in synthPreviewWsGroups.g2" :key="'ws2-' + o.kb" :value="o.kb">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup label="超 LLC 容量 · 穿透主存 DRAM 区">
+                        <option v-for="o in synthPreviewWsGroups.g3" :key="'ws3-' + o.kb" :value="o.kb">{{ o.label }}</option>
+                      </optgroup>
+                    </select>
+                    <input
+                      :value="synthPreviewWsKb"
+                      type="number"
+                      min="4"
+                      max="65536"
+                      step="1"
+                      class="clp-num-inp mono"
+                      title="自由输入 4 ~ 65,536 KiB 任意工作集大小"
+                      @change="synthPreviewWsKb = Math.max(4, Math.min(65536, Math.round(Number(($event.target as HTMLInputElement).value) || boardLlcKb)))"
+                    />
+                    <small class="csp-unit">KiB</small>
+                  </div>
+                </label>
+
+                <label class="csp-field" :title="synthPreviewSpec.strideHoverTip">
+                  <span class="csp-f-title">访问步长 <em>(1~65536 B)</em></span>
+                  <div class="csp-combo">
+                    <select v-model.number="synthPreviewStrideB" class="clp-sel mono">
+                      <optgroup v-if="synthPreviewStrideGroups.customOpt.length" label="当前自定义步长">
+                        <option v-for="o in synthPreviewStrideGroups.customOpt" :key="'cst-' + o.b" :value="o.b">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup label="缓存行内元素级 (<64B · 含行内局部复用)">
+                        <option v-for="o in synthPreviewStrideGroups.gElem" :key="'ste-' + o.b" :value="o.b">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup label="缓存行边界与反预取跨步 (64B ~ 2KiB)">
+                        <option v-for="o in synthPreviewStrideGroups.gLine" :key="'stl-' + o.b" :value="o.b">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup label="MMU 4KiB 物理页与 DRAM 同 Bank 跨行 (4KiB ~ 64KiB)">
+                        <option v-for="o in synthPreviewStrideGroups.gPageRow" :key="'stp-' + o.b" :value="o.b">{{ o.label }}</option>
+                      </optgroup>
+                    </select>
+                    <input
+                      :value="synthPreviewStrideB"
+                      type="number"
+                      min="1"
+                      max="65536"
+                      step="1"
+                      class="clp-num-inp mono"
+                      title="自由输入 1 ~ 65,536 B 任意字节步长（如 1/4/8B 元素步进、64B 缓存行、72B 非对齐步进、4096B 页步进等）"
+                      @change="synthPreviewStrideB = Math.max(1, Math.min(65536, Math.round(Number(($event.target as HTMLInputElement).value) || 64)))"
+                    />
+                    <small class="csp-unit">B</small>
+                  </div>
+                </label>
+
+                <label class="csp-field" :title="synthPreviewSpec.modeHoverTip">
+                  <span class="csp-f-title">访存方式 / 指令序列</span>
+                  <select v-model="synthPreviewMode" class="clp-sel">
+                    <option v-for="mo in synthPreviewModeList" :key="mo.value" :value="mo.value">
+                      {{ mo.label }}
+                    </option>
+                  </select>
+                </label>
+
+                <label class="csp-field compact" :title="synthPreviewSpec.dutyHoverTip">
+                  <span class="csp-f-title">注入占空比 <em>(1~100%)</em></span>
+                  <div class="csp-combo">
+                    <select v-model.number="synthPreviewDuty" class="clp-sel mono">
+                      <option v-for="dp in synthPreviewDutyPresets" :key="'dp-' + dp" :value="dp">
+                        {{ dp }}%{{ dp === synthPreviewSpec.dutyDefault ? ' ★' : '' }}
+                      </option>
+                    </select>
+                    <input
+                      :value="synthPreviewDuty"
+                      type="number"
+                      min="1"
+                      max="100"
+                      step="1"
+                      class="clp-num-inp mono narrow"
+                      title="自由输入 1% ~ 100% 占空比"
+                      @change="synthPreviewDuty = Math.max(1, Math.min(100, Math.round(Number(($event.target as HTMLInputElement).value) || 100)))"
+                    />
+                    <small class="csp-unit">%</small>
+                  </div>
+                </label>
+
+                <label class="csp-field compact" title="外层重复扫掠轮数（联动更新控制流图外层循环回边 δ₁ 倍率）">
+                  <span class="csp-f-title">外层轮数 <em>(1~500)</em></span>
+                  <div class="csp-combo">
+                    <select v-model.number="synthPreviewIters" class="clp-sel mono">
+                      <option v-for="it in synthPreviewIterPresets" :key="'it-' + it" :value="it">
+                        {{ it }} 轮{{ it === 4 ? ' ★' : '' }}
+                      </option>
+                    </select>
+                    <input
+                      :value="synthPreviewIters"
+                      type="number"
+                      min="1"
+                      max="500"
+                      step="1"
+                      class="clp-num-inp mono narrow"
+                      title="自由输入 1 ~ 500 轮外层循环迭代次数"
+                      @change="synthPreviewIters = Math.max(1, Math.min(500, Math.round(Number(($event.target as HTMLInputElement).value) || 4)))"
+                    />
+                  </div>
+                </label>
+              </div>
             </div>
 
             <InterferenceCodeVisualizer
@@ -6625,6 +6926,7 @@ function exportSelectedCsv() {
               :stride-bytes="synthPreviewStrideB"
               :access-mode="synthPreviewMode"
               :duty-pct="synthPreviewDuty"
+              :iterations="synthPreviewIters"
               :custom-c-code="interfererRefMap[interfererRefKey].code"
             />
           </div>
@@ -10926,14 +11228,23 @@ function exportSelectedCsv() {
 
 .clp-synth-params {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 7px 11px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 12px;
   background: #f8fafc;
   border: 1px solid #dce4ec;
+  border-left: 3px solid var(--rvs-accent, #1e6f5c);
   border-radius: 4px;
   font-size: 11.8px;
+  margin-bottom: 10px;
+}
+
+.csp-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .csp-lbl {
@@ -10941,21 +11252,133 @@ function exportSelectedCsv() {
   color: #1e293b;
 }
 
-.clp-synth-params label {
+.csp-live-pill {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--rvs-accent, #1e6f5c);
+  background: #eaf4f0;
+  border: 1px solid #bddbce;
+  padding: 2px 8px;
+  border-radius: 3px;
+}
+
+.csp-act-group {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.csp-act-btn {
+  padding: 3px 9px;
+  font-size: 11.2px;
+  font-weight: 700;
+  border-radius: 3px;
+  cursor: pointer;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+}
+
+.csp-act-btn.reset {
+  background: #f7f1e6;
+  border-color: #d8c29d;
+  color: #7a5625;
+}
+.csp-act-btn.reset:hover {
+  background: #efe2cb;
+}
+
+.csp-act-btn.apply {
+  background: var(--rvs-accent, #1e6f5c);
+  border-color: var(--rvs-accent, #1e6f5c);
+  color: #ffffff;
+}
+.csp-act-btn.apply:hover {
+  opacity: 0.92;
+}
+
+.csp-controls-grid {
+  display: grid;
+  grid-template-columns: minmax(215px, 1.35fr) minmax(225px, 1.45fr) minmax(180px, 1.15fr) minmax(145px, 0.85fr) minmax(135px, 0.8fr);
+  gap: 8px 10px;
+  align-items: end;
+}
+
+@media (max-width: 1180px) {
+  .csp-controls-grid {
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  }
+}
+
+.csp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
   color: #475569;
+}
+
+.csp-f-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #334155;
+  white-space: nowrap;
+}
+
+.csp-f-title em {
+  font-style: normal;
+  font-weight: 500;
+  color: #64748b;
+  font-family: 'Consolas', monospace;
+  font-size: 10.2px;
+}
+
+.csp-combo {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.csp-combo .clp-sel {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .clp-sel {
   border: 1px solid #cbd5e1;
   border-radius: 3px;
   background: #ffffff;
-  padding: 3px 7px;
-  font-size: 11.6px;
+  padding: 4px 6px;
+  font-size: 11.5px;
   font-weight: 600;
   color: #0f172a;
+  width: 100%;
+}
+
+.clp-num-inp {
+  width: 70px;
+  flex: 0 0 auto;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  background: #ffffff;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+
+.clp-num-inp.narrow {
+  width: 54px;
+}
+
+.csp-unit {
+  font-family: 'Consolas', monospace;
+  font-size: 10.5px;
+  color: #64748b;
+  white-space: nowrap;
 }
 
 .hw-pattern-note {

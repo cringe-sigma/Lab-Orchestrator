@@ -87,6 +87,94 @@ function resetAllToDefaults() {
   emit('update:modelValue', next)
 }
 
+function buildNumericQuickPresets(t: CodeParamTag): number[] {
+  if (t.kind === 'enum') {
+    const nums = (t.options || []).map((o) => Number(o)).filter((n) => Number.isFinite(n))
+    return nums
+  }
+  const min = Number(t.min ?? 1)
+  const max = Number(t.max ?? min)
+  const step = Math.max(t.kind === 'float' ? 0.01 : 1, Number(t.step ?? 1))
+  const rec = Number(t.recommended ?? t.defaultVal ?? min)
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return [min]
+
+  const snap = (v: number) => {
+    const raw = min + Math.round((v - min) / step) * step
+    const clamped = Math.max(min, Math.min(max, raw))
+    return t.kind === 'int' ? Math.round(clamped) : Number(clamped.toFixed(4))
+  }
+
+  const totalSteps = Math.round((max - min) / step)
+  const set = new Set<number>()
+  if (totalSteps <= 12) {
+    for (let k = 0; k <= totalSteps; k++) {
+      set.add(snap(min + k * step))
+    }
+  } else {
+    for (const frac of [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]) {
+      set.add(snap(min + (max - min) * frac))
+    }
+  }
+  if (Number.isFinite(rec)) set.add(snap(rec))
+  const cur = Number(effectiveValues.value[t.name])
+  if (Number.isFinite(cur)) set.add(t.kind === 'int' ? Math.round(cur) : Number(cur.toFixed(4)))
+  return Array.from(set).sort((a, b) => a - b)
+}
+
+function isNumericEnumTag(t: CodeParamTag): boolean {
+  return (
+    t.kind === 'enum' &&
+    Boolean(t.options?.length) &&
+    (t.options || []).every((o) => Number.isFinite(Number(o)))
+  )
+}
+
+function buildExpandedNumericEnumOptions(t: CodeParamTag): string[] {
+  const rawOpts = (t.options || []).map((o) => String(o))
+  if (!isNumericEnumTag(t)) return rawOpts
+  const nums = rawOpts.map((o) => Number(o)).filter((n) => Number.isFinite(n)).sort((a, b) => a - b)
+  const set = new Set<number>(nums)
+  // 自动向前后及相邻幂次扩展常用候选档位，避免 enum 仅 3~4 个离散值过少
+  if (nums.length >= 2) {
+    const min = nums[0]
+    const max = nums[nums.length - 1]
+    const isPow2Minus1 = nums.every((n) => n > 0 && ((n + 1) & n) === 0)
+    const isPow2 = nums.every((n) => n > 0 && (n & (n - 1)) === 0)
+    if (isPow2) {
+      for (const mult of [0.25, 0.5, 2, 4, 8]) {
+        const cand = Math.round((mult < 1 ? min : max) * mult)
+        if (cand >= 1 && cand <= 65536) set.add(cand)
+      }
+      for (let i = 0; i < nums.length - 1; i++) {
+        const mid = Math.round((nums[i] + nums[i + 1]) / 2)
+        if (mid > nums[i] && mid < nums[i + 1]) set.add(mid)
+      }
+    } else if (isPow2Minus1) {
+      for (const p of [63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767]) {
+        set.add(p)
+      }
+    } else {
+      const span = Math.max(1, max - min)
+      for (const cand of [Math.max(1, Math.round(min / 2)), Math.round(max * 1.5), Math.round(max * 2), min + Math.round(span * 0.5)]) {
+        if (cand >= 1) set.add(cand)
+      }
+    }
+  }
+  const cur = Number(effectiveValues.value[t.name])
+  if (Number.isFinite(cur) && cur > 0) set.add(cur)
+  return Array.from(set)
+    .sort((a, b) => a - b)
+    .map((n) => String(n))
+}
+
+function updateNumericEnumFreeInput(tag: CodeParamTag, raw: string) {
+  const n = Math.round(Number(raw))
+  if (Number.isFinite(n) && n > 0) {
+    const next = { ...effectiveValues.value, [tag.name]: n }
+    emit('update:modelValue', next)
+  }
+}
+
 function buildTagHoverTip(t: CodeParamTag): string {
   const lines = [`宏标识符: ${t.name} (源码第 ${t.line} 行)`]
   if (t.kind === 'enum') {
@@ -151,8 +239,30 @@ function buildTagHoverTip(t: CodeParamTag): string {
           </span>
         </label>
 
+        <div v-if="t.kind === 'enum' && isNumericEnumTag(t)" class="cpt-num-wrap">
+          <select
+            class="cpt-inp cpt-preset-sel"
+            :value="String(effectiveValues[t.name] ?? t.defaultVal)"
+            @change="updateNumericEnumFreeInput(t, ($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="opt in buildExpandedNumericEnumOptions(t)" :key="opt" :value="opt">
+              {{ opt }}{{ t.unit ? ` ${t.unit}` : '' }}{{ opt === String(t.recommended) ? ' (★推荐)' : '' }}
+            </option>
+          </select>
+          <input
+            type="number"
+            class="cpt-inp cpt-free-num"
+            min="1"
+            step="1"
+            title="也可直接输入任意正整数参数值预览代码与控制流变化"
+            :value="effectiveValues[t.name] ?? t.defaultVal"
+            @input="updateNumericEnumFreeInput(t, ($event.target as HTMLInputElement).value)"
+          />
+          <span v-if="t.unit" class="cpt-unit">{{ t.unit }}</span>
+        </div>
+
         <select
-          v-if="t.kind === 'enum'"
+          v-else-if="t.kind === 'enum'"
           class="cpt-inp"
           :value="String(effectiveValues[t.name] ?? t.defaultVal)"
           @change="updateField(t, ($event.target as HTMLSelectElement).value)"
@@ -163,12 +273,23 @@ function buildTagHoverTip(t: CodeParamTag): string {
         </select>
 
         <div v-else class="cpt-num-wrap">
+          <select
+            class="cpt-inp cpt-preset-sel"
+            title="常用分位点快速选择"
+            :value="String(effectiveValues[t.name] ?? t.defaultVal)"
+            @change="updateField(t, ($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="pv in buildNumericQuickPresets(t)" :key="pv" :value="String(pv)">
+              {{ pv }}{{ t.unit ? ` ${t.unit}` : '' }}{{ String(pv) === String(t.recommended) ? ' ★' : '' }}
+            </option>
+          </select>
           <input
             type="number"
-            class="cpt-inp"
+            class="cpt-inp cpt-free-num"
             :min="t.min"
             :max="t.max"
             :step="t.step"
+            title="自由输入区间内任意数值"
             :value="effectiveValues[t.name] ?? t.defaultVal"
             @input="updateField(t, ($event.target as HTMLInputElement).value)"
             @blur="clampField(t)"
@@ -259,7 +380,7 @@ function buildTagHoverTip(t: CodeParamTag): string {
 }
 .cpt-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
   gap: 8px;
 }
 .cpt-field {
@@ -322,6 +443,14 @@ function buildTagHoverTip(t: CodeParamTag): string {
   font-size: 12px;
   font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
   font-variant-numeric: tabular-nums;
+}
+.cpt-preset-sel {
+  flex: 1.25 1 0;
+  min-width: 0;
+}
+.cpt-free-num {
+  flex: 0.85 1 0;
+  min-width: 64px;
 }
 .cpt-inp:focus {
   outline: none;

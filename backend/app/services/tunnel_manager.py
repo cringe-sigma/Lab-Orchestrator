@@ -31,7 +31,7 @@ _BACKEND_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".
 _DATA_DIR = os.path.join(_BACKEND_ROOT, "data")
 _CONFIG_PATH = os.path.join(_DATA_DIR, "tunnel_config.json")
 
-_TRYCF_URL_RE = re.compile(r"(https://[a-zA-Z0-9-]+\.trycloudflare\.com)")
+_TRYCF_URL_RE = re.compile(r"(https://(?!api\.)[a-zA-Z0-9-]+\.trycloudflare\.com)")
 _LHR_URL_RE = re.compile(r"(https://[a-zA-Z0-9.-]+\.lhr\.life)")
 _PINGGY_URL_RE = re.compile(r"(https://[a-zA-Z0-9.-]*(?:pinggy-free\.link|pinggy\.(?:net|link|io)))")
 

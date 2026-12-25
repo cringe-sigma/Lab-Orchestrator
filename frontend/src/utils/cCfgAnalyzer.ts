@@ -152,66 +152,101 @@ export function synthesizePrimitiveCCode(
     iterations?: number
   } = {},
 ): string {
-  const st = Math.max(1, opts.strideBytes || 64)
+  const ws = Math.max(4, Math.round(opts.workingSetKb || 1024))
+  const st = Math.max(1, Math.round(opts.strideBytes || 64))
   const rw = opts.accessMode || 'write'
-  const duty = opts.dutyPct ?? 100
-  const iters = Math.max(1, opts.iterations || 4)
+  const duty = Math.max(1, Math.min(100, Math.round(opts.dutyPct ?? 100)))
+  const iters = Math.max(1, Math.round(opts.iterations || 4))
+
+  const wrapOuterAndDuty = (coreBody: string, includeGenericDuty = true): string => {
+    const withDuty =
+      includeGenericDuty && duty < 100
+        ? `${coreBody}\nif (1) {\n    for (int p = 0; p < ${Math.max(60, (100 - duty) * 40)}; ++p) {\n        __asm__ volatile("");\n    }\n}`
+        : coreBody
+    if (iters <= 1) return withDuty
+    const indented = withDuty
+      .split('\n')
+      .map((ln) => `    ${ln}`)
+      .join('\n')
+    return `for (int rep = 0; rep < ${iters}; ++rep) {\n${indented}\n}`
+  }
 
   switch (primitive) {
-    case 'cache':
-      return `size_t len = ${(opts.workingSetKb || 1024) * 1024};
-for (size_t i = 0; i < len; i += ${st}) {
-    ${rw === 'read' ? 'acc += buf[i];' : 'buf[i] = (uint8_t)(buf[i] + 1u);'}
-}`
-    case 'memory':
-      return `size_t len = ${(opts.workingSetKb || 2048) * 1024};
-for (size_t i = 0; i < len; i += ${st}) {
-    ${rw === 'read' ? 'acc += stream_buf[i];' : 'stream_buf[i] = (uint8_t)i;'}
-}`
-    case 'row_buffer':
-      return `size_t half = len / 2;
-uint8_t *arr_a = buf, *arr_b = buf + half;
-for (size_t off = 0; off < half; off += ${st}) {
-    uint8_t tmp = arr_a[off];
-    arr_a[off] = (uint8_t)(arr_b[off] + 1u);
-    arr_b[off] = tmp;
-}`
-    case 'tlb':
-      return `for (size_t off = 0; off < len; off += ${st}) {
-    page_buf[off] ^= 0x5Au;
-    acc += page_buf[off];
-}`
+    case 'cache': {
+      const bodyStmt =
+        rw === 'read'
+          ? 'acc += buf[i];'
+          : rw === 'write'
+            ? 'buf[i] = (uint8_t)i;'
+            : rw === 'random'
+              ? 'buf[(i * 2654435761u) % len] ^= 0x5Au;'
+              : 'buf[i] = (uint8_t)(buf[i] + 1u);'
+      return wrapOuterAndDuty(
+        `size_t len = ${ws * 1024};\nfor (size_t i = 0; i < len; i += ${st}) {\n    ${bodyStmt}\n}`,
+      )
+    }
+    case 'memory': {
+      const bodyStmt =
+        rw === 'read'
+          ? 'acc += stream_buf[i];'
+          : rw === 'read_write'
+            ? 'stream_buf[i] = (uint8_t)(stream_buf[i] + 1u);'
+            : rw === 'random'
+              ? 'stream_buf[(i * 1103515245u) % len] = (uint8_t)i;'
+              : 'stream_buf[i] = (uint8_t)i;'
+      return wrapOuterAndDuty(
+        `size_t len = ${ws * 1024};\nfor (size_t i = 0; i < len; i += ${st}) {\n    ${bodyStmt}\n}`,
+      )
+    }
+    case 'row_buffer': {
+      const idxExpr = rw === 'random' ? '((off * 2654435761u) % half)' : 'off'
+      const bodyLines =
+        rw === 'read'
+          ? `acc += arr_a[${idxExpr}] + arr_b[${idxExpr}];`
+          : `uint8_t tmp = arr_a[${idxExpr}];\n    arr_a[${idxExpr}] = (uint8_t)(arr_b[${idxExpr}] + 1u);\n    arr_b[${idxExpr}] = tmp;`
+      return wrapOuterAndDuty(
+        `size_t half = ${(ws * 1024) / 2};\nuint8_t *arr_a = buf, *arr_b = buf + half;\nfor (size_t off = 0; off < half; off += ${st}) {\n    ${bodyLines}\n}`,
+      )
+    }
+    case 'tlb': {
+      const idxExpr = rw === 'random' ? '((off * 40503u) % len)' : 'off'
+      const bodyLines =
+        rw === 'read'
+          ? `acc += page_buf[${idxExpr}];`
+          : rw === 'write'
+            ? `page_buf[${idxExpr}] = 0x5Au;`
+            : `page_buf[${idxExpr}] ^= 0x5Au;\n    acc += page_buf[${idxExpr}];`
+      return wrapOuterAndDuty(
+        `size_t len = ${ws * 1024};\nfor (size_t off = 0; off < len; off += ${st}) {\n    ${bodyLines}\n}`,
+      )
+    }
     case 'ss_ptr_chase': {
       const slotU32 = Math.max(1, Math.floor(Math.max(4, st) / 4))
-      return `uint32_t cur = 0;
-for (size_t step = 0; step < 4096; ++step) {
-    cur = ring[cur * ${slotU32}];
-    ${rw === 'read' || slotU32 <= 1 ? '' : `ring[cur * ${slotU32} + 1] += 1u;`}
-}`
+      const nodes = Math.max(16, Math.min(65536, Math.round((ws * 1024) / Math.max(4, st))))
+      return wrapOuterAndDuty(
+        `uint32_t cur = 0;\nfor (size_t step = 0; step < ${nodes}; ++step) {\n    cur = ring[cur * ${slotU32}];\n    ${rw === 'read' || slotU32 <= 1 ? '' : `ring[cur * ${slotU32} + 1] += 1u;`}\n}`,
+      )
     }
     case 'bus_coherency':
-      return `for (size_t s = 0; s < 512; ++s) {
-    acc += __atomic_fetch_add(&g_shared_coherency[s & 63], 1ULL, 0);
-    buf[(s * ${st}) % len] ^= (uint8_t)acc;
-}`
+      return wrapOuterAndDuty(
+        `size_t len = ${ws * 1024};\nfor (size_t s = 0; s < 512; ++s) {\n    acc += __atomic_fetch_add(&g_shared_coherency[s & 63], 1ULL, 0);\n    ${rw === 'read' ? `acc += buf[(s * ${st}) % len];` : `buf[(s * ${st}) % len] ^= (uint8_t)acc;`}\n}`,
+      )
     case 'tim_duty_mixer':
-      return `uint8_t *bank_a = buf, *bank_b = buf + half;
-for (int b = 0; b < ${Math.max(120, duty * 24)}; ++b) {
-    uint8_t tmp = bank_a[(b * ${st}) % half];
-    bank_a[(b * ${st}) % half] = bank_b[(b * ${st}) % half];
-    buf[(b * 4096) % len] ^= 0x3Cu;
-}
-if (${duty < 100 ? 1 : 0}) {
-    for (int p = 0; p < ${Math.max(60, (100 - duty) * 40)}; ++p) {
-        __asm__ volatile("");
-    }
-}`
+      return wrapOuterAndDuty(
+        `size_t half = ${(ws * 1024) / 2};\nuint8_t *bank_a = buf, *bank_b = buf + half;\nfor (int b = 0; b < ${Math.max(24, duty * 24)}; ++b) {\n    uint8_t tmp = bank_a[(b * ${st}) % half];\n    bank_a[(b * ${st}) % half] = bank_b[(b * ${st}) % half];\n    buf[(b * 4096) % (half * 2)] ^= 0x3Cu;\n}\nif (${duty < 100 ? 1 : 0}) {\n    for (int p = 0; p < ${Math.max(60, (100 - duty) * 40)}; ++p) {\n        __asm__ volatile("");\n    }\n}`,
+        false,
+      )
     case 'asm_micro': {
-      const asmSt = Math.max(8, Math.floor(st / 8) * 8)
-      return `for (size_t off = 0; off + 64 <= len; off += ${asmSt}) {
-    uint8_t *ptr = buf + off;
-    ${rw === 'read_write' ? '__atomic_fetch_add(&g_shared_coherency[(off >> 6) & 63], 1ULL, 0);' : 'ptr[0] = (uint8_t)(acc + 1); /* dc civac + dsb ish */'}
-}`
+      const asmSt = Math.max(1, st)
+      return wrapOuterAndDuty(
+        `size_t len = ${ws * 1024};\nfor (size_t off = 0; off + 64 <= len; off += ${asmSt}) {\n    uint8_t *ptr = buf + off;\n    ${
+          rw === 'read_write'
+            ? '__atomic_fetch_add(&g_shared_coherency[(off >> 6) & 63], 1ULL, 0);'
+            : rw === 'read'
+              ? 'acc += ptr[0]; /* ldr + dsb ishld */'
+              : 'ptr[0] = (uint8_t)(acc + 1); /* str/stnp + dc civac + dsb ish */'
+        }\n}`,
+      )
     }
     case 'sliding_window_2d':
       return `uint8_t *left = vbuf, *right = vbuf + half;

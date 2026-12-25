@@ -76,11 +76,20 @@ const wsRatio = computed(() => {
   return Number(((props.workingSetKb || 1024) / llc).toFixed(2))
 })
 
-const touchedPages = computed(() => Math.max(1, Math.round((props.workingSetKb || 1024) / 4)))
+const touchedPages = computed(() => {
+  const bytes = (props.workingSetKb || 1024) * 1024
+  const st = Math.max(1, props.strideBytes || 64)
+  const totalPages = Math.max(1, Math.ceil(bytes / 4096))
+  return st <= 4096 ? totalPages : Math.max(1, Math.ceil(bytes / st))
+})
 const touchedLines = computed(() => {
   const bytes = (props.workingSetKb || 1024) * 1024
-  const st = Math.max(64, props.strideBytes || 64)
-  return Math.max(1, Math.round(bytes / st))
+  const st = Math.max(1, props.strideBytes || 64)
+  return st <= 64 ? Math.max(1, Math.ceil(bytes / 64)) : Math.max(1, Math.ceil(bytes / st))
+})
+const hitsPerCacheLine = computed(() => {
+  const st = Math.max(1, props.strideBytes || 64)
+  return st < 64 ? Math.max(1, Math.round(64 / st)) : 1
 })
 
 const isWriteLike = computed(() => props.accessMode !== 'read')
@@ -216,156 +225,206 @@ const meta = computed<VisualMeta>(() => {
         ],
       }
 
-    case 'cache':
+    case 'cache': {
+      const intraNote = st < 64 ? ` (行内局部复用 ~${hitsPerCacheLine.value} 次/行)` : ''
+      const dutyTail = duty < 100 ? ` · 占空比 ${duty}%` : ''
+      const rwTag = rw === 'read' ? '只读加载' : rw === 'read_write' ? '读改写 RMW' : rw === 'random' ? '伪随机驱逐' : '连续脏写'
       return {
         title: '共享缓存写入干扰结构图',
-        badge: `${ws} KiB (${wsRatio.value}×LLC) · 步长 ${st}B`,
+        badge: `${ws} KiB (${wsRatio.value}×LLC) · 步长 ${st}B · ${rwTag}${dutyTail}`,
         accent: '#2b4c7e',
-        geometrySummary: `按 +${st}B 步长循环扫掠 ${touchedLines.value} 条缓存行，覆盖工作集约 ${wsRatio.value}×C_LLC`,
+        geometrySummary: `按 +${st}B 步长循环扫掠 ${touchedLines.value} 条缓存行${intraNote}，覆盖工作集约 ${wsRatio.value}×C_LLC${dutyTail}`,
         targetSummary: isWriteLike.value ? '共享末级缓存 (LLC 组相联路) + 脏行回写队列 (WBQ)' : '共享末级缓存 (LLC 组相联路容量替换)',
         impactSummary: isWriteLike.value
           ? '持续将缓存行置为 Dirty 并挤出共享缓存中的共存热数据，驱逐时额外触发主存回写流量放大'
           : '高频抢占共享 LLC 缓存路，迫使共存任务的缓存复用数据降级为远端 DRAM 读取',
         codeLines: [
-          { tag: '①', text: `// 工作集 len = ${ws} KiB (${wsRatio.value}×C_LLC), 步长 stride = ${st} B` },
+          { tag: '①', text: `// 工作集 len = ${ws} KiB (${wsRatio.value}×C_LLC), 步长 stride = ${st} B${intraNote}${dutyTail}` },
           { tag: '①', text: `for (size_t i = 0; i < len; i += ${st}) {` },
-          isWriteLike.value
-            ? { tag: '②', text: `    buf[i] = (uint8_t)(buf[i] + 1u); // 置 Dirty=1，抢占 LLC 缓存路` }
-            : { tag: '②', text: `    acc += buf[i];                   // 纯读取填充 LLC 缓存集` },
-          { tag: '③', text: `    // 满路替换共享 LLC 缓存行${isWriteLike.value ? '，脏行推入 WBQ 回写主存' : ''}` },
-          { tag: '', text: `}` },
+          rw === 'read'
+            ? { tag: '②', text: `    acc += buf[i];                        // 纯读取填充共享 LLC 缓存集` }
+            : rw === 'write'
+              ? { tag: '②', text: `    buf[i] = (uint8_t)i;                  // 直接置 Dirty=1，抢占 LLC 缓存路` }
+              : rw === 'random'
+                ? { tag: '②', text: `    buf[(i * 2654435761u) % len] ^= 0x5Au; // 伪随机跨集驱逐规避硬件预取` }
+                : { tag: '②', text: `    buf[i] = (uint8_t)(buf[i] + 1u);      // 读改写双重占用端口并置 Dirty=1` },
+          duty < 100
+            ? { tag: '③', text: `} for (volatile int p = 0; p < ${(100 - duty) * 40}; ++p) __asm__ volatile(""); // 节流 ${100 - duty}%` }
+            : { tag: '③', text: `    // 满路替换共享 LLC 缓存行${isWriteLike.value ? '，脏行推入 WBQ 回写主存' : ''}` },
+          ...(duty < 100 ? [] : [{ tag: '', text: `}` }]),
         ],
         asmLines: [
           { tag: '①', text: `mov   x4, #${st}              // [PARAM] stride = ${st} B, x1 = ${ws * 1024}` },
-          { tag: '②', text: `.L_cache: ldrb w7, [x0, x3]   // 加载目标缓存行至共享 LLC Set` },
-          isWriteLike.value
-            ? { tag: '②', text: `add   w7, w7, #1 ; strb w7, [x0, x3] // 置 Dirty=1 触发 WBQ 回写` }
-            : { tag: '②', text: `add   x6, x6, x7, uxtw        // 只读占用 LLC 组相联缓存路` },
-          { tag: '③', text: `add   x3, x3, x4 ; cmp x3, x1 ; b.lo .L_cache` },
+          rw === 'write'
+            ? { tag: '②', text: `.L_cache: strb w3, [x0, x3]   // 直接写分配并置 Dirty=1` }
+            : { tag: '②', text: `.L_cache: ldrb w7, [x0, x3]   // 加载目标缓存行至共享 LLC Set` },
+          rw === 'read'
+            ? { tag: '②', text: `add   x6, x6, x7, uxtw        // 只读占用 LLC 组相联缓存路` }
+            : rw === 'write'
+              ? { tag: '②', text: `// 脏行驱逐时触发 Write-Back 回写队列冲刷` }
+              : { tag: '②', text: `add   w7, w7, #1 ; strb w7, [x0, x3] // RMW 置 Dirty=1 触发 WBQ 回写` },
+          { tag: '③', text: `add   x3, x3, x4 ; cmp x3, x1 ; b.lo .L_cache${duty < 100 ? ` // duty=${duty}%` : ''}` },
         ],
       }
+    }
 
-    case 'memory':
+    case 'memory': {
+      const rwDesc = rw === 'read' ? '连续读流' : rw === 'read_write' ? '读写混合流' : rw === 'random' ? '非连续主存流' : '连续写流'
+      const intraNote = st < 64 ? ` (行内元素步进 +${st}B，触发写合并/流预取)` : ` (步长 +${st}B)`
       return {
         title: '主存连续带宽干扰结构图',
-        badge: `${ws} KiB (${wsRatio.value}×LLC) · ${rw === 'read' ? '连续读流' : '连续写流'}`,
+        badge: `${ws} KiB (${wsRatio.value}×LLC) · +${st}B · ${rwDesc}${duty < 100 ? ` · ${duty}%` : ''}`,
         accent: '#3b5f8f',
-        geometrySummary: `顺序穿透 ${ws} KiB 大缓冲区（超出 LLC 容量），产生高密连续突发主存事务`,
+        geometrySummary: `按 +${st}B 穿透 ${ws} KiB 缓冲区${intraNote}，单趟触达 ${touchedLines.value} 条缓存行`,
         targetSummary: '主存控制器请求队列 (MC FIFO) + 片上总线 bus₂ + DRAM 数据通道',
         impactSummary:
           rw === 'read'
             ? '连续读突发占满内存控制器调度队列，令共享队列上的其余缓存缺失请求遭遇队头排队等待'
-            : '持续写流塞满写合并与控制器队列，并诱发 DRAM 读写方向切换惩罚 (t_WTR)',
+            : '持续写/改流塞满写合并与控制器队列，并诱发 DRAM 读写方向切换惩罚 (t_WTR)',
         codeLines: [
-          { tag: '①', text: `// 超缓存工作集 len = ${ws} KiB (>= ${wsRatio.value}×C_LLC)，直接穿透 LLC` },
-          { tag: '①', text: `for (size_t i = 0; i < len; i += 64) {` },
+          { tag: '①', text: `// 工作集 len = ${ws} KiB (${wsRatio.value}×C_LLC)，步长 stride = ${st} B，占空比 ${duty}%` },
+          { tag: '①', text: `for (size_t i = 0; i < len; i += ${st}) {` },
           rw === 'read'
-            ? { tag: '②', text: `    acc += buf[i];           // 连续读突发灌满 MC 读请求队列` }
-            : { tag: '②', text: `    buf[i] = (uint8_t)i;     // 连续写突发灌满 MC 写队列与 bus₂` },
-          { tag: '③', text: `    // 并发访存请求在内存控制器 FIFO 队列中排队等待` },
-          { tag: '', text: `}` },
+            ? { tag: '②', text: `    acc += buf[i];                      // 连续读突发灌满 MC 读请求队列` }
+            : rw === 'read_write'
+              ? { tag: '②', text: `    buf[i] = (uint8_t)(buf[i] + 1u);    // 读写交织突发占用双队列与 t_WTR` }
+              : rw === 'random'
+                ? { tag: '②', text: `    buf[(i * 1103515245u) % len] = 1u;  // 跨地址打散内存控制器调度队列` }
+                : { tag: '②', text: `    buf[i] = (uint8_t)i;                // 连续写突发灌满 MC 写队列与 bus₂` },
+          duty < 100
+            ? { tag: '③', text: `} for (volatile int p = 0; p < ${(100 - duty) * 40}; ++p) __asm__ volatile(""); // 占空比 ${duty}%` }
+            : { tag: '③', text: `    // 并发访存请求在内存控制器 FIFO 队列中排队等待` },
+          ...(duty < 100 ? [] : [{ tag: '', text: `}` }]),
         ],
         asmLines: [
-          { tag: '①', text: `// [PARAM] working_set = ${ws} KiB (> C_LLC), stride = #64` },
+          { tag: '①', text: `mov   x4, #${st}              // [PARAM] working_set = ${ws} KiB, stride = #${st}` },
           rw === 'read'
-            ? { tag: '②', text: `.L_mem: ldrb w7, [x0, x3]     // 连续穿透 LLC 灌满 MC 读队列` }
-            : { tag: '②', text: `.L_mem: strb w3, [x0, x3]     // 连续写流占满 MC 写队列 + t_WTR` },
-          { tag: '③', text: `add   x3, x3, #64 ; cmp x3, x1 ; b.lo .L_mem` },
+            ? { tag: '②', text: `.L_mem: ldrb w7, [x0, x3]     // 穿透缓存灌满 MC 读队列` }
+            : rw === 'read_write'
+              ? { tag: '②', text: `.L_mem: ldrb w7, [x0, x3] ; add w7, w7, #1 ; strb w7, [x0, x3]` }
+              : { tag: '②', text: `.L_mem: strb w3, [x0, x3]     // 持续写流占满 MC 写队列 + t_WTR` },
+          { tag: '③', text: `add   x3, x3, x4 ; cmp x3, x1 ; b.lo .L_mem${duty < 100 ? ` // duty=${duty}%` : ''}` },
         ],
       }
+    }
 
-    case 'row_buffer':
+    case 'row_buffer': {
+      const rowBehavior = st >= 8192 ? '跨 DRAM 行冲突' : st >= 4096 ? '跨页临界步长' : '行内局部命中对照'
       return {
         title: 'DRAM 跨行访问冲突结构图',
-        badge: `双半区 ${ws} KiB · 跨行步长 ${Math.max(st, 8192)}B`,
+        badge: `双半区 ${ws} KiB · 步长 ${st}B (${rowBehavior})${duty < 100 ? ` · ${duty}%` : ''}`,
         accent: '#5a6b82',
-        geometrySummary: `将缓冲区拆为前后两半区 (buf[off] 与 buf[half+off])，以 ≥8KiB 行距乒乓交替读写`,
+        geometrySummary: `将 ${ws} KiB 拆为前后双半区 (buf[off] 与 buf[half+off])，以 +${st}B 步长 (${rw}) 乒乓交替访问`,
         targetSummary: 'DRAM 同存储体行缓冲器与预充电控制器',
-        impactSummary: '每次交替访问迫使 DRAM 关闭当前激活行 (PRECHARGE t_RP) 并重新开行 (ACTIVATE t_RCD)，延迟翻 ~4 倍',
+        impactSummary:
+          st >= 8192
+            ? '每次交替访问迫使 DRAM 关闭当前激活行 (PRECHARGE t_RP) 并重新开行 (ACTIVATE t_RCD)，延迟翻 ~4 倍'
+            : '当前步长小于典型 8KiB DRAM 行宽，可用于与 ≥8192B 跨行冲突模式做同容量行命中对照',
         codeLines: [
-          { tag: '①', text: `size_t half = len / 2; // 拆分 A/B 双数组映射至同 Bank 不同 DRAM 行` },
-          { tag: '①', text: `for (size_t off = 0; off + 64 < half; off += ${Math.max(st, 8192)}) {` },
-          { tag: '②', text: `    uint8_t tmp = buf[off];                // 激活 Row r1` },
-          { tag: '②', text: `    buf[off] = (uint8_t)(buf[half+off]+1); // 强制 Precharge 切换至 Row r2` },
-          { tag: '③', text: `    buf[half + off] = tmp;                 // 高频乒乓开/关行惩罚` },
-          { tag: '', text: `}` },
+          { tag: '①', text: `size_t half = (${ws} * 1024) / 2; // A/B 双半区映射至同 Bank 不同 DRAM 行` },
+          { tag: '①', text: `for (size_t off = 0; off + 64 <= half; off += ${st}) {` },
+          rw === 'random'
+            ? { tag: '②', text: `    size_t k = ((off * 2654435761u) % half); // 伪随机跨行索引规避控制器重排` }
+            : { tag: '②', text: `    size_t k = off;                          // 顺序跨行乒乓偏移 (+${st}B)` },
+          rw === 'read'
+            ? { tag: '③', text: `    sink += buf[k] + buf[half + k];          // 双行交替只读触发开/关行` }
+            : { tag: '③', text: `    uint8_t t = buf[k]; buf[k] = buf[half+k]+1u; buf[half+k] = t;` },
+          { tag: '', text: `}${duty < 100 ? ` // + ${(100 - duty)}% PWM 静默窗口` : ''}` },
         ],
         asmLines: [
-          { tag: '①', text: `lsr   x9, x1, #1 ; add x10, x0, x9 // arr_b = buf + half` },
-          { tag: '①', text: `mov   x4, #${Math.max(st, 8192)}            // [PARAM] row_stride = ${Math.max(st, 8192)}` },
+          { tag: '①', text: `lsr   x9, x1, #1 ; add x10, x0, x9 // arr_b = buf + half (${ws / 2}KiB)` },
+          { tag: '①', text: `mov   x4, #${st}              // [PARAM] stride = ${st} B` },
           { tag: '②', text: `.L_row: ldrb w7, [x0, x3]     // 激活 Bank k · Row r1` },
           { tag: '②', text: `ldrb  w8, [x10, x3]           // 切换同 Bank Row r2 -> PRE+ACT!` },
-          { tag: '③', text: `strb  w8, [x0, x3] ; strb w7, [x10, x3] ; add x3, x3, x4 ; cmp x3, x9 ; b.lo .L_row` },
+          rw === 'read'
+            ? { tag: '③', text: `add   x6, x6, w7, uxtw ; add x3, x3, x4 ; cmp x3, x9 ; b.lo .L_row` }
+            : { tag: '③', text: `strb  w8, [x0, x3] ; strb w7, [x10, x3] ; add x3, x3, x4 ; cmp x3, x9 ; b.lo .L_row` },
         ],
       }
+    }
 
-    case 'tlb':
+    case 'tlb': {
+      const pageRatioNote = st < 4096 ? `每页内访问 ~${Math.max(1, Math.round(4096 / st))} 次` : st === 4096 ? '每张 4KiB 页精准触碰 1 次' : `每跨 ${ (st / 4096).toFixed(1) } 页跳跃 1 次`
       return {
         title: 'TLB 跨页表访问结构图',
-        badge: `跨越 ${touchedPages.value} 个 4KiB 页 (${ws} KiB)`,
+        badge: `单趟触达 ${touchedPages.value} 页 (${ws} KiB) · 步长 ${st}B${duty < 100 ? ` · ${duty}%` : ''}`,
         accent: '#4c5d7a',
-        geometrySummary: `固定以 +4096B (一页) 为步长跳跃访问，每页仅触碰首条缓存行，瞬时覆盖 ${touchedPages.value} 张页表项`,
+        geometrySummary: `以 +${st}B 为步长跳跃访问（${pageRatioNote}），单趟覆盖 ${touchedPages.value} 张 4KiB 页表项`,
         targetSummary: '共享 L2 dTLB 地址转换缓存 + 硬件页表遍历器 (MMU Page-Table Walker)',
         impactSummary: '击穿 dTLB 容量上限，每次地址缺失额外衍生 4 级页表访存 (PGD→PUD→PMD→PTE) 争抢缓存与总线',
         codeLines: [
-          { tag: '①', text: `// 每步跳过整张 4096B 物理页，共横跨 ${touchedPages.value} 个虚拟页` },
-          { tag: '①', text: `for (size_t off = 0; off + 64 < len; off += 4096) {` },
-          { tag: '②', text: `    buf[off] ^= 0x3Cu; // 触发 dTLB Miss，激活硬件页表遍历器 (PTW)` },
-          { tag: '③', text: `    sink += buf[off];  // PTW 发起 4 级页表元数据读取争抢 LLC/bus` },
-          { tag: '', text: `}` },
+          { tag: '①', text: `// 工作集 ${ws} KiB，步长 +${st}B (${pageRatioNote})，单趟触达 ${touchedPages.value} 页` },
+          { tag: '①', text: `for (size_t off = 0; off + 64 <= len; off += ${st}) {` },
+          rw === 'read'
+            ? { tag: '②', text: `    sink += buf[off];  // 跨页只读触发 dTLB 加载缺失与 PTW 查表` }
+            : rw === 'write'
+              ? { tag: '②', text: `    buf[off] = 0x3Cu;  // 跨页直接写入置 PTE Dirty 位 + PTW` }
+              : rw === 'random'
+                ? { tag: '②', text: `    buf[(off * 40503u) % len] ^= 0x3Cu; // 伪随机跨页击穿 TLB 替换策略` }
+                : { tag: '②', text: `    buf[off] ^= 0x3Cu; sink += buf[off]; // RMW 置页表脏位并激活 4 级 PTW` },
+          { tag: '③', text: `}${duty < 100 ? ` // PWM 激活占空比 ${duty}%` : ' // PTW 发起 4 级页表元数据读取争抢 LLC/bus'}` },
         ],
         asmLines: [
-          { tag: '①', text: `mov   x4, #4096               // [PARAM] PAGE_SIZE = 4096 B` },
-          { tag: '②', text: `.L_tlb: ldrb w7, [x0, x3]     // 跨物理页触发 L2 dTLB Miss + PTW` },
-          { tag: '③', text: `eor   w7, w7, #0x5a ; strb w7, [x0, x3]` },
+          { tag: '①', text: `mov   x4, #${st}              // [PARAM] page_stride = ${st} B (pages=${touchedPages.value})` },
+          { tag: '②', text: `.L_tlb: ldrb w7, [x0, x3]     // 跨虚拟页触发 L2 dTLB Miss + PTW` },
+          rw === 'read'
+            ? { tag: '③', text: `add   x6, x6, w7, uxtw` }
+            : { tag: '③', text: `eor   w7, w7, #0x5a ; strb w7, [x0, x3]` },
           { tag: '', text: `add   x3, x3, x4 ; cmp x3, x1 ; b.lo .L_tlb` },
         ],
       }
+    }
 
-    case 'ss_ptr_chase':
+    case 'ss_ptr_chase': {
+      const slotB = Math.max(4, st)
+      const nodeCount = Math.max(16, Math.round((ws * 1024) / slotB))
       return {
         title: '随机链表指针访存结构图',
-        badge: `${Math.max(16, Math.round((ws * 1024) / 64))} 节点洗牌闭环 · 规避预取器`,
+        badge: `${nodeCount} 节点单环 (${ws} KiB · 槽位 ${slotB}B · ${rw === 'read' ? '只读追踪' : '追踪+脏写'})`,
         accent: '#6b5b4b',
-        geometrySummary: '初始化期用 Knuth 洗牌将 64B 槽位连成随机单环，运行期严格按 p = *(void **)p 解引用追踪',
+        geometrySummary: `初始化期用 Sattolo/Knuth 洗牌将 ${slotB}B 槽位连成 ${nodeCount} 节点满周期随机单环，运行期串行解引用追踪`,
         targetSummary: '硬件步长/流预取器 (HW Prefetcher) + 共享 LLC 缓存集与主存延迟路径',
         impactSummary: '打碎空间步长规律使硬件预取完全失效，并以串行数据依赖锁死访存级并行度，制造稳定长尾争用',
         codeLines: [
-          { tag: '①', text: `// 预构建洗牌单环: slot[perm[i]] = &slot[perm[(i+1) % N]]` },
-          { tag: '②', text: `void **p = (void **)ring_head; // 伪随机跨集地址，硬件预取失效` },
-          { tag: '②', text: `for (size_t step = 0; step < chase_steps; ++step) {` },
-          { tag: '③', text: `    p = (void **)(*p);         // 严格前后数据依赖，每次解引用全额暴露缺失` },
-          { tag: '③', text: `    ((volatile uint64_t *)p)[1] += 1u; // 伴随脏写回压力` },
+          { tag: '①', text: `// 预构建 ${nodeCount} 节点洗牌单环 (working_set=${ws}KiB, slot_stride=${slotB}B, duty=${duty}%)` },
+          { tag: '②', text: `uint32_t cur = 0; // 伪随机跨集地址，硬件步长预取完全失效` },
+          { tag: '②', text: `for (size_t step = 0; step < ${nodeCount}; ++step) {` },
+          { tag: '③', text: `    cur = ring[cur * ${Math.max(1, Math.floor(slotB / 4))}]; // 严格串行数据依赖 MLP=1` },
+          ...(rw === 'read' || slotB < 8
+            ? []
+            : [{ tag: '③', text: `    ring[cur * ${Math.max(1, Math.floor(slotB / 4))} + 1] += 1u; // 伴随邻字脏写回压力` }]),
           { tag: '', text: `}` },
         ],
         asmLines: [
-          { tag: '①', text: `mov   w7, #0 ; mov w8, #4096  // [PARAM] working_set=${ws}KiB 随机环` },
-          { tag: '②', text: `.L_chase: lsl x9, x7, #6      // byte_off = cur * 64` },
+          { tag: '①', text: `mov   w7, #0 ; mov w8, #${Math.min(65535, nodeCount)}  // [PARAM] ${ws}KiB / ${slotB}B 槽位` },
+          { tag: '②', text: `.L_chase: mov w10, #${slotB} ; umull x9, w7, w10 // byte_off = cur * ${slotB}` },
           { tag: '③', text: `ldr   w7, [x0, x9]            // 串行地址依赖，抑制硬件顺序预取` },
+          ...(rw === 'read' || slotB < 8 ? [] : [{ tag: '③', text: `ldr   w11, [x0, #4] ; add w11, w11, #1 ; str w11, [x0, #4]` }]),
           { tag: '', text: `subs  w8, w8, #1 ; b.ne .L_chase` },
         ],
       }
+    }
 
     case 'bus_coherency':
       return {
         title: '多核原子锁总线争用结构图',
-        badge: `64B 对齐共享环 · MOESI 窥探广播`,
+        badge: `64B 共享环 + ${ws}KiB 伴随扫掠 (+${st}B · ${duty}%)`,
         accent: '#3d6278',
-        geometrySummary: '多核同时对全局共享 64B 对齐数组执行 ACQ_REL 原子加，叠加私有工作集扫掠',
+        geometrySummary: `多核同时对全局共享 64B 对齐数组执行 ACQ_REL 原子加，并按 +${st}B 扫掠 ${ws} KiB 缓冲区 (占空比 ${duty}%)`,
         targetSummary: 'bus₁ 缓存一致性互连总线 + 窥探过滤器 (Snoop Filter / Directory)',
         impactSummary: '在各核私有 L1 与共享 LLC 间高频广播 RFO 独占请求与 Invalidate 作废消息，占用一致性互连仲裁带宽',
         codeLines: [
-          { tag: '①', text: `// 全局跨核共享 64B 对齐行: shared_coherency_ring[64]` },
-          { tag: '②', text: `for (size_t k = 0; k < 256; ++k) {` },
-          { tag: '②', text: `    __atomic_fetch_add(&g_shared_coherency[(k*7)&63], 1u, __ATOMIC_ACQ_REL);` },
-          { tag: '③', text: `    // 触发 bus₁ 全核 Snoop Invalidate 广播与缓存行状态 M<->I 乒乓迁移` },
-          { tag: '', text: `}` },
+          { tag: '①', text: `// 全局共享 64B 对齐环 g_shared_coherency[64] + 伴随工作集 len=${ws}KiB (+${st}B)` },
+          { tag: '②', text: `for (size_t k = 0; k < 512; ++k) {` },
+          { tag: '②', text: `    uint64_t v = __atomic_fetch_add(&g_shared_coherency[(k*7)&63], 1u, __ATOMIC_ACQ_REL);` },
+          { tag: '③', text: `    buf[(k * ${st}) % (${ws} * 1024)] ^= (uint8_t)v; // Snoop Invalidate + 缓存扫掠` },
+          { tag: '', text: `}${duty < 100 ? ` // PWM 占空比 ${duty}%` : ''}` },
         ],
         asmLines: [
-          { tag: '①', text: `adrp  x8, g_shared_coherency ; add x8, x8, :lo12:g_shared_coherency` },
+          { tag: '①', text: `adrp  x8, g_shared_coherency ; mov x4, #${st} // [PARAM] len=${ws}KiB, stride=${st}B` },
           { tag: '②', text: `.L_bus: mov x9, #1` },
           { tag: '②', text: `ldaddal x9, x7, [x8]          // ARMv8 LSE 原子加 -> Snoop Invalidate` },
-          { tag: '③', text: `ldrb  w10, [x0, x3] ; eor w10, w10, w7 ; strb w10, [x0, x3]` },
+          { tag: '③', text: `ldrb  w10, [x0, x3] ; eor w10, w10, w7 ; strb w10, [x0, x3] ; add x3, x3, x4` },
         ],
       }
 
@@ -552,7 +611,7 @@ const meta = computed<VisualMeta>(() => {
           <text x="78" y="149" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">
             {{ accessMode === 'read' ? '连续 Read 突发' : '连续 Write 突发' }}
           </text>
-          <text x="78" y="165" text-anchor="middle" font-size="9" fill="#bfdbfe">+64B 满速发射</text>
+          <text x="78" y="165" text-anchor="middle" font-size="9" fill="#bfdbfe">+{{ strideBytes }}B 满速发射</text>
 
           <!-- 箭头到 MC 队列 -->
           <line x1="144" y1="108" x2="172" y2="108" stroke="#2563eb" stroke-width="2.4" />
@@ -650,7 +709,7 @@ const meta = computed<VisualMeta>(() => {
 
           <!-- [1] 4KiB 跨页跳跃 -->
           <text x="16" y="24" font-size="11" font-weight="700" fill="#0f172a">
-            [①] 每次跳跃 +4096B (整张 4KiB 页)，共横跨 {{ touchedPages }} 张物理页 ({{ workingSetKb }} KiB)
+            [①] 每次跳跃 +{{ strideBytes }}B，单趟触达 {{ touchedPages }} 张 4KiB 物理页 ({{ workingSetKb }} KiB)
           </text>
           <g v-for="pg in 5" :key="pg" :transform="`translate(${16 + (pg - 1) * 94}, 34)`">
             <rect width="84" height="44" rx="5" fill="#fff" stroke="#7c3aed" stroke-width="1.4" />
@@ -829,7 +888,7 @@ const meta = computed<VisualMeta>(() => {
           </text>
           <rect x="16" y="112" width="148" height="46" rx="5" fill="#fee2e2" stroke="#dc2626" stroke-width="1.4" />
           <text x="90" y="132" text-anchor="middle" font-size="10" font-weight="700" fill="#991b1b">分片 A · 缓存脏写</text>
-          <text x="90" y="148" text-anchor="middle" font-size="9" fill="#b91c1c">+64B 驱逐共享 LLC</text>
+          <text x="90" y="148" text-anchor="middle" font-size="9" fill="#b91c1c">+{{ strideBytes }}B 驱逐共享 LLC</text>
 
           <rect x="176" y="112" width="148" height="46" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="1.4" />
           <text x="250" y="132" text-anchor="middle" font-size="10" font-weight="700" fill="#92400e">分片 B · DRAM 跨行</text>
