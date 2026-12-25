@@ -24,7 +24,11 @@ Thumbs.db
 
 # Project specific
 *.db
+*.db-wal
+*.db-shm
 *.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 logs/
 data/
 imx8mm-demo/

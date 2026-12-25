@@ -11,6 +11,7 @@ import {
   type LocalBoardDiscoveryResult,
 } from '../api/client'
 import { useUserStore } from '../store'
+import SshOneClickSetupModal, { type SshSetupPrefill } from '../components/SshOneClickSetupModal.vue'
 
 const userStore = useUserStore()
 const boards = ref<BoardData[]>([])
@@ -24,6 +25,25 @@ const apiErrorBanner = ref('')
 const showAddForm = ref(false)
 const showAdvancedConn = ref(false)
 const addError = ref('')
+
+// 零命令行一键配置 SSH 免密与连接弹窗
+const showSshOneClickModal = ref(false)
+const sshOneClickPrefill = ref<SshSetupPrefill | null>(null)
+
+function openSshOneClickSetup(prefill?: SshSetupPrefill | null) {
+  sshOneClickPrefill.value = prefill || null
+  showSshOneClickModal.value = true
+}
+
+function handleSshBootstrapBoardReady(board: BoardData) {
+  replaceBoard(board)
+  for (const d of lanCandidates.value) {
+    if (d.ip === board.host && (d.port || 22) === (board.port || 22)) {
+      d.already_managed = true
+    }
+  }
+  syncBanner.value = `已完成开发板「${board.name}」(${board.username}@${board.host}) 的一键 SSH 配置与拓扑探测`
+}
 
 // 本机全通道开发板自动搜索弹窗 (SSH Config + 直连网段/mDNS/本机映射端口 + USB 串口)
 const showScanModal = ref(false)
@@ -515,19 +535,42 @@ async function openLanScanner() {
 
 async function handleAdoptDevice(dev: LanDeviceCandidate) {
   const endpointKey = `${dev.ip}:${dev.port}`
+  const pw = adoptPassMap.value[endpointKey] || ''
+  const uname = adoptUserMap.value[endpointKey] || dev.suggested_user || 'pi'
+  const bname = adoptNameMap.value[endpointKey] || ''
   adoptingIp.value = endpointKey
   try {
-    const res = await boardApi.adoptLan({
-      ip: dev.ip,
-      port: dev.port,
-      username: adoptUserMap.value[endpointKey] || dev.suggested_user,
-      ssh_password: adoptPassMap.value[endpointKey] || '',
-      name: adoptNameMap.value[endpointKey] || '',
-    })
-    replaceBoard(res.data)
-    dev.already_managed = true
+    // 若用户填写了初始密码或尚未配置免密密钥，直接走一键配置免密公钥 + ~/.ssh/config + 纳管全流程
+    if (pw || !dev.has_local_key) {
+      const bootRes = await boardApi.sshBootstrap({
+        name: bname,
+        host: dev.ip,
+        port: dev.port,
+        username: uname,
+        ssh_password: pw,
+        install_pubkey: true,
+        write_ssh_config: true,
+        clear_password_after_key: true,
+      })
+      replaceBoard(bootRes.data.board)
+      dev.already_managed = true
+      dev.has_local_key = bootRes.data.passwordless_verified || dev.has_local_key
+      syncBanner.value = bootRes.data.passwordless_verified
+        ? `已自动为 ${dev.ip} 部署免密 SSH 公钥、写入 ~/.ssh/config 并完成纳管！`
+        : `已完成 ${dev.ip} 的 SSH 连接与纳管`
+    } else {
+      const res = await boardApi.adoptLan({
+        ip: dev.ip,
+        port: dev.port,
+        username: uname,
+        ssh_password: pw,
+        name: bname,
+      })
+      replaceBoard(res.data)
+      dev.already_managed = true
+    }
   } catch (err: any) {
-    alert(err.response?.data?.detail || '纳管 SSH 设备失败（需要添加板子权限）')
+    alert(err.response?.data?.detail || '一键配置/纳管 SSH 设备失败（请核对初始用户名和密码）')
   } finally {
     adoptingIp.value = null
   }
@@ -1053,6 +1096,13 @@ async function triggerBoardPower(
           >
             {{ scanningLan ? '正在搜索本机板卡...' : '自动搜索本机板卡' }}
           </button>
+          <button
+            class="btn-oneclick-ssh"
+            title="从未配过 SSH 密钥或板端还没开 SSH？网页一键生成密钥、部署免密、写入 ~/.ssh/config，或通过串口/读卡器唤醒 SSH"
+            @click="openSshOneClickSetup(null)"
+          >
+            ⚡ 一键配置 SSH 连接
+          </button>
           <button class="btn-scan" :disabled="syncingSsh" @click="handleSyncSsh">
             {{ syncingSsh ? '同步中...' : '同步 SSH Config' }}
           </button>
@@ -1206,6 +1256,7 @@ async function triggerBoardPower(
       <p>当前暂未发现已纳管的开发板</p>
       <div class="empty-actions">
         <button class="btn-sync" @click="openLanScanner">自动搜索本机板卡 (网口 / SSH / USB串口)</button>
+        <button class="btn-oneclick-ssh" @click="openSshOneClickSetup(null)">⚡ 一键配置 SSH 连接</button>
         <button class="btn-scan" @click="handleSyncSsh">仅同步 ~/.ssh/config</button>
       </div>
     </div>
@@ -1429,6 +1480,15 @@ async function triggerBoardPower(
             title="开启或暂停后台定时 SSH 心跳遥测"
           >
             {{ board.auto_maintain ? '巡检:开' : '巡检:关' }}
+          </button>
+
+          <button
+            v-if="board.conn_type === 'ssh' && (userStore.isAdmin || !isLockedByOther(board))"
+            class="btn-sm"
+            title="一键为该开发板自动配置/更新本机免密 SSH 公钥与 ~/.ssh/config"
+            @click="openSshOneClickSetup({ board_id: board.id, name: board.name, host: board.host, port: board.port, username: board.username })"
+          >
+            🔑 免密配置
           </button>
 
           <button
@@ -1853,9 +1913,18 @@ async function triggerBoardPower(
                   <button
                     class="btn-adopt"
                     :disabled="adoptingIp === `${dev.ip}:${dev.port}`"
+                    :title="dev.has_local_key ? '使用已有免密密钥直接纳管' : '输一次初始密码，自动生成并注入免密公钥、写入 ~/.ssh/config 并纳管'"
                     @click="handleAdoptDevice(dev)"
                   >
-                    {{ adoptingIp === `${dev.ip}:${dev.port}` ? '接入中...' : '一键纳管' }}
+                    {{ adoptingIp === `${dev.ip}:${dev.port}` ? '自动配置中...' : dev.has_local_key ? '一键纳管' : '⚡ 一键配免密并纳管' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-sm"
+                    title="打开完整的一键 SSH 配置面板（含常见账号提示、跳板机与 gcc 自动检查）"
+                    @click="showScanModal = false; openSshOneClickSetup({ name: adoptNameMap[`${dev.ip}:${dev.port}`], host: dev.ip, port: dev.port, username: adoptUserMap[`${dev.ip}:${dev.port}`] || dev.suggested_user })"
+                  >
+                    向导
                   </button>
                 </div>
               </div>
@@ -2314,6 +2383,13 @@ async function triggerBoardPower(
         </div>
       </div>
     </div>
+
+    <!-- ===== 零命令行一键配置 SSH 免密与唤醒连接向导弹窗 ===== -->
+    <SshOneClickSetupModal
+      v-model:open="showSshOneClickModal"
+      :prefill="sshOneClickPrefill"
+      @board-ready="handleSshBootstrapBoardReady"
+    />
   </div>
 </template>
 
@@ -2335,6 +2411,21 @@ async function triggerBoardPower(
 .btn-sync { background: var(--rvs-accent); color: #fff; border: 1px solid var(--rvs-accent); padding: 6px 13px; border-radius: 3px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .btn-sync:hover:not(:disabled) { background: var(--rvs-accent-hover); }
 .btn-sync:disabled { opacity: 0.65; cursor: wait; }
+.btn-oneclick-ssh {
+  background: var(--rvs-accent-soft, #e8f4ef);
+  color: var(--rvs-accent, #1b5e4a);
+  border: 1px solid var(--rvs-accent, #1b5e4a);
+  padding: 6px 12px;
+  border-radius: 3px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.btn-oneclick-ssh:hover:not(:disabled) {
+  background: var(--rvs-accent, #1b5e4a);
+  color: #ffffff;
+}
 .btn-scan { background: var(--rvs-bg-sub, #f8fafc); color: var(--rvs-accent); border: 1px solid var(--rvs-border, #94a3b8); padding: 6px 12px; border-radius: 3px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .btn-scan:hover { background: var(--rvs-accent-soft, #eaf7f4); }
 .btn-outline { background: #fff; color: #334155; border: 1px solid #cbd5e1; padding: 6px 12px; border-radius: 3px; font-size: 12.5px; cursor: pointer; }

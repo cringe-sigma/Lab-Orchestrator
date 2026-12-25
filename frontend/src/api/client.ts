@@ -386,6 +386,80 @@ export const boardApi = {
       message: string
       board: BoardData
     }>(`/boards/${id}/power`, { action, force }),
+  sshSetupStatus: () =>
+    api.get<{
+      has_local_key: boolean
+      key_type: string
+      pub_key_path: string
+      pub_key_preview: string
+      ssh_config_path: string
+      user_presets: Array<{ key: string; label: string; username: string; hint: string }>
+      removable_boot_volumes: Array<{
+        drive: string
+        volume_name: string
+        size_mb: number
+        ssh_enabled: boolean
+        has_userconf: boolean
+      }>
+    }>('/boards/ssh-setup-status'),
+  sshBootstrap: (data: {
+    board_id?: number | null
+    name?: string
+    host: string
+    port?: number
+    username: string
+    ssh_password?: string
+    ssh_alias?: string
+    install_pubkey?: boolean
+    write_ssh_config?: boolean
+    clear_password_after_key?: boolean
+    auto_install_gcc?: boolean
+    jump_host?: string
+    jump_port?: number
+    jump_username?: string
+    jump_password?: string
+  }) =>
+    api.post<{
+      ok: boolean
+      passwordless_verified: boolean
+      ssh_alias: string
+      steps: Array<{ step: string; title: string; status: 'ok' | 'warn' | 'error'; detail: string }>
+      env_check: {
+        has_gcc: boolean
+        gcc_version?: string
+        has_perf: boolean
+        perf_version?: string
+        hostname: string
+        arch: string
+        shm_free_mb?: string
+      }
+      board: BoardData
+    }>('/boards/ssh-bootstrap', data),
+  serialEnableSsh: (data: {
+    serial_port: string
+    serial_baud?: number
+    username?: string
+    password?: string
+  }) =>
+    api.post<{
+      ok: boolean
+      detected_ips: string[]
+      primary_ip: string
+      message: string
+      transcript: string
+    }>('/boards/serial-enable-ssh', data),
+  sdcardEnableSsh: (data: {
+    drive: string
+    create_userconf?: boolean
+    username?: string
+    password?: string
+  }) =>
+    api.post<{
+      ok: boolean
+      drive: string
+      written_files: string[]
+      message: string
+    }>('/boards/sdcard-enable-ssh', data),
   delete: (id: number, password: string) =>
     api.delete(`/boards/${id}`, { data: { password } }),
 }

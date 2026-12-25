@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import SshOneClickSetupModal from '../components/SshOneClickSetupModal.vue'
 
+const router = useRouter()
 const mode = ref<'ssh' | 'serial' | 'remote'>('ssh')
 const currentStep = ref(1)
+const showOneClickSsh = ref(false)
 const serverOrigin = window.location.origin
 
 const steps: Record<string, string[]> = {
@@ -13,8 +17,6 @@ const steps: Record<string, string[]> = {
 
 function resetSteps() { currentStep.value = 1 }
 watch(mode, resetSteps)
-
-import { watch } from 'vue'
 </script>
 
 <template>
@@ -22,11 +24,24 @@ import { watch } from 'vue'
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px">
       <h2 style="margin: 0">开发板接入向导</h2>
       <div class="quick-links-bar" style="margin: 0">
+        <button
+          type="button"
+          class="quick-link"
+          style="background: var(--rvs-accent, #1e6f5c); color: #fff; border-color: var(--rvs-accent, #1e6f5c); font-weight: 700; cursor: pointer"
+          @click="showOneClickSsh = true"
+        >
+          ⚡ 网页一键配置 SSH 免密并纳管
+        </button>
         <router-link to="/boards" class="quick-link">返回开发板管理</router-link>
         <router-link to="/calendar" class="quick-link">预约日历</router-link>
         <router-link to="/manual" class="quick-link">平台手册</router-link>
       </div>
     </div>
+
+    <SshOneClickSetupModal
+      v-model:open="showOneClickSsh"
+      @board-ready="router.push('/boards')"
+    />
 
     <!-- 模式选择 -->
     <div class="mode-tabs">

@@ -27,6 +27,12 @@ from app.services.board_power import (
     extract_board_power_config,
     execute_board_power_action,
 )
+from app.services.ssh_bootstrap import (
+    get_local_ssh_setup_status,
+    prepare_sdcard_headless_ssh,
+    run_one_click_ssh_bootstrap,
+    serial_enable_board_ssh_and_fetch_ip,
+)
 from app.services.board_discovery import (
     parse_hw_info_json,
     ensure_memory_topology_in_hw_info,
@@ -95,6 +101,38 @@ class LanAdoptRequest(BaseModel):
     username: str = "pi"
     ssh_password: str = ""
     name: str = ""
+
+
+class SshOneClickBootstrapRequest(BaseModel):
+    board_id: int | None = None
+    name: str = ""
+    host: str
+    port: int = 22
+    username: str = "pi"
+    ssh_password: str = ""
+    ssh_alias: str = ""
+    install_pubkey: bool = True
+    write_ssh_config: bool = True
+    clear_password_after_key: bool = True
+    auto_install_gcc: bool = False
+    jump_host: str = ""
+    jump_port: int = 22
+    jump_username: str = ""
+    jump_password: str = ""
+
+
+class SerialEnableSshRequest(BaseModel):
+    serial_port: str
+    serial_baud: int = 115200
+    username: str = "pi"
+    password: str = ""
+
+
+class SdCardEnableSshRequest(BaseModel):
+    drive: str
+    create_userconf: bool = False
+    username: str = "pi"
+    password: str = ""
 
 
 class SerialAdoptRequest(BaseModel):
@@ -223,6 +261,196 @@ async def get_board_power_presets(
         "drivers": POWER_DRIVER_LABELS,
         "presets": POWER_PRESET_TEMPLATES,
     }
+
+
+@router.get("/ssh-setup-status")
+async def get_ssh_one_click_setup_status(
+    _user: User = Depends(require_permission("boards:read")),
+):
+    """获取本机 SSH 密钥准备状态、常见开发板默认用户名预设与已插入的 TF/SD 启动卡"""
+    return await asyncio.to_thread(get_local_ssh_setup_status)
+
+
+@router.post("/ssh-bootstrap")
+async def one_click_bootstrap_ssh_board(
+    data: SshOneClickBootstrapRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:create")),
+):
+    """网页一键配置 SSH 免密连接并纳管上线：
+    自动生成本机密钥 -> 首次密码连接 -> 注入开发板 authorized_keys -> 写入本机 ~/.ssh/config -> 免密复连验证 -> 采集硬件拓扑纳管
+    """
+    host = data.host.strip()
+    if not host:
+        raise HTTPException(status_code=400, detail="请填写开发板 IP 地址或主机名")
+
+    try:
+        boot_res = await run_one_click_ssh_bootstrap(
+            host=host,
+            port=int(data.port or 22),
+            username=data.username.strip() or "pi",
+            password=data.ssh_password or "",
+            ssh_alias=data.ssh_alias.strip() or data.name.strip(),
+            install_pubkey=data.install_pubkey,
+            write_ssh_config=data.write_ssh_config,
+            auto_install_gcc=data.auto_install_gcc,
+            jump_host=data.jump_host.strip(),
+            jump_port=int(data.jump_port or 22),
+            jump_username=data.jump_username.strip(),
+            jump_password=data.jump_password or "",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # 查找或创建/更新数据库中的 Board 记录
+    board: Board | None = None
+    if data.board_id:
+        cand = await db.get(Board, data.board_id)
+        if cand and cand.is_active:
+            board = cand
+
+    if board is None:
+        q = await db.execute(
+            select(Board).where(
+                Board.is_active == True,
+                Board.conn_type == ConnType.SSH.value,
+                Board.host == host,
+                Board.port == int(data.port or 22),
+            )
+        )
+        board = q.scalar_one_or_none()
+
+    passwordless_ok = bool(boot_res.get("passwordless_verified"))
+    saved_pw = None if (passwordless_ok and data.clear_password_after_key) else (data.ssh_password or None)
+    detected_hostname = (boot_res.get("env_check") or {}).get("hostname") or ""
+    suffix = host.split(".")[-1] if "." in host else host
+    eff_name = data.name.strip() or detected_hostname or f"SSH-Board-{suffix}"
+
+    if board is None:
+        board = Board(
+            name=eff_name,
+            board_type=BoardType.LINUX.value,
+            status=BoardStatus.ONLINE.value,
+            conn_type=ConnType.SSH.value,
+            host=host,
+            port=int(data.port or 22),
+            username=data.username.strip() or "pi",
+            ssh_password=saved_pw,
+            ssh_alias=boot_res.get("ssh_alias") if data.write_ssh_config else "",
+            jump_host=data.jump_host.strip() or None,
+            jump_port=int(data.jump_port or 22),
+            jump_username=data.jump_username.strip() or None,
+            jump_password=data.jump_password or None,
+            discovery_source=DiscoverySource.SSH_CONFIG.value if data.write_ssh_config else DiscoverySource.MANUAL.value,
+            auto_maintain=True,
+            hw_info="{}",
+            created_at=utc_now_naive(),
+        )
+        db.add(board)
+    else:
+        if data.name.strip():
+            board.name = data.name.strip()
+        board.host = host
+        board.port = int(data.port or 22)
+        board.username = data.username.strip() or board.username or "pi"
+        if passwordless_ok and data.clear_password_after_key:
+            board.ssh_password = None
+        elif data.ssh_password:
+            board.ssh_password = data.ssh_password
+        if data.write_ssh_config and boot_res.get("ssh_alias"):
+            board.ssh_alias = boot_res["ssh_alias"]
+        if data.jump_host.strip():
+            board.jump_host = data.jump_host.strip()
+            board.jump_port = int(data.jump_port or 22)
+            board.jump_username = data.jump_username.strip() or None
+            if data.jump_password:
+                board.jump_password = data.jump_password
+        board.auto_maintain = True
+
+    await db.commit()
+    await db.refresh(board)
+
+    # 重置连接池旧句柄并立即采集完整多核/Cache 存储拓扑
+    await board_manager.disconnect(board.id)
+    await probe_single_ssh_board(db, board, force_even_if_locked=False, manual_trigger=True)
+    await db.refresh(board)
+
+    await record_audit_log(
+        db,
+        user.id,
+        user.username,
+        "board:ssh_bootstrap",
+        board_id=board.id,
+        board_name=board.name,
+        details=(
+            f"网页一键配置 SSH 连接 {board.username}@{board.host}:{board.port} "
+            f"(免密公钥验证={'通过' if passwordless_ok else '密码回退'}, alias={board.ssh_alias or '-'})"
+        ),
+    )
+
+    perms = await get_effective_permissions(user, db)
+    board_resp = (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
+    return {
+        **boot_res,
+        "board": board_resp,
+    }
+
+
+@router.post("/serial-enable-ssh")
+async def enable_ssh_over_local_serial(
+    data: SerialEnableSshRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:create")),
+):
+    """通过本机 USB 转串口自动登录未开 SSH 的 Linux 开发板，启动 sshd 服务并读取板端 IPv4 地址"""
+    if not data.serial_port.strip():
+        raise HTTPException(status_code=400, detail="请选择 USB 串口设备号")
+    try:
+        res = await serial_enable_board_ssh_and_fetch_ip(
+            serial_port=data.serial_port.strip(),
+            baud=int(data.serial_baud or 115200),
+            username=data.username.strip() or "pi",
+            password=data.password or "",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"串口唤醒板端 SSH 失败: {exc}") from exc
+
+    await record_audit_log(
+        db,
+        user.id,
+        user.username,
+        "board:serial_enable_ssh",
+        details=f"通过串口 {data.serial_port} 启动板端 SSH，提取 IP={res.get('detected_ips')}",
+    )
+    return res
+
+
+@router.post("/sdcard-enable-ssh")
+async def enable_ssh_on_removable_sdcard(
+    data: SdCardEnableSshRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:create")),
+):
+    """在本机读卡器中的可移动开发板启动分区 (bootfs) 一键写入 ssh 开启标记与可选 userconf.txt"""
+    try:
+        res = await asyncio.to_thread(
+            prepare_sdcard_headless_ssh,
+            data.drive,
+            data.create_userconf,
+            data.username,
+            data.password,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    await record_audit_log(
+        db,
+        user.id,
+        user.username,
+        "board:sdcard_enable_ssh",
+        details=f"在启动卡 {data.drive} 预置开启 SSH (userconf={data.create_userconf})",
+    )
+    return res
 
 
 @router.get("/", response_model=list[BoardResponse])
