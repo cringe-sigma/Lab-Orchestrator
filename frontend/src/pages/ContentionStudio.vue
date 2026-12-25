@@ -21,6 +21,18 @@ import { getPrimitiveParamSpec, type PrimitiveParamSpec } from '../utils/primiti
 import { synthesizePrimitiveCCode } from '../utils/cCfgAnalyzer'
 import { buildDefaultTagValues, parseCodeParamTags } from '../utils/codeParamTags'
 import {
+  appendSingleValueToCustomText,
+  extractMeasuredInterferenceAnchors,
+  generateRangeValues,
+  loadPrimCustomSpace,
+  parseCustomDiscreteValues,
+  savePrimCustomSpace,
+  type MeasuredParamAnchor,
+  type PrimCustomSpaceStore,
+  type SavedSynthSnapshot,
+  type SynthParamFieldKey,
+} from '../utils/customParamSpace'
+import {
   SHARED_RESOURCE_OPTIONS,
   filterAndSortPrograms,
   formatCompatHoverTip,
@@ -286,6 +298,34 @@ const synthPreviewMode = ref<string>('write')
 const synthPreviewDuty = ref<number>(100)
 const synthPreviewIters = ref<number>(4)
 
+// 动态参数空间（自定义范围 + 自定义离散取值 + 自定义快照 + 实板测量最坏干扰极值提取）
+const primCustomSpace = ref<PrimCustomSpaceStore>(loadPrimCustomSpace(1024))
+const showSynthCustomDrawer = ref<boolean>(false)
+const synthSnapshotNameDraft = ref<string>('')
+const measuredLedgerRows = ref<DataLedgerRow[]>([])
+const loadingMeasuredAnchors = ref<boolean>(false)
+const selectedMeasuredAnchorUid = ref<string>('')
+
+watch(
+  primCustomSpace,
+  (val) => {
+    savePrimCustomSpace(val)
+  },
+  { deep: true },
+)
+
+async function refreshMeasuredParamAnchors() {
+  loadingMeasuredAnchors.value = true
+  try {
+    const res = await contentionApi.getDataLedger(selectedBoardId.value || undefined, true)
+    measuredLedgerRows.value = res.data.rows || []
+  } catch {
+    // 保持已有内存 runs / savedSchemes 兜底可用
+  } finally {
+    loadingMeasuredAnchors.value = false
+  }
+}
+
 const activeSynthPrimKey = computed(() =>
   atlasPrimitiveKey.value === 'custom_c' ? 'cache' : atlasPrimitiveKey.value,
 )
@@ -300,6 +340,222 @@ const synthPreviewSpec = computed(() =>
   }),
 )
 
+const allMeasuredAnchors = computed<MeasuredParamAnchor[]>(() =>
+  extractMeasuredInterferenceAnchors({
+    ledgerRows: measuredLedgerRows.value,
+    runs: runs.value,
+    savedSchemes: savedSchemesList.value,
+    includeRefBaselines: primCustomSpace.value.includeRefBaselines,
+  }),
+)
+
+const primMeasuredAnchors = computed<MeasuredParamAnchor[]>(() =>
+  allMeasuredAnchors.value.filter((a) => a.primitive === activeSynthPrimKey.value),
+)
+
+const globalWorstMeasuredAnchors = computed<MeasuredParamAnchor[]>(() =>
+  allMeasuredAnchors.value.filter((a) => a.sourceKind !== 'SCHEME').slice(0, 8),
+)
+
+const primWorstAnchor = computed<MeasuredParamAnchor | null>(() => {
+  const live = primMeasuredAnchors.value.filter((a) => a.isLiveMeasured)
+  return live[0] || primMeasuredAnchors.value.find((a) => a.sourceKind !== 'SCHEME') || null
+})
+
+const primHighJitterAnchor = computed<MeasuredParamAnchor | null>(() => {
+  const cands = primMeasuredAnchors.value.filter(
+    (a) => a.sourceKind !== 'SCHEME' && a.uid !== primWorstAnchor.value?.uid && a.cvPct > 0,
+  )
+  if (!cands.length) return null
+  return [...cands].sort((a, b) => b.cvPct - a.cvPct)[0]
+})
+
+const primMildBaselineAnchor = computed<MeasuredParamAnchor | null>(() => {
+  const cands = primMeasuredAnchors.value.filter(
+    (a) => a.sourceKind !== 'SCHEME' && a.uid !== primWorstAnchor.value?.uid,
+  )
+  if (!cands.length) return null
+  return [...cands].sort((a, b) => a.wcetSlowdown - b.wcetSlowdown)[0]
+})
+
+const activeCustomRuleCount = computed(() => {
+  const ax = primCustomSpace.value.axes
+  let cnt = 0
+  for (const k of ['ws', 'stride', 'duty', 'iters'] as SynthParamFieldKey[]) {
+    if (ax[k].rangeEnabled || ax[k].customValuesText.trim()) cnt++
+  }
+  return cnt + primCustomSpace.value.snapshots.length
+})
+
+function getAxisCustomDiscrete(field: SynthParamFieldKey): number[] {
+  const hardMax = field === 'duty' ? 100 : field === 'iters' ? 500 : 65536
+  const hardMin = field === 'ws' ? 4 : 1
+  return parseCustomDiscreteValues(primCustomSpace.value.axes[field].customValuesText, hardMin, hardMax)
+}
+
+function getAxisCustomRangeSeq(field: SynthParamFieldKey): number[] {
+  const cfg = primCustomSpace.value.axes[field]
+  if (!cfg.rangeEnabled) return []
+  const hardMax = field === 'duty' ? 100 : field === 'iters' ? 500 : 65536
+  const hardMin = field === 'ws' ? 4 : 1
+  return generateRangeValues(cfg, hardMin, hardMax)
+}
+
+function pinCurrentSynthValueToCustom(field: SynthParamFieldKey) {
+  const valMap: Record<SynthParamFieldKey, number> = {
+    ws: synthPreviewWsKb.value,
+    stride: synthPreviewStrideB.value,
+    duty: synthPreviewDuty.value,
+    iters: synthPreviewIters.value,
+  }
+  const hardMax = field === 'duty' ? 100 : field === 'iters' ? 500 : 65536
+  const hardMin = field === 'ws' ? 4 : 1
+  const ax = primCustomSpace.value.axes[field]
+  ax.customValuesText = appendSingleValueToCustomText(ax.customValuesText, valMap[field], hardMin, hardMax)
+}
+
+function stepSynthAxisInCustomRange(field: SynthParamFieldKey, dir: -1 | 1) {
+  const seq = getAxisCustomRangeSeq(field)
+  if (!seq.length) return
+  const cur =
+    field === 'ws'
+      ? synthPreviewWsKb.value
+      : field === 'stride'
+        ? synthPreviewStrideB.value
+        : field === 'duty'
+          ? synthPreviewDuty.value
+          : synthPreviewIters.value
+  let idx = seq.findIndex((v) => v >= cur)
+  if (idx === -1) idx = seq.length - 1
+  const nextIdx = Math.max(
+    0,
+    Math.min(seq.length - 1, seq[idx] === cur ? idx + dir : dir > 0 ? idx : Math.max(0, idx - 1)),
+  )
+  setSynthAxisValue(field, seq[nextIdx])
+}
+
+function setSynthAxisValue(field: SynthParamFieldKey, val: number) {
+  if (field === 'ws') synthPreviewWsKb.value = Math.max(4, Math.min(65536, Math.round(val)))
+  else if (field === 'stride') synthPreviewStrideB.value = Math.max(1, Math.min(65536, Math.round(val)))
+  else if (field === 'duty') synthPreviewDuty.value = Math.max(1, Math.min(100, Math.round(val)))
+  else synthPreviewIters.value = Math.max(1, Math.min(500, Math.round(val)))
+}
+
+function applyMeasuredAnchorToPreview(anchor: MeasuredParamAnchor) {
+  if (anchor.primitive && anchor.primitive !== activeSynthPrimKey.value) {
+    const found = atlasPrimList.find((x) => x.key === anchor.primitive && x.key !== 'custom_c')
+    if (found) atlasPrimitiveKey.value = found.key
+  }
+  synthPreviewWsKb.value = anchor.workingSetKb
+  synthPreviewStrideB.value = anchor.strideBytes
+  synthPreviewMode.value = anchor.accessMode
+  synthPreviewDuty.value = anchor.dutyPct
+  selectedMeasuredAnchorUid.value = anchor.uid
+}
+
+function onSelectMeasuredAnchorDropdown(uid: string) {
+  if (!uid) return
+  if (uid.startsWith('snap:')) {
+    const snapId = uid.slice(5)
+    const hitSnap = primCustomSpace.value.snapshots.find((s) => s.id === snapId)
+    if (hitSnap) applySavedSynthSnapshot(hitSnap)
+    return
+  }
+  const hit = allMeasuredAnchors.value.find((a) => a.uid === uid)
+  if (hit) applyMeasuredAnchorToPreview(hit)
+}
+
+function saveCurrentSynthSnapshot() {
+  const primLbl =
+    atlasPrimList.find((x) => x.key === activeSynthPrimKey.value)?.label || activeSynthPrimKey.value
+  const label =
+    synthSnapshotNameDraft.value.trim() ||
+    `${primLbl.slice(0, 6)} ${synthPreviewWsKb.value}K/+${synthPreviewStrideB.value}B/${synthPreviewDuty.value}%`
+  const snap: SavedSynthSnapshot = {
+    id: `sp_${Date.now()}`,
+    label,
+    primitive: activeSynthPrimKey.value,
+    wsKb: synthPreviewWsKb.value,
+    strideB: synthPreviewStrideB.value,
+    mode: synthPreviewMode.value,
+    dutyPct: synthPreviewDuty.value,
+    iters: synthPreviewIters.value,
+    createdAt: new Date().toISOString(),
+  }
+  primCustomSpace.value.snapshots = [snap, ...primCustomSpace.value.snapshots].slice(0, 20)
+  synthSnapshotNameDraft.value = ''
+}
+
+function applySavedSynthSnapshot(snap: SavedSynthSnapshot) {
+  if (snap.primitive && snap.primitive !== activeSynthPrimKey.value) {
+    const found = atlasPrimList.find((x) => x.key === snap.primitive && x.key !== 'custom_c')
+    if (found) atlasPrimitiveKey.value = found.key
+  }
+  synthPreviewWsKb.value = snap.wsKb
+  synthPreviewStrideB.value = snap.strideB
+  synthPreviewMode.value = snap.mode
+  synthPreviewDuty.value = snap.dutyPct
+  synthPreviewIters.value = snap.iters || 4
+}
+
+function removeSavedSynthSnapshot(id: string) {
+  primCustomSpace.value.snapshots = primCustomSpace.value.snapshots.filter((s) => s.id !== id)
+}
+
+function enqueueCustomAxisSweepToBatch(field: SynthParamFieldKey) {
+  const ax = primCustomSpace.value.axes[field]
+  const rangeVals = ax.rangeEnabled
+    ? getAxisCustomRangeSeq(field)
+    : generateRangeValues(ax, field === 'ws' ? 4 : 1, field === 'duty' ? 100 : 65536)
+  const discreteVals = getAxisCustomDiscrete(field)
+  const merged = Array.from(new Set([...rangeVals, ...discreteVals])).sort((a, b) => a - b)
+  if (!merged.length) return
+
+  const pKey = activeSynthPrimKey.value
+  const pName = atlasPrimList.find((x) => x.key === pKey)?.label || pKey
+  const fieldNameMap: Record<SynthParamFieldKey, string> = {
+    ws: '工作集',
+    stride: '步长',
+    duty: '占空比',
+    iters: '轮数',
+  }
+  const unitMap: Record<SynthParamFieldKey, string> = {
+    ws: 'KiB',
+    stride: 'B',
+    duty: '%',
+    iters: '轮',
+  }
+
+  const newConfigs: BatchQueuedConfig[] = merged.slice(0, 32).map((val, idx) => {
+    const ws = field === 'ws' ? val : synthPreviewWsKb.value
+    const st = field === 'stride' ? val : synthPreviewStrideB.value
+    const duty = field === 'duty' ? val : synthPreviewDuty.value
+    const bgCores = interferers.value
+      .filter((ic) => ic.core_id !== victimCoreId.value)
+      .map((ic) => ({
+        ...ic,
+        enabled: true,
+        source_mode: 'synthetic' as const,
+        primitive: pKey,
+        working_set_kb: ws,
+        stride_bytes: st,
+        access_mode: synthPreviewMode.value,
+        duty_pct: duty,
+      }))
+    return {
+      id: `custom_sweep_${field}_${Date.now()}_${idx}`,
+      label: `${pName} · 自定义${fieldNameMap[field]} ${val}${unitMap[field]}`,
+      source_tag: 'CUSTOM_RANGE',
+      summary: `${bgCores.length}核 · ${pKey}(${ws}K/+${st}B/${synthPreviewMode.value}/${duty}%)`,
+      interferers: bgCores,
+    }
+  })
+
+  batchQueue.value = [...batchQueue.value, ...newConfigs]
+  appliedTuneToast.value = `已根据你的自定义${fieldNameMap[field]}集合生成 ${newConfigs.length} 组压测配置并加入批量队列`
+  studioTab.value = 'batch'
+}
+
 const synthPreviewWsGroups = computed(() => {
   const llc = Math.max(128, boardLlcKb.value || 1024)
   const fmtRatio = (kb: number) => {
@@ -313,22 +569,41 @@ const synthPreviewWsGroups = computed(() => {
     label: `${kb} KiB (${hint})${kb === recWs ? ' ★推荐' : ''}`,
   })
 
-  const l1l2Raw = [16, 32, 64, 128, Math.max(64, Math.round(llc * 0.25))]
+  // 1) 实板测量极值工作集（按最坏减速比排序）
+  const measuredMap = new Map<number, MeasuredParamAnchor>()
+  for (const a of primMeasuredAnchors.value) {
+    const prev = measuredMap.get(a.workingSetKb)
+    if (!prev || a.wcetSlowdown > prev.wcetSlowdown) measuredMap.set(a.workingSetKb, a)
+  }
+  const gMeasured = Array.from(measuredMap.values())
+    .sort((a, b) => b.wcetSlowdown - a.wcetSlowdown)
+    .map((a) => ({
+      kb: a.workingSetKb,
+      label:
+        a.sourceKind === 'SCHEME'
+          ? `${a.workingSetKb} KiB (已存方案: ${a.configLabel.slice(0, 12)})`
+          : `${a.workingSetKb} KiB (🔥实测 ${a.wcetSlowdown}× · ${a.sourceBadge})`,
+    }))
+
+  // 2) 用户自定义离散取值与自定义范围生成序列
+  const gCustomDiscrete = getAxisCustomDiscrete('ws').map((kb) => ({
+    kb,
+    label: `★ ${kb} KiB (自定义取值 · ${fmtRatio(kb)})`,
+  }))
+  const gCustomRange = getAxisCustomRangeSeq('ws').map((kb) => ({
+    kb,
+    label: `${kb} KiB (自定义范围 · ${fmtRatio(kb)})`,
+  }))
+
+  const l1Kb = Math.max(16, currentBoard.value?.hw_info?.memory_topology?.l1d_kb || 32)
+  const l1l2Raw = [Math.max(8, Math.round(l1Kb * 0.5)), l1Kb, l1Kb * 2, 128, Math.max(64, Math.round(llc * 0.25))]
   const llcRaw = [
     Math.max(128, Math.round(llc * 0.5)),
     Math.max(192, Math.round(llc * 0.75)),
     llc,
     Math.round(llc * 1.5),
   ]
-  const dramRaw = [
-    llc * 2,
-    llc * 3,
-    llc * 4,
-    llc * 8,
-    16384,
-    32768,
-    65536,
-  ]
+  const dramRaw = [llc * 2, llc * 3, llc * 4, llc * 8, 16384, 32768, 65536]
 
   const seen = new Set<number>()
   const dedup = (arr: number[], minV = 4, maxV = 65536) =>
@@ -341,63 +616,121 @@ const synthPreviewWsGroups = computed(() => {
       })
       .sort((a, b) => a - b)
 
-  const g1 = dedup(l1l2Raw).map((kb) =>
-    buildOpt(kb, kb <= 32 ? 'L1d 私有缓存内' : kb <= 64 ? '2×L1d 小工作集' : fmtRatio(kb)),
-  )
-  const g2 = dedup(llcRaw).map((kb) =>
-    buildOpt(kb, kb === llc ? '1×LLC 容量边界' : fmtRatio(kb)),
-  )
-  const g3 = dedup(dramRaw).map((kb) =>
-    buildOpt(kb, kb >= 16384 ? `${Math.round(kb / 1024)} MiB 主存流` : `${fmtRatio(kb)} 穿透缓存`),
-  )
+  const hideBuiltins = primCustomSpace.value.hideBuiltinPresets
+  const g1 = hideBuiltins
+    ? []
+    : dedup(l1l2Raw).map((kb) =>
+        buildOpt(kb, kb <= l1Kb ? `≤L1d(${l1Kb}K) 私有缓存内` : kb <= l1Kb * 2 ? '2×L1d 小工作集' : fmtRatio(kb)),
+      )
+  const g2 = hideBuiltins
+    ? []
+    : dedup(llcRaw).map((kb) => buildOpt(kb, kb === llc ? '1×LLC 容量边界' : fmtRatio(kb)))
+  const g3 = hideBuiltins
+    ? []
+    : dedup(dramRaw).map((kb) =>
+        buildOpt(kb, kb >= 16384 ? `${Math.round(kb / 1024)} MiB 主存流` : `${fmtRatio(kb)} 穿透缓存`),
+      )
 
+  const allKnown = new Set<number>([
+    ...gMeasured.map((x) => x.kb),
+    ...gCustomDiscrete.map((x) => x.kb),
+    ...gCustomRange.map((x) => x.kb),
+    ...seen,
+  ])
   const cur = Math.max(4, Math.round(synthPreviewWsKb.value || llc))
-  const customOpt = !seen.has(cur) ? [{ kb: cur, label: `${cur} KiB (自定义 ${fmtRatio(cur)})` }] : []
+  const customOpt = !allKnown.has(cur) ? [{ kb: cur, label: `${cur} KiB (当前输入 ${fmtRatio(cur)})` }] : []
 
-  return { g1, g2, g3, customOpt }
+  return { gMeasured, gCustomDiscrete, gCustomRange, g1, g2, g3, customOpt }
 })
 
 const synthPreviewStrideGroups = computed(() => {
   const recSt = synthPreviewSpec.value.strideDefault
+  const lineB = Math.max(32, currentBoard.value?.hw_info?.memory_topology?.line_size_b || 64)
+  const pageB = Math.max(4096, currentBoard.value?.hw_info?.memory_topology?.page_size_b || 4096)
   const tagRec = (b: number, desc: string) => `${b} B (${desc})${b === recSt ? ' ★推荐' : ''}`
 
-  const gElem = [
-    { b: 1, label: tagRec(1, 'uint8/char · 行内64次命中') },
-    { b: 2, label: tagRec(2, 'uint16/short · 行内32次') },
-    { b: 4, label: tagRec(4, 'int32/float · 行内16次') },
-    { b: 8, label: tagRec(8, 'int64/double/指针 · 行内8次') },
-    { b: 16, label: tagRec(16, '128b SIMD/结构体 · 行内4次') },
-    { b: 32, label: tagRec(32, '半缓存行 · 行内2次') },
-  ]
-  const gLine = [
-    { b: 64, label: tagRec(64, '1条缓存行 · 逐行边界') },
-    { b: 128, label: tagRec(128, '2条缓存行 · 跨相邻预取') },
-    { b: 192, label: tagRec(192, '3条缓存行') },
-    { b: 256, label: tagRec(256, '4条缓存行 · 抑制流预取') },
-    { b: 512, label: tagRec(512, '8条缓存行') },
-    { b: 1024, label: tagRec(1024, '1 KiB · 16条缓存行') },
-    { b: 2048, label: tagRec(2048, '2 KiB · 半物理页') },
-  ]
-  const gPageRow = [
-    { b: 4096, label: tagRec(4096, '4 KiB · 1张物理页 / dTLB') },
-    { b: 8192, label: tagRec(8192, '8 KiB · DRAM跨行冲突') },
-    { b: 16384, label: tagRec(16384, '16 KiB · 同Bank跨行') },
-    { b: 32768, label: tagRec(32768, '32 KiB · 大跨度多存储体') },
-    { b: 65536, label: tagRec(65536, '64 KiB · 同Set跨页别名') },
-  ]
+  // 1) 实板测量极值步长
+  const measuredMap = new Map<number, MeasuredParamAnchor>()
+  for (const a of primMeasuredAnchors.value) {
+    const prev = measuredMap.get(a.strideBytes)
+    if (!prev || a.wcetSlowdown > prev.wcetSlowdown) measuredMap.set(a.strideBytes, a)
+  }
+  const gMeasured = Array.from(measuredMap.values())
+    .sort((a, b) => b.wcetSlowdown - a.wcetSlowdown)
+    .map((a) => ({
+      b: a.strideBytes,
+      label:
+        a.sourceKind === 'SCHEME'
+          ? `${a.strideBytes} B (已存方案: ${a.configLabel.slice(0, 12)})`
+          : `${a.strideBytes} B (🔥实测 ${a.wcetSlowdown}× · ${a.sourceBadge})`,
+    }))
 
-  const allPresetSet = new Set([...gElem, ...gLine, ...gPageRow].map((x) => x.b))
+  // 2) 用户自定义离散步长与自定义范围序列
+  const gCustomDiscrete = getAxisCustomDiscrete('stride').map((b) => ({
+    b,
+    label: `★ ${b} B (自定义取值)`,
+  }))
+  const gCustomRange = getAxisCustomRangeSeq('stride').map((b) => ({
+    b,
+    label: `${b} B (自定义范围)`,
+  }))
+
+  const hideBuiltins = primCustomSpace.value.hideBuiltinPresets
+  const gElem = hideBuiltins
+    ? []
+    : [
+        { b: 1, label: tagRec(1, `uint8/char · 行内${lineB}次命中`) },
+        { b: 2, label: tagRec(2, `uint16/short · 行内${Math.round(lineB / 2)}次`) },
+        { b: 4, label: tagRec(4, `int32/float · 行内${Math.round(lineB / 4)}次`) },
+        { b: 8, label: tagRec(8, `int64/double/指针 · 行内${Math.round(lineB / 8)}次`) },
+        { b: 16, label: tagRec(16, `128b SIMD/结构体 · 行内${Math.max(1, Math.round(lineB / 16))}次`) },
+        { b: 32, label: tagRec(32, '半缓存行 · 行内2次') },
+      ]
+  const gLine = hideBuiltins
+    ? []
+    : [
+        { b: lineB, label: tagRec(lineB, '1条缓存行 · 逐行边界') },
+        { b: lineB * 2, label: tagRec(lineB * 2, '2条缓存行 · 跨相邻预取') },
+        { b: lineB * 3, label: tagRec(lineB * 3, '3条缓存行') },
+        { b: lineB * 4, label: tagRec(lineB * 4, '4条缓存行 · 抑制流预取') },
+        { b: 512, label: tagRec(512, '8条缓存行') },
+        { b: 1024, label: tagRec(1024, '1 KiB · 16条缓存行') },
+        { b: 2048, label: tagRec(2048, '2 KiB · 半物理页') },
+      ]
+  const gPageRow = hideBuiltins
+    ? []
+    : [
+        { b: pageB, label: tagRec(pageB, `${Math.round(pageB / 1024)} KiB · 1张物理页 / dTLB`) },
+        { b: 8192, label: tagRec(8192, '8 KiB · DRAM跨行冲突') },
+        { b: 16384, label: tagRec(16384, '16 KiB · 同Bank跨行') },
+        { b: 32768, label: tagRec(32768, '32 KiB · 大跨度多存储体') },
+        { b: 65536, label: tagRec(65536, '64 KiB · 同Set跨页别名') },
+      ]
+
+  const allPresetSet = new Set([
+    ...gMeasured.map((x) => x.b),
+    ...gCustomDiscrete.map((x) => x.b),
+    ...gCustomRange.map((x) => x.b),
+    ...gElem.map((x) => x.b),
+    ...gLine.map((x) => x.b),
+    ...gPageRow.map((x) => x.b),
+  ])
   const cur = Math.max(1, Math.round(synthPreviewStrideB.value || 64))
-  const customOpt = !allPresetSet.has(cur)
-    ? [{ b: cur, label: `${cur} B (自定义步长)` }]
-    : []
+  const customOpt = !allPresetSet.has(cur) ? [{ b: cur, label: `${cur} B (当前输入)` }] : []
 
-  return { gElem, gLine, gPageRow, customOpt }
+  return { gMeasured, gCustomDiscrete, gCustomRange, gElem, gLine, gPageRow, customOpt }
 })
 
 const synthPreviewModeList = computed(() => {
   const sp = synthPreviewSpec.value
   const mapByVal = new Map(sp.modeOptions.map((o) => [o.value, o]))
+  // 统计当前原语在实测中各访存模式的最高最坏减速倍数
+  const modePeakIf = new Map<string, number>()
+  for (const a of primMeasuredAnchors.value) {
+    if (a.sourceKind === 'SCHEME') continue
+    const prev = modePeakIf.get(a.accessMode) || 0
+    if (a.wcetSlowdown > prev) modePeakIf.set(a.accessMode, a.wcetSlowdown)
+  }
   const baseFour = [
     { value: 'write', fallback: 'WRITE (连续/跨步写入 · 置脏行)' },
     { value: 'read_write', fallback: 'RMW (读改写 · 双重端口+回写)' },
@@ -407,31 +740,83 @@ const synthPreviewModeList = computed(() => {
   return baseFour.map((item) => {
     const hit = mapByVal.get(item.value)
     const isRec = sp.modeDefault === item.value
+    const peak = modePeakIf.get(item.value)
     const rawLbl = hit ? hit.label.replace(/^★\s*/, '') : item.fallback
     return {
       value: item.value,
-      label: `${isRec ? '★ ' : ''}${rawLbl}`,
+      label: `${isRec ? '★ ' : ''}${rawLbl}${peak ? ` [🔥实测峰值 ${peak}×]` : ''}`,
     }
   })
 })
 
-const synthPreviewDutyPresets = computed(() => {
-  const base = [100, 95, 90, 80, 75, 67, 60, 50, 40, 33, 25, 15, 10, 5]
-  const cur = Math.max(1, Math.min(100, Math.round(synthPreviewDuty.value || 100)))
-  if (!base.includes(cur)) {
-    return [...base, cur].sort((a, b) => b - a)
+const synthPreviewDutyGroups = computed(() => {
+  const measuredMap = new Map<number, MeasuredParamAnchor>()
+  for (const a of primMeasuredAnchors.value) {
+    if (a.sourceKind === 'SCHEME') continue
+    const prev = measuredMap.get(a.dutyPct)
+    if (!prev || a.wcetSlowdown > prev.wcetSlowdown) measuredMap.set(a.dutyPct, a)
   }
-  return base
+  const gMeasured = Array.from(measuredMap.values())
+    .sort((a, b) => b.wcetSlowdown - a.wcetSlowdown)
+    .map((a) => ({ d: a.dutyPct, label: `${a.dutyPct}% (🔥实测 ${a.wcetSlowdown}×)` }))
+
+  const gCustomDiscrete = getAxisCustomDiscrete('duty').map((d) => ({ d, label: `★ ${d}% (自定义取值)` }))
+  const gCustomRange = getAxisCustomRangeSeq('duty').map((d) => ({ d, label: `${d}% (自定义范围)` }))
+  const gBuiltin = primCustomSpace.value.hideBuiltinPresets
+    ? []
+    : [100, 95, 90, 80, 75, 67, 60, 50, 40, 33, 25, 15, 10, 5].map((d) => ({
+        d,
+        label: `${d}%${d === synthPreviewSpec.value.dutyDefault ? ' ★推荐' : ''}`,
+      }))
+
+  const known = new Set([
+    ...gMeasured.map((x) => x.d),
+    ...gCustomDiscrete.map((x) => x.d),
+    ...gCustomRange.map((x) => x.d),
+    ...gBuiltin.map((x) => x.d),
+  ])
+  const cur = Math.max(1, Math.min(100, Math.round(synthPreviewDuty.value || 100)))
+  const customOpt = !known.has(cur) ? [{ d: cur, label: `${cur}% (当前输入)` }] : []
+  return { gMeasured, gCustomDiscrete, gCustomRange, gBuiltin, customOpt }
 })
 
-const synthPreviewIterPresets = computed(() => {
-  const base = [1, 2, 4, 8, 16, 32, 64, 128, 256]
+const synthPreviewIterGroups = computed(() => {
+  const gCustomDiscrete = getAxisCustomDiscrete('iters').map((it) => ({ it, label: `★ ${it} 轮 (自定义取值)` }))
+  const gCustomRange = getAxisCustomRangeSeq('iters').map((it) => ({ it, label: `${it} 轮 (自定义范围)` }))
+  const gBuiltin = primCustomSpace.value.hideBuiltinPresets
+    ? []
+    : [1, 2, 4, 8, 16, 32, 64, 128, 256].map((it) => ({
+        it,
+        label: `${it} 轮${it === 4 ? ' ★推荐' : ''}`,
+      }))
+  const known = new Set([
+    ...gCustomDiscrete.map((x) => x.it),
+    ...gCustomRange.map((x) => x.it),
+    ...gBuiltin.map((x) => x.it),
+  ])
   const cur = Math.max(1, Math.min(500, Math.round(synthPreviewIters.value || 4)))
-  if (!base.includes(cur)) {
-    return [...base, cur].sort((a, b) => a - b)
-  }
-  return base
+  const customOpt = !known.has(cur) ? [{ it: cur, label: `${cur} 轮 (当前输入)` }] : []
+  return { gCustomDiscrete, gCustomRange, gBuiltin, customOpt }
 })
+
+const activeProgMeasuredWorst = computed<MeasuredParamAnchor | null>(() => {
+  const prog = activeCodeLibProg.value
+  if (!prog) return null
+  const shortName = prog.name.split(' ')[0]
+  const hits = allMeasuredAnchors.value.filter(
+    (a) =>
+      a.sourceKind !== 'SCHEME' &&
+      (a.victimKey === prog.key ||
+        a.victimKey === prog.key.replace('builtin:', '') ||
+        (shortName && a.victimName.includes(shortName))),
+  )
+  return hits[0] || null
+})
+
+function inspectMeasuredWorstInSynthLib(anchor: MeasuredParamAnchor) {
+  codeLibSection.value = 'synth_lib'
+  applyMeasuredAnchorToPreview(anchor)
+}
 
 const synthPreviewIsModified = computed(() => {
   const sp = synthPreviewSpec.value
@@ -4637,6 +5022,7 @@ async function initStudioBoardAndCatalog() {
 }
 
 async function loadRuns() {
+  refreshMeasuredParamAnchors()
   try {
     const res = await contentionApi.listRuns(selectedBoardId.value || undefined)
     runs.value = res.data
@@ -6729,6 +7115,29 @@ function exportSelectedCsv() {
                 </span>
               </div>
 
+              <!-- 该程序在当前开发板上测得的最坏干扰锚点联动（一键跳至原语库查看触发最坏减速的干扰代码） -->
+              <div v-if="activeProgMeasuredWorst" class="clp-worst-link-strip">
+                <span>
+                  🔥 <strong>{{ activeProgMeasuredWorst.sourceBadge }}最坏干扰参数</strong>：最大减速
+                  <code>{{ activeProgMeasuredWorst.wcetSlowdown }}×</code>
+                  <template v-if="activeProgMeasuredWorst.hwmMs > 0">
+                    (T<sub>max</sub>={{ activeProgMeasuredWorst.hwmMs }}ms · 净增 +{{ activeProgMeasuredWorst.netPct }}%)
+                  </template>
+                  — 干扰源
+                  <code>
+                    {{ atlasPrimList.find((x) => x.key === activeProgMeasuredWorst?.primitive)?.label || activeProgMeasuredWorst.primitive }}
+                    ({{ activeProgMeasuredWorst.workingSetKb }}KiB / +{{ activeProgMeasuredWorst.strideBytes }}B / {{ activeProgMeasuredWorst.accessMode }} / {{ activeProgMeasuredWorst.dutyPct }}%)
+                  </code>
+                </span>
+                <button
+                  type="button"
+                  class="sl-link-btn"
+                  @click="inspectMeasuredWorstInSynthLib(activeProgMeasuredWorst)"
+                >
+                  在原语库预览该最坏干扰代码 →
+                </button>
+              </div>
+
               <div v-if="codeLibShowRawSource" style="margin-bottom: 10px">
                 <HighlightedCodePane
                   :code="activeCodeLibProg.c_code"
@@ -6778,9 +7187,18 @@ function exportSelectedCsv() {
 
             <div class="clp-synth-params">
               <div class="csp-top-row">
-                <span class="csp-lbl">原语代码参数预览（支持预设快选或自由输入任意数值）：</span>
+                <span class="csp-lbl">原语代码参数预览（支持实测极值回填 · 自定义范围 · 自定义取值）：</span>
                 <span class="csp-live-pill mono">{{ synthPreviewLiveSummary }}</span>
                 <div class="csp-act-group">
+                  <button
+                    type="button"
+                    class="csp-act-btn custom-toggle"
+                    :class="{ active: showSynthCustomDrawer || activeCustomRuleCount > 0 }"
+                    title="自定义每个参数的取值范围 [Min~Max, 步进/等比/均分]、添加任意离散取值，或隐藏内置写死档位"
+                    @click="showSynthCustomDrawer = !showSynthCustomDrawer"
+                  >
+                    ⚙ 自定义范围/取值<template v-if="activeCustomRuleCount > 0"> ({{ activeCustomRuleCount }})</template>
+                  </button>
                   <button
                     v-if="synthPreviewIsModified"
                     type="button"
@@ -6788,7 +7206,7 @@ function exportSelectedCsv() {
                     :title="synthPreviewSpec.recMultilineTip"
                     @click="resetSynthPreviewRecommended"
                   >
-                    ★ 恢复推荐值
+                    ★ 恢复推荐
                   </button>
                   <button
                     type="button"
@@ -6801,85 +7219,401 @@ function exportSelectedCsv() {
                 </div>
               </div>
 
+              <!-- 实板测量最坏干扰 / 极值点 / 自定义快照 一键载入条 -->
+              <div class="csp-measured-row">
+                <span class="cmr-title">参数来源快选：</span>
+
+                <button
+                  v-if="primWorstAnchor"
+                  type="button"
+                  class="cmr-chip worst"
+                  :title="primWorstAnchor.detailTip"
+                  @click="applyMeasuredAnchorToPreview(primWorstAnchor)"
+                >
+                  🔥 当前原语最坏实测 ({{ primWorstAnchor.wcetSlowdown }}× · {{ primWorstAnchor.workingSetKb }}K/+{{ primWorstAnchor.strideBytes }}B)
+                </button>
+
+                <button
+                  v-if="primHighJitterAnchor"
+                  type="button"
+                  class="cmr-chip jitter"
+                  :title="primHighJitterAnchor.detailTip"
+                  @click="applyMeasuredAnchorToPreview(primHighJitterAnchor)"
+                >
+                  📊 高抖动拐点 (CV {{ primHighJitterAnchor.cvPct }}% · {{ primHighJitterAnchor.workingSetKb }}K/+{{ primHighJitterAnchor.strideBytes }}B)
+                </button>
+
+                <button
+                  v-if="primMildBaselineAnchor"
+                  type="button"
+                  class="cmr-chip mild"
+                  :title="primMildBaselineAnchor.detailTip"
+                  @click="applyMeasuredAnchorToPreview(primMildBaselineAnchor)"
+                >
+                  🟢 最低干扰对照 ({{ primMildBaselineAnchor.wcetSlowdown }}× · {{ primMildBaselineAnchor.workingSetKb }}K/+{{ primMildBaselineAnchor.strideBytes }}B)
+                </button>
+
+                <select
+                  class="cmr-sel"
+                  :value="selectedMeasuredAnchorUid"
+                  @change="onSelectMeasuredAnchorDropdown(($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="">
+                    从实测最坏干扰 / 方案库 / 自定义快照载入 ({{ allMeasuredAnchors.length + primCustomSpace.snapshots.length }} 项)...
+                  </option>
+                  <optgroup v-if="primMeasuredAnchors.filter((x) => x.sourceKind !== 'SCHEME').length" label="🔥 当前原语 · 实测干扰记录 (按最坏减速降序)">
+                    <option
+                      v-for="ma in primMeasuredAnchors.filter((x) => x.sourceKind !== 'SCHEME').slice(0, 12)"
+                      :key="ma.uid"
+                      :value="ma.uid"
+                    >
+                      [{{ ma.sourceBadge }} {{ ma.wcetSlowdown }}×] {{ ma.workingSetKb }}KiB / +{{ ma.strideBytes }}B / {{ ma.accessMode }} / {{ ma.dutyPct }}% ({{ ma.victimName }})
+                    </option>
+                  </optgroup>
+                  <optgroup v-if="globalWorstMeasuredAnchors.length" label="⚡ 全库跨原语 · 实测最坏干扰 Top-8 (自动切换对应原语)">
+                    <option
+                      v-for="(ga, gi) in globalWorstMeasuredAnchors"
+                      :key="'g-' + ga.uid"
+                      :value="ga.uid"
+                    >
+                      Top#{{ gi + 1 }} {{ ga.wcetSlowdown }}× · {{ atlasPrimList.find((x) => x.key === ga.primitive)?.label || ga.primitive }} ({{ ga.workingSetKb }}K/+{{ ga.strideBytes }}B/{{ ga.accessMode }}/{{ ga.dutyPct }}%)
+                    </option>
+                  </optgroup>
+                  <optgroup v-if="primCustomSpace.snapshots.length" label="★ 我的自定义参数组合快照">
+                    <option v-for="sn in primCustomSpace.snapshots" :key="sn.id" :value="`snap:${sn.id}`">
+                      ★ {{ sn.label }} ({{ sn.wsKb }}K / +{{ sn.strideB }}B / {{ sn.mode }} / {{ sn.dutyPct }}%)
+                    </option>
+                  </optgroup>
+                  <optgroup v-if="allMeasuredAnchors.filter((x) => x.sourceKind === 'SCHEME').length" label="📁 已保存自定义测试方案">
+                    <option
+                      v-for="sc in allMeasuredAnchors.filter((x) => x.sourceKind === 'SCHEME')"
+                      :key="sc.uid"
+                      :value="sc.uid"
+                    >
+                      {{ sc.configLabel }} ({{ sc.primitive }} · {{ sc.workingSetKb }}K/+{{ sc.strideBytes }}B)
+                    </option>
+                  </optgroup>
+                </select>
+
+                <button
+                  type="button"
+                  class="cmr-icon-btn"
+                  :disabled="loadingMeasuredAnchors"
+                  title="重新从后端实验台账同步最新单测、批量扫描与最坏干扰搜索结果"
+                  @click="refreshMeasuredParamAnchors"
+                >
+                  {{ loadingMeasuredAnchors ? '...' : '↻' }}
+                </button>
+
+                <button
+                  type="button"
+                  class="cmr-link-btn"
+                  title="前往最坏干扰搜索模块在开发板上自动寻优最大减速参数"
+                  @click="studioTab = 'autotune'"
+                >
+                  去搜索最坏干扰 →
+                </button>
+              </div>
+
+              <!-- 用户保存的自定义参数组合快照快捷胶囊 -->
+              <div v-if="primCustomSpace.snapshots.length > 0" class="csp-snap-strip">
+                <span class="cmr-title">自定义快照：</span>
+                <span
+                  v-for="sn in primCustomSpace.snapshots"
+                  :key="sn.id"
+                  class="csp-snap-pill"
+                  :title="`${sn.primitive} · ${sn.wsKb} KiB / +${sn.strideB} B / ${sn.mode} / ${sn.dutyPct}% / ${sn.iters}轮`"
+                >
+                  <button type="button" class="ssp-main" @click="applySavedSynthSnapshot(sn)">
+                    ★ {{ sn.label }}
+                  </button>
+                  <button type="button" class="ssp-del" title="删除此快照" @click="removeSavedSynthSnapshot(sn.id)">×</button>
+                </span>
+              </div>
+
+              <!-- 按需展开：自定义范围 [Min~Max + 等差/等比/均分] 与自定义离散取值编辑器 -->
+              <div v-if="showSynthCustomDrawer" class="csp-custom-drawer">
+                <div class="scd-header">
+                  <strong>自定义参数范围与自定义离散取值（脱离固定预设限制 · 自动保存至本地）</strong>
+                  <div class="scd-toggles">
+                    <label class="scd-chk" title="勾选后下拉框仅展示你的「自定义取值」「自定义范围序列」与「实板测量极值」，彻底隐藏系统内置默认档位">
+                      <input v-model="primCustomSpace.hideBuiltinPresets" type="checkbox" />
+                      <span>仅显示自定义与实测项（隐藏内置写死档位）</span>
+                    </label>
+                    <label class="scd-chk">
+                      <input v-model="primCustomSpace.includeRefBaselines" type="checkbox" />
+                      <span>含板卡参考基线</span>
+                    </label>
+                    <button type="button" class="scd-close-btn" @click="showSynthCustomDrawer = false">收起 ▴</button>
+                  </div>
+                </div>
+
+                <div class="scd-axis-list">
+                  <div
+                    v-for="axMeta in ([
+                      { key: 'ws', title: '工作集容量', unit: 'KiB', ph: '如: 48, 96, 384, 768, 1536 或 128..2048:+128' },
+                      { key: 'stride', title: '访问步长', unit: 'B', ph: '如: 3, 12, 24, 48, 72, 320 或 4..1024:*2' },
+                      { key: 'duty', title: '注入占空比', unit: '%', ph: '如: 12, 28, 45, 62, 88 或 10..100:+15' },
+                      { key: 'iters', title: '外层循环轮数', unit: '轮', ph: '如: 3, 5, 10, 20, 50 或 2..64:*2' },
+                    ] as Array<{ key: SynthParamFieldKey; title: string; unit: string; ph: string }>)"
+                    :key="axMeta.key"
+                    class="scd-axis-row"
+                  >
+                    <label class="scd-chk axis-name">
+                      <input v-model="primCustomSpace.axes[axMeta.key].rangeEnabled" type="checkbox" />
+                      <strong>{{ axMeta.title }} ({{ axMeta.unit }})</strong>
+                    </label>
+
+                    <div class="scd-range-inputs">
+                      <span class="scd-sub">自定义范围</span>
+                      <input
+                        v-model.number="primCustomSpace.axes[axMeta.key].min"
+                        type="number"
+                        class="scd-num"
+                        title="自定义范围起点 Min"
+                      />
+                      <span>~</span>
+                      <input
+                        v-model.number="primCustomSpace.axes[axMeta.key].max"
+                        type="number"
+                        class="scd-num"
+                        title="自定义范围终点 Max"
+                      />
+                      <select v-model="primCustomSpace.axes[axMeta.key].mode" class="scd-sel">
+                        <option value="linear">等差 +步长</option>
+                        <option value="geom">等比 ×倍率</option>
+                        <option value="linspace">均分 N 档</option>
+                      </select>
+                      <input
+                        v-if="primCustomSpace.axes[axMeta.key].mode === 'linear'"
+                        v-model.number="primCustomSpace.axes[axMeta.key].step"
+                        type="number"
+                        min="1"
+                        class="scd-num sm"
+                        title="等差步长"
+                      />
+                      <input
+                        v-else-if="primCustomSpace.axes[axMeta.key].mode === 'geom'"
+                        v-model.number="primCustomSpace.axes[axMeta.key].ratio"
+                        type="number"
+                        min="1.1"
+                        step="0.5"
+                        class="scd-num sm"
+                        title="等比递增倍率（如 2 表示每次 ×2）"
+                      />
+                      <input
+                        v-else
+                        v-model.number="primCustomSpace.axes[axMeta.key].count"
+                        type="number"
+                        min="2"
+                        max="64"
+                        class="scd-num sm"
+                        title="均分档位数"
+                      />
+                    </div>
+
+                    <div class="scd-discrete-inputs">
+                      <span class="scd-sub">自定义取值</span>
+                      <input
+                        v-model="primCustomSpace.axes[axMeta.key].customValuesText"
+                        type="text"
+                        class="scd-txt mono"
+                        :placeholder="axMeta.ph"
+                      />
+                      <button
+                        v-if="primCustomSpace.axes[axMeta.key].customValuesText"
+                        type="button"
+                        class="scd-mini-btn"
+                        @click="primCustomSpace.axes[axMeta.key].customValuesText = ''"
+                      >
+                        清空
+                      </button>
+                      <button
+                        v-if="axMeta.key !== 'iters'"
+                        type="button"
+                        class="scd-mini-btn accent"
+                        title="按此项设定的自定义范围与自定义取值一键生成多组配置送入「批量干扰测试」"
+                        @click="enqueueCustomAxisSweepToBatch(axMeta.key)"
+                      >
+                        批量扫此项 →
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="scd-footer">
+                  <div class="scd-snap-maker">
+                    <span>保存当前五维参数组合为快捷快照：</span>
+                    <input
+                      v-model="synthSnapshotNameDraft"
+                      type="text"
+                      class="scd-txt"
+                      placeholder="可选快照名（如：树莓派跨行最坏点 / L1行内4B测试）"
+                      @keydown.enter.prevent="saveCurrentSynthSnapshot"
+                    />
+                    <button type="button" class="scd-mini-btn accent" @click="saveCurrentSynthSnapshot">
+                      + 保存组合快照
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               <div class="csp-controls-grid">
-                <label class="csp-field" :title="synthPreviewSpec.wsHoverTip">
-                  <span class="csp-f-title">工作集 <em>(4~65536 KiB)</em></span>
+                <div class="csp-field" :title="synthPreviewSpec.wsHoverTip">
+                  <span class="csp-f-title">
+                    工作集
+                    <em>({{ primCustomSpace.axes.ws.rangeEnabled ? `自定义 ${primCustomSpace.axes.ws.min}~${primCustomSpace.axes.ws.max}` : '4~65536' }} KiB)</em>
+                  </span>
                   <div class="csp-combo">
                     <select v-model.number="synthPreviewWsKb" class="clp-sel mono">
-                      <optgroup v-if="synthPreviewWsGroups.customOpt.length" label="当前自定义值">
+                      <optgroup v-if="synthPreviewWsGroups.customOpt.length" label="当前手输值">
                         <option v-for="o in synthPreviewWsGroups.customOpt" :key="'cws-' + o.kb" :value="o.kb">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup label="L1 / L2 私有缓存内小工作集">
+                      <optgroup v-if="synthPreviewWsGroups.gMeasured.length" label="🔥 实板测量的最坏/历史工作集">
+                        <option v-for="o in synthPreviewWsGroups.gMeasured" :key="'mws-' + o.kb" :value="o.kb">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewWsGroups.gCustomDiscrete.length" label="★ 我的自定义取值">
+                        <option v-for="o in synthPreviewWsGroups.gCustomDiscrete" :key="'dws-' + o.kb" :value="o.kb">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewWsGroups.gCustomRange.length" :label="`📐 自定义范围序列 (${primCustomSpace.axes.ws.min}~${primCustomSpace.axes.ws.max} KiB)`">
+                        <option v-for="o in synthPreviewWsGroups.gCustomRange" :key="'rws-' + o.kb" :value="o.kb">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewWsGroups.g1.length" label="L1 / L2 私有缓存内小工作集">
                         <option v-for="o in synthPreviewWsGroups.g1" :key="'ws1-' + o.kb" :value="o.kb">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup :label="`共享末级缓存临界区 (板端 LLC = ${boardLlcKb} KiB)`">
+                      <optgroup v-if="synthPreviewWsGroups.g2.length" :label="`共享末级缓存临界区 (板端 LLC = ${boardLlcKb} KiB)`">
                         <option v-for="o in synthPreviewWsGroups.g2" :key="'ws2-' + o.kb" :value="o.kb">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup label="超 LLC 容量 · 穿透主存 DRAM 区">
+                      <optgroup v-if="synthPreviewWsGroups.g3.length" label="超 LLC 容量 · 穿透主存 DRAM 区">
                         <option v-for="o in synthPreviewWsGroups.g3" :key="'ws3-' + o.kb" :value="o.kb">{{ o.label }}</option>
                       </optgroup>
                     </select>
                     <input
                       :value="synthPreviewWsKb"
                       type="number"
-                      min="4"
-                      max="65536"
-                      step="1"
+                      :min="primCustomSpace.axes.ws.rangeEnabled ? primCustomSpace.axes.ws.min : 4"
+                      :max="primCustomSpace.axes.ws.rangeEnabled ? primCustomSpace.axes.ws.max : 65536"
+                      :step="primCustomSpace.axes.ws.rangeEnabled && primCustomSpace.axes.ws.mode === 'linear' ? primCustomSpace.axes.ws.step : 1"
                       class="clp-num-inp mono"
-                      title="自由输入 4 ~ 65,536 KiB 任意工作集大小"
-                      @change="synthPreviewWsKb = Math.max(4, Math.min(65536, Math.round(Number(($event.target as HTMLInputElement).value) || boardLlcKb)))"
+                      title="自由输入任意工作集大小 (KiB)"
+                      @change="setSynthAxisValue('ws', Number(($event.target as HTMLInputElement).value) || boardLlcKb)"
                     />
+                    <button
+                      type="button"
+                      class="csp-pin-btn"
+                      title="将当前工作集数值收藏到「自定义取值」"
+                      @click="pinCurrentSynthValueToCustom('ws')"
+                    >
+                      +
+                    </button>
                     <small class="csp-unit">KiB</small>
                   </div>
-                </label>
+                  <div v-if="primCustomSpace.axes.ws.rangeEnabled && synthPreviewWsGroups.gCustomRange.length > 1" class="csp-range-bar">
+                    <button type="button" @click="stepSynthAxisInCustomRange('ws', -1)">◀</button>
+                    <input
+                      type="range"
+                      :min="0"
+                      :max="synthPreviewWsGroups.gCustomRange.length - 1"
+                      :value="Math.max(0, synthPreviewWsGroups.gCustomRange.findIndex((x) => x.kb >= synthPreviewWsKb))"
+                      @input="setSynthAxisValue('ws', synthPreviewWsGroups.gCustomRange[Number(($event.target as HTMLInputElement).value)].kb)"
+                    />
+                    <button type="button" @click="stepSynthAxisInCustomRange('ws', 1)">▶</button>
+                  </div>
+                </div>
 
-                <label class="csp-field" :title="synthPreviewSpec.strideHoverTip">
-                  <span class="csp-f-title">访问步长 <em>(1~65536 B)</em></span>
+                <div class="csp-field" :title="synthPreviewSpec.strideHoverTip">
+                  <span class="csp-f-title">
+                    访问步长
+                    <em>({{ primCustomSpace.axes.stride.rangeEnabled ? `自定义 ${primCustomSpace.axes.stride.min}~${primCustomSpace.axes.stride.max}` : '1~65536' }} B)</em>
+                  </span>
                   <div class="csp-combo">
                     <select v-model.number="synthPreviewStrideB" class="clp-sel mono">
-                      <optgroup v-if="synthPreviewStrideGroups.customOpt.length" label="当前自定义步长">
+                      <optgroup v-if="synthPreviewStrideGroups.customOpt.length" label="当前手输步长">
                         <option v-for="o in synthPreviewStrideGroups.customOpt" :key="'cst-' + o.b" :value="o.b">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup label="缓存行内元素级 (<64B · 含行内局部复用)">
+                      <optgroup v-if="synthPreviewStrideGroups.gMeasured.length" label="🔥 实板测量的最坏/历史步长">
+                        <option v-for="o in synthPreviewStrideGroups.gMeasured" :key="'mst-' + o.b" :value="o.b">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewStrideGroups.gCustomDiscrete.length" label="★ 我的自定义取值">
+                        <option v-for="o in synthPreviewStrideGroups.gCustomDiscrete" :key="'dst-' + o.b" :value="o.b">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewStrideGroups.gCustomRange.length" :label="`📐 自定义范围序列 (${primCustomSpace.axes.stride.min}~${primCustomSpace.axes.stride.max} B)`">
+                        <option v-for="o in synthPreviewStrideGroups.gCustomRange" :key="'rst-' + o.b" :value="o.b">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewStrideGroups.gElem.length" label="缓存行内元素级 (<64B · 含行内局部复用)">
                         <option v-for="o in synthPreviewStrideGroups.gElem" :key="'ste-' + o.b" :value="o.b">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup label="缓存行边界与反预取跨步 (64B ~ 2KiB)">
+                      <optgroup v-if="synthPreviewStrideGroups.gLine.length" label="缓存行边界与反预取跨步 (64B ~ 2KiB)">
                         <option v-for="o in synthPreviewStrideGroups.gLine" :key="'stl-' + o.b" :value="o.b">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup label="MMU 4KiB 物理页与 DRAM 同 Bank 跨行 (4KiB ~ 64KiB)">
+                      <optgroup v-if="synthPreviewStrideGroups.gPageRow.length" label="MMU 物理页与 DRAM 同 Bank 跨行 (4KiB ~ 64KiB)">
                         <option v-for="o in synthPreviewStrideGroups.gPageRow" :key="'stp-' + o.b" :value="o.b">{{ o.label }}</option>
                       </optgroup>
                     </select>
                     <input
                       :value="synthPreviewStrideB"
                       type="number"
-                      min="1"
-                      max="65536"
-                      step="1"
+                      :min="primCustomSpace.axes.stride.rangeEnabled ? primCustomSpace.axes.stride.min : 1"
+                      :max="primCustomSpace.axes.stride.rangeEnabled ? primCustomSpace.axes.stride.max : 65536"
+                      :step="primCustomSpace.axes.stride.rangeEnabled && primCustomSpace.axes.stride.mode === 'linear' ? primCustomSpace.axes.stride.step : 1"
                       class="clp-num-inp mono"
-                      title="自由输入 1 ~ 65,536 B 任意字节步长（如 1/4/8B 元素步进、64B 缓存行、72B 非对齐步进、4096B 页步进等）"
-                      @change="synthPreviewStrideB = Math.max(1, Math.min(65536, Math.round(Number(($event.target as HTMLInputElement).value) || 64)))"
+                      title="自由输入任意字节步长 (B)"
+                      @change="setSynthAxisValue('stride', Number(($event.target as HTMLInputElement).value) || 64)"
                     />
+                    <button
+                      type="button"
+                      class="csp-pin-btn"
+                      title="将当前步长数值收藏到「自定义取值」"
+                      @click="pinCurrentSynthValueToCustom('stride')"
+                    >
+                      +
+                    </button>
                     <small class="csp-unit">B</small>
                   </div>
-                </label>
+                  <div v-if="primCustomSpace.axes.stride.rangeEnabled && synthPreviewStrideGroups.gCustomRange.length > 1" class="csp-range-bar">
+                    <button type="button" @click="stepSynthAxisInCustomRange('stride', -1)">◀</button>
+                    <input
+                      type="range"
+                      :min="0"
+                      :max="synthPreviewStrideGroups.gCustomRange.length - 1"
+                      :value="Math.max(0, synthPreviewStrideGroups.gCustomRange.findIndex((x) => x.b >= synthPreviewStrideB))"
+                      @input="setSynthAxisValue('stride', synthPreviewStrideGroups.gCustomRange[Number(($event.target as HTMLInputElement).value)].b)"
+                    />
+                    <button type="button" @click="stepSynthAxisInCustomRange('stride', 1)">▶</button>
+                  </div>
+                </div>
 
-                <label class="csp-field" :title="synthPreviewSpec.modeHoverTip">
+                <div class="csp-field" :title="synthPreviewSpec.modeHoverTip">
                   <span class="csp-f-title">访存方式 / 指令序列</span>
                   <select v-model="synthPreviewMode" class="clp-sel">
                     <option v-for="mo in synthPreviewModeList" :key="mo.value" :value="mo.value">
                       {{ mo.label }}
                     </option>
                   </select>
-                </label>
+                </div>
 
-                <label class="csp-field compact" :title="synthPreviewSpec.dutyHoverTip">
-                  <span class="csp-f-title">注入占空比 <em>(1~100%)</em></span>
+                <div class="csp-field compact" :title="synthPreviewSpec.dutyHoverTip">
+                  <span class="csp-f-title">
+                    注入占空比
+                    <em>({{ primCustomSpace.axes.duty.rangeEnabled ? `${primCustomSpace.axes.duty.min}~${primCustomSpace.axes.duty.max}` : '1~100' }}%)</em>
+                  </span>
                   <div class="csp-combo">
                     <select v-model.number="synthPreviewDuty" class="clp-sel mono">
-                      <option v-for="dp in synthPreviewDutyPresets" :key="'dp-' + dp" :value="dp">
-                        {{ dp }}%{{ dp === synthPreviewSpec.dutyDefault ? ' ★' : '' }}
-                      </option>
+                      <optgroup v-if="synthPreviewDutyGroups.customOpt.length" label="当前手输">
+                        <option v-for="o in synthPreviewDutyGroups.customOpt" :key="'cd0-' + o.d" :value="o.d">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewDutyGroups.gMeasured.length" label="🔥 实板测量占空比">
+                        <option v-for="o in synthPreviewDutyGroups.gMeasured" :key="'md-' + o.d" :value="o.d">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewDutyGroups.gCustomDiscrete.length" label="★ 自定义取值">
+                        <option v-for="o in synthPreviewDutyGroups.gCustomDiscrete" :key="'dd-' + o.d" :value="o.d">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewDutyGroups.gCustomRange.length" label="📐 自定义范围">
+                        <option v-for="o in synthPreviewDutyGroups.gCustomRange" :key="'rd-' + o.d" :value="o.d">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewDutyGroups.gBuiltin.length" label="参考占空比">
+                        <option v-for="o in synthPreviewDutyGroups.gBuiltin" :key="'bd-' + o.d" :value="o.d">{{ o.label }}</option>
+                      </optgroup>
                     </select>
                     <input
                       :value="synthPreviewDuty"
@@ -6889,19 +7623,49 @@ function exportSelectedCsv() {
                       step="1"
                       class="clp-num-inp mono narrow"
                       title="自由输入 1% ~ 100% 占空比"
-                      @change="synthPreviewDuty = Math.max(1, Math.min(100, Math.round(Number(($event.target as HTMLInputElement).value) || 100)))"
+                      @change="setSynthAxisValue('duty', Number(($event.target as HTMLInputElement).value) || 100)"
                     />
-                    <small class="csp-unit">%</small>
+                    <button
+                      type="button"
+                      class="csp-pin-btn"
+                      title="收藏当前占空比到「自定义取值」"
+                      @click="pinCurrentSynthValueToCustom('duty')"
+                    >
+                      +
+                    </button>
                   </div>
-                </label>
+                  <div v-if="primCustomSpace.axes.duty.rangeEnabled && synthPreviewDutyGroups.gCustomRange.length > 1" class="csp-range-bar">
+                    <button type="button" @click="stepSynthAxisInCustomRange('duty', -1)">◀</button>
+                    <input
+                      type="range"
+                      :min="0"
+                      :max="synthPreviewDutyGroups.gCustomRange.length - 1"
+                      :value="Math.max(0, synthPreviewDutyGroups.gCustomRange.findIndex((x) => x.d >= synthPreviewDuty))"
+                      @input="setSynthAxisValue('duty', synthPreviewDutyGroups.gCustomRange[Number(($event.target as HTMLInputElement).value)].d)"
+                    />
+                    <button type="button" @click="stepSynthAxisInCustomRange('duty', 1)">▶</button>
+                  </div>
+                </div>
 
-                <label class="csp-field compact" title="外层重复扫掠轮数（联动更新控制流图外层循环回边 δ₁ 倍率）">
-                  <span class="csp-f-title">外层轮数 <em>(1~500)</em></span>
+                <div class="csp-field compact" title="外层重复扫掠轮数（联动更新控制流图外层循环回边 δ₁ 倍率）">
+                  <span class="csp-f-title">
+                    外层轮数
+                    <em>({{ primCustomSpace.axes.iters.rangeEnabled ? `${primCustomSpace.axes.iters.min}~${primCustomSpace.axes.iters.max}` : '1~500' }})</em>
+                  </span>
                   <div class="csp-combo">
                     <select v-model.number="synthPreviewIters" class="clp-sel mono">
-                      <option v-for="it in synthPreviewIterPresets" :key="'it-' + it" :value="it">
-                        {{ it }} 轮{{ it === 4 ? ' ★' : '' }}
-                      </option>
+                      <optgroup v-if="synthPreviewIterGroups.customOpt.length" label="当前手输">
+                        <option v-for="o in synthPreviewIterGroups.customOpt" :key="'ci0-' + o.it" :value="o.it">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewIterGroups.gCustomDiscrete.length" label="★ 自定义取值">
+                        <option v-for="o in synthPreviewIterGroups.gCustomDiscrete" :key="'di-' + o.it" :value="o.it">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewIterGroups.gCustomRange.length" label="📐 自定义范围">
+                        <option v-for="o in synthPreviewIterGroups.gCustomRange" :key="'ri-' + o.it" :value="o.it">{{ o.label }}</option>
+                      </optgroup>
+                      <optgroup v-if="synthPreviewIterGroups.gBuiltin.length" label="参考轮数">
+                        <option v-for="o in synthPreviewIterGroups.gBuiltin" :key="'bi-' + o.it" :value="o.it">{{ o.label }}</option>
+                      </optgroup>
                     </select>
                     <input
                       :value="synthPreviewIters"
@@ -6910,11 +7674,30 @@ function exportSelectedCsv() {
                       max="500"
                       step="1"
                       class="clp-num-inp mono narrow"
-                      title="自由输入 1 ~ 500 轮外层循环迭代次数"
-                      @change="synthPreviewIters = Math.max(1, Math.min(500, Math.round(Number(($event.target as HTMLInputElement).value) || 4)))"
+                      title="自由输入外层循环迭代次数"
+                      @change="setSynthAxisValue('iters', Number(($event.target as HTMLInputElement).value) || 4)"
                     />
+                    <button
+                      type="button"
+                      class="csp-pin-btn"
+                      title="收藏当前轮数到「自定义取值」"
+                      @click="pinCurrentSynthValueToCustom('iters')"
+                    >
+                      +
+                    </button>
                   </div>
-                </label>
+                  <div v-if="primCustomSpace.axes.iters.rangeEnabled && synthPreviewIterGroups.gCustomRange.length > 1" class="csp-range-bar">
+                    <button type="button" @click="stepSynthAxisInCustomRange('iters', -1)">◀</button>
+                    <input
+                      type="range"
+                      :min="0"
+                      :max="synthPreviewIterGroups.gCustomRange.length - 1"
+                      :value="Math.max(0, synthPreviewIterGroups.gCustomRange.findIndex((x) => x.it >= synthPreviewIters))"
+                      @input="setSynthAxisValue('iters', synthPreviewIterGroups.gCustomRange[Number(($event.target as HTMLInputElement).value)].it)"
+                    />
+                    <button type="button" @click="stepSynthAxisInCustomRange('iters', 1)">▶</button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -11224,6 +12007,322 @@ function exportSelectedCsv() {
   font-family: 'Consolas', monospace;
   font-weight: 700;
   color: #0f3d32;
+}
+
+.clp-worst-link-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  background: #fdf6f3;
+  border: 1px solid #e6c6bb;
+  border-left: 3px solid #b85c44;
+  border-radius: 3px;
+  font-size: 11.5px;
+  color: #3f241c;
+}
+.clp-worst-link-strip code {
+  font-family: 'Consolas', monospace;
+  font-weight: 700;
+  background: #f9ebe6;
+  padding: 1px 5px;
+  border-radius: 2px;
+  color: #8f3722;
+}
+
+.csp-act-btn.custom-toggle.active {
+  background: #e7f1ee;
+  border-color: var(--rvs-accent, #1e6f5c);
+  color: var(--rvs-accent, #1e6f5c);
+}
+
+.csp-measured-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 8px;
+  background: #ffffff;
+  border: 1px solid #dfe7ef;
+  border-radius: 3px;
+}
+
+.cmr-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.cmr-chip {
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 3px;
+  cursor: pointer;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e293b;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.cmr-chip.worst {
+  background: #fdf2ee;
+  border-color: #e4b6a8;
+  color: #963923;
+}
+.cmr-chip.worst:hover {
+  background: #fae4dc;
+}
+.cmr-chip.jitter {
+  background: #fbf5e8;
+  border-color: #dec99b;
+  color: #7c581e;
+}
+.cmr-chip.mild {
+  background: #ecf6f2;
+  border-color: #b7d9cb;
+  color: #1f5e4b;
+}
+
+.cmr-sel {
+  flex: 1 1 250px;
+  min-width: 190px;
+  max-width: 440px;
+  padding: 3px 7px;
+  font-size: 11.2px;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  background: #f8fafc;
+  color: #1e293b;
+}
+
+.cmr-icon-btn {
+  padding: 2px 7px;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cmr-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--rvs-accent, #1e6f5c);
+  font-size: 11.2px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cmr-link-btn:hover {
+  text-decoration: underline;
+}
+
+.csp-snap-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.csp-snap-pill {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #bdd4cb;
+  background: #eef6f3;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.csp-snap-pill .ssp-main {
+  border: none;
+  background: transparent;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #164e3f;
+  cursor: pointer;
+}
+.csp-snap-pill .ssp-del {
+  border: none;
+  border-left: 1px solid #bdd4cb;
+  background: transparent;
+  padding: 2px 5px;
+  font-size: 11px;
+  color: #64748b;
+  cursor: pointer;
+}
+.csp-snap-pill .ssp-del:hover {
+  background: #f8e4e0;
+  color: #991b1b;
+}
+
+.csp-custom-drawer {
+  background: #ffffff;
+  border: 1px solid #c6d5e2;
+  border-radius: 4px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.scd-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.6px;
+  color: #0f172a;
+}
+.scd-toggles {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.scd-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.2px;
+  color: #334155;
+  cursor: pointer;
+}
+.scd-chk.axis-name {
+  min-width: 126px;
+}
+.scd-close-btn {
+  padding: 2px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  background: #f8fafc;
+  font-size: 11px;
+  cursor: pointer;
+}
+.scd-axis-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.scd-axis-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 3px;
+}
+.scd-sub {
+  font-size: 10.6px;
+  font-weight: 700;
+  color: #64748b;
+}
+.scd-range-inputs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.scd-num {
+  width: 68px;
+  padding: 3px 5px;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  font-family: 'Consolas', monospace;
+  font-size: 11.2px;
+}
+.scd-num.sm {
+  width: 52px;
+}
+.scd-sel {
+  padding: 3px 5px;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  font-size: 11px;
+  background: #ffffff;
+}
+.scd-discrete-inputs {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 260px;
+}
+.scd-txt {
+  flex: 1 1 180px;
+  padding: 3px 7px;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  font-size: 11.2px;
+}
+.scd-mini-btn {
+  padding: 3px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.scd-mini-btn.accent {
+  background: #eaf4f0;
+  border-color: #a9cfc0;
+  color: var(--rvs-accent, #1e6f5c);
+}
+.scd-mini-btn.accent:hover {
+  background: var(--rvs-accent, #1e6f5c);
+  color: #ffffff;
+}
+.scd-footer {
+  padding-top: 5px;
+  border-top: 1px dashed #dce4ec;
+}
+.scd-snap-maker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.2px;
+  color: #334155;
+}
+.csp-pin-btn {
+  padding: 3px 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  background: #ffffff;
+  color: var(--rvs-accent, #1e6f5c);
+  font-weight: 800;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.csp-pin-btn:hover {
+  background: var(--rvs-accent, #1e6f5c);
+  color: #ffffff;
+}
+.csp-range-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+.csp-range-bar button {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.csp-range-bar input[type='range'] {
+  flex: 1;
+  height: 4px;
+  accent-color: var(--rvs-accent, #1e6f5c);
 }
 
 .clp-synth-params {

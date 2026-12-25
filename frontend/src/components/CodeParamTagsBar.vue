@@ -1,11 +1,20 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   buildDefaultTagValues,
   parseCodeParamTags,
   TAG_SNIPPET_PRESETS,
   type CodeParamTag,
 } from '../utils/codeParamTags'
+import {
+  appendSingleValueToCustomText,
+  generateRangeValues,
+  loadTagCustomOverrides,
+  parseCustomDiscreteValues,
+  saveTagCustomOverrides,
+  type RangeGenMode,
+  type TagCustomOverride,
+} from '../utils/customParamSpace'
 
 const props = withDefaults(
   defineProps<{
@@ -68,13 +77,117 @@ function updateField(tag: CodeParamTag, raw: string) {
   emit('update:modelValue', next)
 }
 
+const showCustomConfig = ref(false)
+const tagOverrides = ref<Record<string, TagCustomOverride>>(loadTagCustomOverrides())
+
+watch(
+  tagOverrides,
+  (val) => {
+    saveTagCustomOverrides(val)
+  },
+  { deep: true },
+)
+
+function isCustomizableNumericTag(t: CodeParamTag): boolean {
+  return t.kind === 'int' || t.kind === 'float' || isNumericEnumTag(t)
+}
+
+function ensureTagOverride(t: CodeParamTag): TagCustomOverride {
+  const existing = tagOverrides.value[t.name]
+  if (existing) return existing
+  const nums =
+    t.kind === 'enum'
+      ? (t.options || []).map((o) => Number(o)).filter((n) => Number.isFinite(n))
+      : []
+  const defMin = t.kind === 'enum' ? (nums[0] ?? 1) : Number(t.min ?? 1)
+  const defMax = t.kind === 'enum' ? (nums[nums.length - 1] ?? defMin * 4) : Number(t.max ?? defMin * 4)
+  const created: TagCustomOverride = {
+    enabled: false,
+    min: defMin,
+    max: Math.max(defMin, defMax),
+    mode: t.kind === 'enum' ? 'geom' : 'linear',
+    step: Number(t.step ?? 1) || 1,
+    ratio: 2,
+    count: 8,
+    customValuesText: '',
+    hideOriginalOptions: false,
+  }
+  tagOverrides.value[t.name] = created
+  return created
+}
+
+const activeCustomTagCount = computed(() =>
+  tags.value.filter((t) => {
+    const ov = tagOverrides.value[t.name]
+    return Boolean(ov && (ov.enabled || ov.customValuesText.trim()))
+  }).length,
+)
+
+function getTagCustomDiscreteList(t: CodeParamTag): number[] {
+  const ov = tagOverrides.value[t.name]
+  if (!ov || !ov.customValuesText.trim()) return []
+  return parseCustomDiscreteValues(ov.customValuesText, -1e9, 1e9, t.kind === 'float')
+}
+
+function getTagCustomRangeList(t: CodeParamTag): number[] {
+  const ov = tagOverrides.value[t.name]
+  if (!ov || !ov.enabled) return []
+  return generateRangeValues(
+    {
+      min: ov.min,
+      max: ov.max,
+      mode: ov.mode,
+      step: ov.step,
+      ratio: ov.ratio,
+      count: ov.count,
+    },
+    -1e9,
+    1e9,
+    t.kind === 'float',
+  )
+}
+
+function pinCurrentTagValueToCustom(t: CodeParamTag) {
+  const ov = ensureTagOverride(t)
+  const cur = Number(effectiveValues.value[t.name] ?? t.defaultVal)
+  if (!Number.isFinite(cur)) return
+  ov.customValuesText = appendSingleValueToCustomText(
+    ov.customValuesText,
+    cur,
+    -1e9,
+    1e9,
+    t.kind === 'float',
+  )
+}
+
+function stepTagInCustomRange(t: CodeParamTag, dir: -1 | 1) {
+  const seq = getTagCustomRangeList(t)
+  if (!seq.length) return
+  const cur = Number(effectiveValues.value[t.name] ?? t.defaultVal)
+  let idx = seq.findIndex((v) => v >= cur)
+  if (idx === -1) idx = seq.length - 1
+  const nextIdx = Math.max(0, Math.min(seq.length - 1, seq[idx] === cur ? idx + dir : dir > 0 ? idx : Math.max(0, idx - 1)))
+  if (t.kind === 'enum') {
+    updateNumericEnumFreeInput(t, String(seq[nextIdx]))
+  } else {
+    updateField(t, String(seq[nextIdx]))
+  }
+}
+
 function clampField(tag: CodeParamTag) {
   if (tag.kind === 'enum') return
+  const ov = tagOverrides.value[tag.name]
   const next = { ...effectiveValues.value }
   let n = Number(next[tag.name])
   if (!Number.isFinite(n)) n = Number(tag.defaultVal)
-  if (tag.min !== undefined) n = Math.max(tag.min, n)
-  if (tag.max !== undefined) n = Math.min(tag.max, n)
+  const effMin = ov?.enabled ? ov.min : tag.min
+  const effMax = ov?.enabled ? ov.max : tag.max
+  // 若用户在自定义取值中显式保存了超出原默认范围的数值，则允许保留
+  const customSet = getTagCustomDiscreteList(tag)
+  if (!customSet.includes(n)) {
+    if (effMin !== undefined) n = Math.max(effMin, n)
+    if (effMax !== undefined) n = Math.min(effMax, n)
+  }
   next[tag.name] = tag.kind === 'int' ? Math.round(n) : Number(n.toFixed(4))
   emit('update:modelValue', next)
 }
@@ -216,6 +329,16 @@ function buildTagHoverTip(t: CodeParamTag): string {
           </button>
         </template>
         <button
+          v-if="tags.some(isCustomizableNumericTag)"
+          type="button"
+          class="cpt-snip-btn"
+          :class="{ active: showCustomConfig || activeCustomTagCount > 0 }"
+          title="自由设定每个 @param 宏的自定义范围 [Min~Max, 步长/倍率] 与自定义离散取值，不受源码默认范围写死限制"
+          @click="tags.filter(isCustomizableNumericTag).forEach(ensureTagOverride); showCustomConfig = !showCustomConfig"
+        >
+          ⚙ 自定义范围/取值<template v-if="activeCustomTagCount > 0"> ({{ activeCustomTagCount }})</template>
+        </button>
+        <button
           v-if="hasModifiedValues"
           type="button"
           class="cpt-reset-btn"
@@ -223,6 +346,92 @@ function buildTagHoverTip(t: CodeParamTag): string {
         >
           还原默认
         </button>
+      </div>
+    </div>
+
+    <!-- 按需展开的 @param 自定义范围与自定义取值配置抽屉 -->
+    <div v-if="showCustomConfig && tags.some(isCustomizableNumericTag)" class="cpt-custom-drawer">
+      <div class="ccd-head">
+        <strong>自定义 @param 范围与离散取值（自动持久化，突破源码写死上下界与固定枚举）</strong>
+        <button type="button" class="ccd-close" @click="showCustomConfig = false">收起 ▴</button>
+      </div>
+      <div class="ccd-rows">
+        <div
+          v-for="t in tags.filter(isCustomizableNumericTag)"
+          :key="'ov-' + t.name"
+          class="ccd-row"
+        >
+          <div class="ccd-macro">
+            <strong>{{ t.label }}</strong>
+            <code>{{ t.name }}</code>
+          </div>
+          <template v-if="tagOverrides[t.name]">
+            <label class="ccd-chk">
+              <input v-model="tagOverrides[t.name].enabled" type="checkbox" />
+              <span>自定义范围</span>
+            </label>
+            <div class="ccd-range-group">
+              <input
+                v-model.number="tagOverrides[t.name].min"
+                type="number"
+                class="ccd-num"
+                placeholder="起点"
+                title="自定义最小值 Min"
+              />
+              <span>~</span>
+              <input
+                v-model.number="tagOverrides[t.name].max"
+                type="number"
+                class="ccd-num"
+                placeholder="终点"
+                title="自定义最大值 Max"
+              />
+              <select v-model="tagOverrides[t.name].mode" class="ccd-sel">
+                <option value="linear">等差 +步长</option>
+                <option value="geom">等比 ×倍率</option>
+                <option value="linspace">均分 N 档</option>
+              </select>
+              <input
+                v-if="tagOverrides[t.name].mode === 'linear'"
+                v-model.number="tagOverrides[t.name].step"
+                type="number"
+                min="0.01"
+                class="ccd-num sm"
+                title="等差步进值"
+              />
+              <input
+                v-else-if="tagOverrides[t.name].mode === 'geom'"
+                v-model.number="tagOverrides[t.name].ratio"
+                type="number"
+                min="1.1"
+                step="0.5"
+                class="ccd-num sm"
+                title="等比倍率（如 2 表示 ×2 递增）"
+              />
+              <input
+                v-else
+                v-model.number="tagOverrides[t.name].count"
+                type="number"
+                min="2"
+                max="64"
+                class="ccd-num sm"
+                title="区间均分档位数"
+              />
+            </div>
+            <div class="ccd-discrete-group">
+              <input
+                v-model="tagOverrides[t.name].customValuesText"
+                type="text"
+                class="ccd-txt"
+                :placeholder="`自定义取值: 如 12, 24, 96 或 8..128:+16`"
+              />
+              <label class="ccd-chk muted" title="隐藏源码里原本写死的默认枚举/分位档，仅保留你的自定义范围与自定义取值">
+                <input v-model="tagOverrides[t.name].hideOriginalOptions" type="checkbox" />
+                <span>仅自定义</span>
+              </label>
+            </div>
+          </template>
+        </div>
       </div>
     </div>
 
@@ -234,7 +443,10 @@ function buildTagHoverTip(t: CodeParamTag): string {
             <code>{{ t.name }}</code>
           </span>
           <span class="cpt-rec-pill">
-            <template v-if="t.kind === 'enum'">★{{ t.recommended }}{{ t.unit }}</template>
+            <template v-if="tagOverrides[t.name]?.enabled">
+              自定义 {{ tagOverrides[t.name].min }}~{{ tagOverrides[t.name].max }}{{ t.unit }}
+            </template>
+            <template v-else-if="t.kind === 'enum'">★{{ t.recommended }}{{ t.unit }}</template>
             <template v-else>{{ t.min }}~{{ t.max }} · ★{{ t.recommended }}{{ t.unit }}</template>
           </span>
         </label>
@@ -245,19 +457,40 @@ function buildTagHoverTip(t: CodeParamTag): string {
             :value="String(effectiveValues[t.name] ?? t.defaultVal)"
             @change="updateNumericEnumFreeInput(t, ($event.target as HTMLSelectElement).value)"
           >
-            <option v-for="opt in buildExpandedNumericEnumOptions(t)" :key="opt" :value="opt">
-              {{ opt }}{{ t.unit ? ` ${t.unit}` : '' }}{{ opt === String(t.recommended) ? ' (★推荐)' : '' }}
-            </option>
+            <optgroup v-if="getTagCustomDiscreteList(t).length" label="★ 我的自定义取值">
+              <option v-for="cv in getTagCustomDiscreteList(t)" :key="'cd-' + cv" :value="String(cv)">
+                ★ {{ cv }}{{ t.unit ? ` ${t.unit}` : '' }} (自定义取值)
+              </option>
+            </optgroup>
+            <optgroup v-if="getTagCustomRangeList(t).length" :label="`📐 自定义范围 (${tagOverrides[t.name]?.min}~${tagOverrides[t.name]?.max})`">
+              <option v-for="rv in getTagCustomRangeList(t)" :key="'cr-' + rv" :value="String(rv)">
+                {{ rv }}{{ t.unit ? ` ${t.unit}` : '' }}
+              </option>
+            </optgroup>
+            <optgroup v-if="!tagOverrides[t.name]?.hideOriginalOptions" label="参考档位">
+              <option v-for="opt in buildExpandedNumericEnumOptions(t)" :key="opt" :value="opt">
+                {{ opt }}{{ t.unit ? ` ${t.unit}` : '' }}{{ opt === String(t.recommended) ? ' (★推荐)' : '' }}
+              </option>
+            </optgroup>
           </select>
           <input
             type="number"
             class="cpt-inp cpt-free-num"
-            min="1"
+            :min="tagOverrides[t.name]?.enabled ? tagOverrides[t.name].min : 1"
+            :max="tagOverrides[t.name]?.enabled ? tagOverrides[t.name].max : undefined"
             step="1"
-            title="也可直接输入任意正整数参数值预览代码与控制流变化"
+            title="直接输入任意参数值"
             :value="effectiveValues[t.name] ?? t.defaultVal"
             @input="updateNumericEnumFreeInput(t, ($event.target as HTMLInputElement).value)"
           />
+          <button
+            type="button"
+            class="cpt-pin-btn"
+            title="将当前输入的数值收藏到「自定义取值」列表"
+            @click="pinCurrentTagValueToCustom(t)"
+          >
+            +
+          </button>
           <span v-if="t.unit" class="cpt-unit">{{ t.unit }}</span>
         </div>
 
@@ -275,26 +508,64 @@ function buildTagHoverTip(t: CodeParamTag): string {
         <div v-else class="cpt-num-wrap">
           <select
             class="cpt-inp cpt-preset-sel"
-            title="常用分位点快速选择"
+            title="选择自定义取值、自定义范围或参考分位点"
             :value="String(effectiveValues[t.name] ?? t.defaultVal)"
             @change="updateField(t, ($event.target as HTMLSelectElement).value)"
           >
-            <option v-for="pv in buildNumericQuickPresets(t)" :key="pv" :value="String(pv)">
-              {{ pv }}{{ t.unit ? ` ${t.unit}` : '' }}{{ String(pv) === String(t.recommended) ? ' ★' : '' }}
-            </option>
+            <optgroup v-if="getTagCustomDiscreteList(t).length" label="★ 我的自定义取值">
+              <option v-for="cv in getTagCustomDiscreteList(t)" :key="'cd-' + cv" :value="String(cv)">
+                ★ {{ cv }}{{ t.unit ? ` ${t.unit}` : '' }} (自定义取值)
+              </option>
+            </optgroup>
+            <optgroup v-if="getTagCustomRangeList(t).length" :label="`📐 自定义范围 (${tagOverrides[t.name]?.min}~${tagOverrides[t.name]?.max})`">
+              <option v-for="rv in getTagCustomRangeList(t)" :key="'cr-' + rv" :value="String(rv)">
+                {{ rv }}{{ t.unit ? ` ${t.unit}` : '' }}
+              </option>
+            </optgroup>
+            <optgroup v-if="!tagOverrides[t.name]?.hideOriginalOptions" label="参考分位档位">
+              <option v-for="pv in buildNumericQuickPresets(t)" :key="pv" :value="String(pv)">
+                {{ pv }}{{ t.unit ? ` ${t.unit}` : '' }}{{ String(pv) === String(t.recommended) ? ' ★' : '' }}
+              </option>
+            </optgroup>
           </select>
           <input
             type="number"
             class="cpt-inp cpt-free-num"
-            :min="t.min"
-            :max="t.max"
-            :step="t.step"
-            title="自由输入区间内任意数值"
+            :min="tagOverrides[t.name]?.enabled ? tagOverrides[t.name].min : t.min"
+            :max="tagOverrides[t.name]?.enabled ? tagOverrides[t.name].max : t.max"
+            :step="tagOverrides[t.name]?.enabled && tagOverrides[t.name].mode === 'linear' ? tagOverrides[t.name].step : t.step"
+            title="自由输入任意数值"
             :value="effectiveValues[t.name] ?? t.defaultVal"
             @input="updateField(t, ($event.target as HTMLInputElement).value)"
             @blur="clampField(t)"
           />
+          <button
+            type="button"
+            class="cpt-pin-btn"
+            title="将当前输入的数值收藏到「自定义取值」列表"
+            @click="pinCurrentTagValueToCustom(t)"
+          >
+            +
+          </button>
           <span v-if="t.unit" class="cpt-unit">{{ t.unit }}</span>
+        </div>
+
+        <div v-if="tagOverrides[t.name]?.enabled && getTagCustomRangeList(t).length > 1" class="cpt-range-stepper">
+          <button type="button" class="crs-btn" @click="stepTagInCustomRange(t, -1)">◀</button>
+          <input
+            type="range"
+            class="crs-slider"
+            :min="0"
+            :max="getTagCustomRangeList(t).length - 1"
+            :step="1"
+            :value="Math.max(0, getTagCustomRangeList(t).findIndex((v) => v >= Number(effectiveValues[t.name] ?? t.defaultVal)))"
+            @input="
+              t.kind === 'enum'
+                ? updateNumericEnumFreeInput(t, String(getTagCustomRangeList(t)[Number(($event.target as HTMLInputElement).value)]))
+                : updateField(t, String(getTagCustomRangeList(t)[Number(($event.target as HTMLInputElement).value)]))
+            "
+          />
+          <button type="button" class="crs-btn" @click="stepTagInCustomRange(t, 1)">▶</button>
         </div>
       </div>
     </div>
@@ -360,10 +631,150 @@ function buildTagHoverTip(t: CodeParamTag): string {
   border-radius: 2px;
   cursor: pointer;
 }
-.cpt-snip-btn:hover {
+.cpt-snip-btn:hover,
+.cpt-snip-btn.active {
   background: var(--rvs-accent);
   border-color: var(--rvs-accent);
   color: #ffffff;
+}
+.cpt-pin-btn {
+  padding: 2px 6px;
+  border: 1px solid #b9c8d6;
+  border-radius: 2px;
+  background: #ffffff;
+  color: var(--rvs-accent);
+  font-weight: 700;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.cpt-pin-btn:hover {
+  background: var(--rvs-accent);
+  color: #ffffff;
+}
+.cpt-custom-drawer {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+.ccd-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.3px;
+  color: #1e293b;
+  margin-bottom: 6px;
+}
+.ccd-close {
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 10.8px;
+  padding: 1px 7px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.ccd-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ccd-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 5px 7px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 3px;
+  font-size: 11px;
+}
+.ccd-macro {
+  min-width: 145px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ccd-macro code {
+  font-family: 'Consolas', monospace;
+  font-size: 10px;
+  background: #e6eef3;
+  color: var(--rvs-accent);
+  padding: 0 4px;
+  border-radius: 2px;
+}
+.ccd-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ccd-chk.muted {
+  color: #64748b;
+  font-weight: 500;
+}
+.ccd-range-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ccd-num {
+  width: 64px;
+  padding: 2px 5px;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  font-family: 'Consolas', monospace;
+  font-size: 11px;
+}
+.ccd-num.sm {
+  width: 52px;
+}
+.ccd-sel {
+  padding: 2px 5px;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  font-size: 11px;
+  background: #ffffff;
+}
+.ccd-discrete-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 220px;
+}
+.ccd-txt {
+  flex: 1 1 150px;
+  padding: 2px 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  font-size: 11px;
+}
+.cpt-range-stepper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+.crs-btn {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.crs-slider {
+  flex: 1;
+  height: 4px;
+  accent-color: var(--rvs-accent);
 }
 .cpt-reset-btn {
   background: #f6efe4;
