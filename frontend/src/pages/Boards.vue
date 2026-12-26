@@ -30,6 +30,46 @@ const addError = ref('')
 const showSshOneClickModal = ref(false)
 const sshOneClickPrefill = ref<SshSetupPrefill | null>(null)
 
+// 一键为开发板安装原生 GCC 弹窗（支持离线网线直连板卡通过 SSH 隧道代理下载）
+const installGccTarget = ref<BoardData | null>(null)
+const installGccSudoPass = ref('')
+const installGccRunning = ref(false)
+const installGccMsg = ref<{ ok: boolean; text: string; log?: string } | null>(null)
+
+function openInstallGccModal(board: BoardData) {
+  installGccTarget.value = board
+  installGccSudoPass.value = ''
+  installGccMsg.value = null
+}
+
+async function submitInstallBoardGcc() {
+  if (!installGccTarget.value) return
+  installGccRunning.value = true
+  installGccMsg.value = null
+  try {
+    const { data } = await boardApi.installGcc(installGccTarget.value.id, installGccSudoPass.value)
+    if (data.board) {
+      replaceBoard(data.board)
+      installGccTarget.value = data.board
+    }
+    installGccMsg.value = {
+      ok: data.ok,
+      text: data.message,
+      log: data.log,
+    }
+    if (data.ok) {
+      syncBanner.value = data.message
+    }
+  } catch (err: any) {
+    installGccMsg.value = {
+      ok: false,
+      text: err?.response?.data?.detail || err?.message || '安装板端 GCC 失败',
+    }
+  } finally {
+    installGccRunning.value = false
+  }
+}
+
 function openSshOneClickSetup(prefill?: SshSetupPrefill | null) {
   sshOneClickPrefill.value = prefill || null
   showSshOneClickModal.value = true
@@ -1308,6 +1348,20 @@ async function triggerBoardPower(
               Host: {{ board.ssh_alias }}
             </span>
             <span v-if="board.jump_host" class="jump-badge">跳板 {{ board.jump_host }}</span>
+            <span
+              v-if="board.hw_info?.compiler_status?.has_board_gcc"
+              class="key-tag"
+              :title="`板端已装原生编译器: ${board.hw_info.compiler_status.board_gcc_ver}`"
+            >
+              ✓ {{ board.hw_info.compiler_status.board_gcc_ver }}
+            </span>
+            <span
+              v-else-if="board.hw_info?.compiler_status?.has_host_cross"
+              class="alias-tag"
+              :title="`板端未装原生 gcc，所有单板/多板压测已自动启用 ${board.hw_info.compiler_status.host_cross_label} 交叉编译兜底；也可点下方「📦 安装GCC」为板端安装原生编译器`"
+            >
+              ⚡ 宿主机交叉编译兜底
+            </span>
           </template>
           <template v-else-if="board.conn_type === 'serial'">
             <code class="ssh-target">UART {{ board.serial_port }} @ {{ board.serial_baud }}bps</code>
@@ -1330,6 +1384,7 @@ async function triggerBoardPower(
             <div class="rvs-tip-row"><span>CPU 主频</span><span>{{ board.hw_info?.freq_mhz ? `${board.hw_info.freq_mhz} MHz` : '—' }}</span></div>
             <div class="rvs-tip-row"><span>末级缓存 C_LLC</span><span>{{ board.hw_info?.llc_kb ? `${board.hw_info.llc_kb} KiB` : '—' }}</span></div>
             <div class="rvs-tip-row"><span>内核版本</span><span>{{ board.hw_info?.kernel || '—' }}</span></div>
+            <div class="rvs-tip-row"><span>编译环境</span><span>{{ board.hw_info?.compiler_status?.effective_label || board.hw_info?.gcc_ver || '—' }}</span></div>
             <div class="rvs-tip-row"><span>系统负载 LoadAvg</span><span>{{ board.hw_info?.load_avg || '—' }}</span></div>
             <div class="rvs-tip-row"><span>最近心跳</span><span>{{ formatHeartbeatAgo(board.last_heartbeat) }}</span></div>
           </div>
@@ -1480,6 +1535,15 @@ async function triggerBoardPower(
             title="开启或暂停后台定时 SSH 心跳遥测"
           >
             {{ board.auto_maintain ? '巡检:开' : '巡检:关' }}
+          </button>
+
+          <button
+            v-if="board.conn_type === 'ssh' && !board.hw_info?.compiler_status?.has_board_gcc && (userStore.isAdmin || !isLockedByOther(board))"
+            class="btn-sm"
+            title="板端未预装原生 gcc（当前压测已由服务器交叉编译自动兜底）；点击可通过 SSH 隧道代理为板端一键安装原生 gcc（即使网线直连无外网也可安装）"
+            @click="openInstallGccModal(board)"
+          >
+            📦 安装GCC
           </button>
 
           <button
@@ -2379,6 +2443,41 @@ async function triggerBoardPower(
           <button class="btn-cancel" @click="deleteTarget = null">取消</button>
           <button class="btn-danger" :disabled="!deletePassword" @click="confirmDelete">
             确认移除
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== 一键为开发板安装原生 GCC 编译环境弹窗（内置离线网线直连 SSH 隧道代理） ===== -->
+    <div v-if="installGccTarget" class="modal-overlay" @click.self="installGccTarget = null">
+      <div class="delete-modal" style="width: 520px; max-width: 94vw">
+        <h3 style="color: var(--rvs-accent, #1b5e4a)">📦 为板卡「{{ installGccTarget.name }}」一键安装原生 GCC</h3>
+        <p style="line-height: 1.55">
+          说明：当前服务器<strong>已自动启用同架构交叉编译兜底</strong>，无需安装即可直接运行单板与多板压测。
+          若希望在开发板本地也装上原生 <code>gcc</code> 与 <code>libc6-dev</code>，可在此一键安装（即使板卡通过网线直连本机无外网，也会自动通过服务器 SSH 隧道代理下载）。
+        </p>
+        <p class="hint" style="margin-top: 8px">
+          板卡用户 <code>{{ installGccTarget.username || 'pi' }}</code> 的 sudo 密码（免密 sudo 或 root 可留空）：
+        </p>
+        <input
+          v-model="installGccSudoPass"
+          type="password"
+          placeholder="如 Ubuntu 系统请输入板卡用户的登录密码"
+          class="delete-input"
+          @keyup.enter="submitInstallBoardGcc"
+        />
+        <div
+          v-if="installGccMsg"
+          class="pcp-feedback"
+          :class="installGccMsg.ok ? 'ok' : 'err'"
+          style="margin-top: 8px; white-space: pre-wrap"
+        >
+          {{ installGccMsg.text }}
+        </div>
+        <div class="delete-buttons">
+          <button class="btn-cancel" :disabled="installGccRunning" @click="installGccTarget = null">关闭</button>
+          <button class="btn-primary" :disabled="installGccRunning" @click="submitInstallBoardGcc">
+            {{ installGccRunning ? '正在通过 SSH 隧道安装 (约 20~60s)...' : '开始安装原生 GCC' }}
           </button>
         </div>
       </div>

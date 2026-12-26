@@ -217,6 +217,16 @@ export interface BoardHwInfo {
   shm_total_mb?: number
   shm_avail_mb?: number
   load_avg?: string
+  gcc_ver?: string
+  has_board_gcc?: boolean
+  compiler_status?: {
+    has_board_gcc: boolean
+    board_gcc_ver: string
+    has_host_cross: boolean
+    host_cross_label: string
+    effective_label: string
+    ready: boolean
+  }
   memory_topology?: BoardMemoryTopology
   memory_topology_overrides?: Record<string, any>
   power_control?: BoardPowerConfig
@@ -460,6 +470,17 @@ export const boardApi = {
       written_files: string[]
       message: string
     }>('/boards/sdcard-enable-ssh', data),
+  installGcc: (id: number, sudo_password = '') =>
+    api.post<{
+      ok: boolean
+      already_installed?: boolean
+      needs_sudo_password?: boolean
+      used_ssh_proxy?: boolean
+      gcc_ver: string
+      message: string
+      log: string
+      board: BoardData
+    }>(`/boards/${id}/install-gcc`, { sudo_password }),
   delete: (id: number, password: string) =>
     api.delete(`/boards/${id}`, { data: { password } }),
 }

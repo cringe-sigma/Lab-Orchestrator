@@ -130,7 +130,12 @@ TELEMETRY_PROBE_SCRIPT = (
     "SHM=$(df -Pm /dev/shm 2>/dev/null | awk 'NR==2{print $2,$4}'); "
     "echo \"__SHM__=$SHM\"; "
     "LOAD=$(awk '{print $1,$2,$3}' /proc/loadavg 2>/dev/null); "
-    "echo \"__LOAD__=$LOAD\""
+    "echo \"__LOAD__=$LOAD\"; "
+    "GCCV=$(export PATH=\"/usr/local/bin:/usr/bin:/bin:$PATH\"; "
+    "if command -v gcc >/dev/null 2>&1; then echo \"gcc $(gcc -dumpfullversion -dumpversion 2>/dev/null)\"; "
+    "elif command -v clang >/dev/null 2>&1; then echo \"clang $(clang -dumpversion 2>/dev/null)\"; "
+    "elif command -v cc >/dev/null 2>&1; then echo \"cc $({ cc -dumpfullversion -dumpversion || cc --version | head -n1; } 2>/dev/null)\"; fi); "
+    "echo \"__GCC_VER__=$GCCV\""
 )
 
 
@@ -1275,6 +1280,15 @@ def _parse_telemetry_output(output: str, prev_info: dict[str, Any]) -> dict[str,
 
     if kv.get("__LOAD__"):
         info["load_avg"] = kv["__LOAD__"]
+
+    if "__GCC_VER__" in kv:
+        g_val = kv["__GCC_VER__"].strip()
+        if g_val:
+            info["gcc_ver"] = g_val
+            info["has_board_gcc"] = True
+        else:
+            info.pop("gcc_ver", None)
+            info["has_board_gcc"] = False
 
     info["memory_topology"] = synthesize_board_memory_topology(info)
     if info["memory_topology"].get("llc_kb"):

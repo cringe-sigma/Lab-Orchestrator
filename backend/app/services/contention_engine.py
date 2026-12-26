@@ -20,6 +20,7 @@ from app.services.board_discovery import parse_hw_info_json
 from app.services.code_param_tags import inject_tag_params_into_c_body
 from app.services.gcc_opt_inspector import gcc_flags_to_pragma_tokens, sanitize_gcc_flags
 from app.services.paper_analytics import compute_pmu_resource_topology, compute_slow_and_steady_stats
+from app.services.remote_compiler import compile_and_deploy_on_board, extract_asm_or_objdump_for_board
 from app.services.scheduler import utc_now_naive, verify_board_exclusive_access
 
 
@@ -1673,21 +1674,19 @@ async def launch_contention_measurement(
                 if not bg_run or not bg_board:
                     return
 
-                # 1. 在 /dev/shm 创建内存工作目录、写入 C11 源码并用 gcc -O2 -pthread 编译（失败立即报错不重试）
-                heredoc_delim = f"__EOF_MUCO_{run_id}__"
-                deploy_and_compile_cmd = (
-                    f"mkdir -p {shlex.quote(work_dir)} && "
-                    f"cat <<'{heredoc_delim}' > {shlex.quote(work_dir)}/runner.c\n"
-                    f"{c_source}\n"
-                    f"{heredoc_delim}\n"
-                    f"gcc -O2 -std=c11 -pthread {shlex.quote(work_dir)}/runner.c -o {shlex.quote(work_dir)}/runner 2>&1 && "
-                    f"echo '__COMPILE_OK__'"
+                # 1. 在 /dev/shm 部署并编译 C11 测时器（板端有 gcc 则原生编译，板端无 gcc 自动调用宿主机交叉编译器并直传 ELF）
+                build_res = await compile_and_deploy_on_board(
+                    board=bg_board,
+                    remote_bin_path=f"{work_dir}/runner",
+                    main_c_source=c_source,
+                    main_flags="-O2 -std=c11 -pthread",
+                    extra_libs=["-lm"],
+                    timeout=35,
                 )
-                compile_out = await board_manager.exec_on_board(bg_board, deploy_and_compile_cmd, timeout=30)
-                bg_run.log = (bg_run.log or "") + f"[1. 部署与编译 /dev/shm]\n{compile_out}\n"
+                bg_run.log = (bg_run.log or "") + f"[1. 部署与编译 /dev/shm ({build_res.get('compiler') or 'gcc'})]\n{build_res.get('log', '')}\n"
 
-                if "__COMPILE_OK__" not in compile_out:
-                    reason = compile_out.strip()[:500] or "板端 gcc 编译失败（请检查自定义 C 代码语法或板端是否安装 gcc）"
+                if not build_res["ok"]:
+                    reason = (build_res.get("error") or "").strip()[:500] or "C11 测时程序编译失败"
                     bg_run.status = "failed"
                     bg_run.error_reason = reason
                     bg_run.completed_at = utc_now_naive()
@@ -1843,25 +1842,18 @@ async def generate_arm64_asm_listing(
     c_source = generate_contention_c_source(spec)
 
     if compile_on_board and board is not None:
-        probe_dir = "/dev/shm/lab_asm_probe"
-        delim = "__EOF_ASM_PROBE__"
-        cmd = (
-            f"mkdir -p {probe_dir} && "
-            f"cat <<'{delim}' > {probe_dir}/probe.c\n{c_source}\n{delim}\n"
-            f"gcc -O2 -std=c11 -pthread -S -fno-asynchronous-unwind-tables -fno-unwind-tables "
-            f"{probe_dir}/probe.c -o {probe_dir}/probe.s 2>&1 && "
-            f"cat {probe_dir}/probe.s && rm -rf {probe_dir}"
+        asm_res = await extract_asm_or_objdump_for_board(
+            board=board,
+            c_source=c_source,
+            flags="-O2 -pthread",
+            fmt="asm",
         )
-        out = await board_manager.exec_on_board(board, cmd, timeout=15)
-        if not out.startswith("错误:") and (".text" in out or "interferer_core_" in out or "main:" in out):
-            return {
-                "mode": "board_gcc_live",
-                "arch": "target-gcc -O2 -S",
-                "c_source": c_source,
-                "asm_source": out,
-            }
-        # 单次快速返回失败原因而非静默死循环重试
-        raise RuntimeError(f"实板 gcc -S 汇编提取失败: {out[:420]}")
+        return {
+            "mode": asm_res["mode"],
+            "arch": f"{asm_res['compiler']} -O2 -S",
+            "c_source": c_source,
+            "asm_source": asm_res["text"],
+        }
 
     v = spec.victim
     vcid_asm = max(0, int(getattr(v, "core_id", 0)))

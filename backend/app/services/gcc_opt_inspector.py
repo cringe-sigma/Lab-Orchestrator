@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.models.board import Board
 from app.services.board_manager import board_manager
 from app.services.code_param_tags import inject_tag_params_into_c_body
+from app.services.remote_compiler import compile_and_deploy_on_board, extract_asm_or_objdump_for_board
 
 ALLOWED_BASE_OPTS: tuple[str, ...] = ("-O0", "-O1", "-O2", "-O3", "-Os", "-Ofast", "-Og")
 ALLOWED_EXTRA_FLAGS: set[str] = {
@@ -651,59 +652,25 @@ async def inspect_gcc_optimization_pair(
     linemap_b: dict[str, int] = {}
 
     if req.compile_on_board and board is not None:
-        pdir = "/dev/shm/lab_gcc_opt_diff"
-        delim_a = "__EOF_GCC_OPTA__"
-        delim_b = "__EOF_GCC_OPTB__"
+        res_a = await extract_asm_or_objdump_for_board(board, c_unit_a, flags=opt_a, fmt=fmt)
+        res_b = await extract_asm_or_objdump_for_board(board, c_unit_b, flags=opt_b, fmt=fmt)
+        mode = res_a["mode"]
+        bytes_a = res_a["code_bytes"]
+        bytes_b = res_b["code_bytes"]
+        cc_lbl = res_a["compiler"]
         if fmt == "objdump":
-            cmd = (
-                f"mkdir -p {pdir}\n"
-                f"cat <<'{delim_a}' > {pdir}/ka.c\n{c_unit_a}\n{delim_a}\n"
-                f"cat <<'{delim_b}' > {pdir}/kb.c\n{c_unit_b}\n{delim_b}\n"
-                f"gcc {opt_a} -g -std=c11 -c {pdir}/ka.c -o {pdir}/ka.o 2>&1 && "
-                f"gcc {opt_b} -g -std=c11 -c {pdir}/kb.c -o {pdir}/kb.o 2>&1 && "
-                f"echo '__SIZE_A__'; size -A {pdir}/ka.o | awk '/^\\.text/{{print $2}}'; "
-                f"echo '__CODE_A__'; objdump -d -l {pdir}/ka.o; "
-                f"echo '__SIZE_B__'; size -A {pdir}/kb.o | awk '/^\\.text/{{print $2}}'; "
-                f"echo '__CODE_B__'; objdump -d -l {pdir}/kb.o; "
-                f"rm -rf {pdir}"
-            )
-        else:
-            cmd = (
-                f"mkdir -p {pdir}\n"
-                f"cat <<'{delim_a}' > {pdir}/ka.c\n{c_unit_a}\n{delim_a}\n"
-                f"cat <<'{delim_b}' > {pdir}/kb.c\n{c_unit_b}\n{delim_b}\n"
-                f"gcc {opt_a} -g -std=c11 -S -fno-asynchronous-unwind-tables -fno-unwind-tables {pdir}/ka.c -o {pdir}/ka.s 2>&1 && "
-                f"gcc {opt_b} -g -std=c11 -S -fno-asynchronous-unwind-tables -fno-unwind-tables {pdir}/kb.c -o {pdir}/kb.s 2>&1 && "
-                f"echo '__CODE_A__'; cat {pdir}/ka.s; "
-                f"echo '__CODE_B__'; cat {pdir}/kb.s; "
-                f"rm -rf {pdir}"
-            )
-        out = await board_manager.exec_on_board(board, cmd, timeout=20)
-        if out.startswith("错误:") or "__CODE_A__" not in out or "__CODE_B__" not in out:
-            raise RuntimeError(f"板端 GCC 编译目标码提取失败: {out.strip()[:420]}")
-
-        mode = "board_gcc_live"
-        if fmt == "objdump":
-            m_sa = re.search(r"__SIZE_A__\s*(\d+)", out)
-            m_sb = re.search(r"__SIZE_B__\s*(\d+)", out)
-            bytes_a = int(m_sa.group(1)) if m_sa else None
-            bytes_b = int(m_sb.group(1)) if m_sb else None
-            part_a = out.split("__CODE_A__", 1)[1].split("__SIZE_B__", 1)[0].strip()
-            part_b = out.split("__CODE_B__", 1)[1].strip()
             code_a, linemap_a = _clean_objdump_with_linemap(
-                part_a, f"// Real Board ELF Target Object Disassembly: gcc {opt_a} -c && objdump -d"
+                res_a["text"], f"// Target ELF Object Disassembly: {cc_lbl} {opt_a} -c && objdump -d"
             )
             code_b, linemap_b = _clean_objdump_with_linemap(
-                part_b, f"// Real Board ELF Target Object Disassembly: gcc {opt_b} -c && objdump -d"
+                res_b["text"], f"// Target ELF Object Disassembly: {cc_lbl} {opt_b} -c && objdump -d"
             )
         else:
-            part_a = out.split("__CODE_A__", 1)[1].split("__CODE_B__", 1)[0]
-            part_b = out.split("__CODE_B__", 1)[1]
             code_a, linemap_a = _clean_gcc_asm_with_linemap(
-                part_a, f"// Real Board GCC Assembly: gcc {opt_a} -S"
+                res_a["text"], f"// Target GCC Assembly: {cc_lbl} {opt_a} -S"
             )
             code_b, linemap_b = _clean_gcc_asm_with_linemap(
-                part_b, f"// Real Board GCC Assembly: gcc {opt_b} -S"
+                res_b["text"], f"// Target GCC Assembly: {cc_lbl} {opt_b} -S"
             )
     else:
         code_a, bytes_a = _simulate_arm64_object_code(raw_code_a, opt_a, fmt, req.working_set_kb, req.iterations)
@@ -821,11 +788,10 @@ async def benchmark_gcc_opt_levels(
         table_entries: list[str] = []
         obj_files: list[str] = []
 
+        unit_specs: list[dict[str, Any]] = []
         for idx, vs in enumerate(variant_specs):
             flg = vs["flags"]
             fn_name = f"run_victim_opt_{idx}"
-            c_file = f"{wdir}/v_{idx}.c"
-            o_file = f"{wdir}/v_{idx}.o"
             v_src = f"""#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -837,11 +803,9 @@ uint64_t {fn_name}(uint8_t *vbuf, size_t vlen) {{
     }}
     return checksum;
 }}"""
-            compile_lines.append(f"cat <<'{delim}_{idx}' > {c_file}\n{v_src}\n{delim}_{idx}")
-            compile_lines.append(f"gcc {flg} -std=c11 -c {c_file} -o {o_file} 2>&1")
+            unit_specs.append({"source": v_src, "flags": flg})
             extern_decls.append(f"extern uint64_t {fn_name}(uint8_t *vbuf, size_t vlen);")
             table_entries.append(f'    {{{json.dumps(flg)}, {fn_name}}},')
-            obj_files.append(o_file)
 
         # 固定 -O2 的三核共享存储干扰测试底座，确保后台干扰强度完全恒定，仅被测程序目标码变化！
         harness_c = f"""#define _GNU_SOURCE
@@ -987,38 +951,33 @@ int main(void) {{
     return 0;
 }}
 """
-        compile_lines.append(f"cat <<'{delim}_H' > {wdir}/harness.c\n{harness_c.strip()}\n{delim}_H")
-        compile_lines.append(f"gcc -O2 -std=c11 -pthread {wdir}/harness.c {' '.join(obj_files)} -o {wdir}/bench 2>&1")
-        compile_lines.append("set +e")
-        for idx, o_file in enumerate(obj_files):
-            compile_lines.append(
-                f"SZ=$(size -A {o_file} | awk '/^\\.text/{{print $2}}'); "
-                f"INS=$(objdump -d {o_file} | grep -cE '^[[:space:]]+[0-9a-f]+:' || true); "
-                f"VEC=$(objdump -d {o_file} | grep -ciE '([vq][0-9]+\\.|\\b(ld1|st1|ldp[[:space:]]+q|stp[[:space:]]+q|ldr[[:space:]]+q|str[[:space:]]+q|uaba|saba|uadalp|uaddlv|ushll|fmla|movi[[:space:]]+v)\\b)' || true); "
-                f"SP=$(objdump -d {o_file} | grep -ciE '\\[(sp|x29)' || true); "
-                f"echo \"__OPT_META__ {idx}|${{SZ:-0}}|${{INS:-0}}|${{VEC:-0}}|${{SP:-0}}\""
-            )
-        compile_lines.append(f"{wdir}/bench 2>&1; RC=$?; rm -rf {wdir}; exit $RC")
+        build_res = await compile_and_deploy_on_board(
+            board=board,
+            remote_bin_path=f"{wdir}/bench",
+            main_c_source=harness_c.strip(),
+            main_flags="-O2 -std=c11 -pthread",
+            units=unit_specs,
+            extra_libs=["-lm"],
+            extract_unit_obj_meta=True,
+            timeout=60,
+        )
+        if not build_res["ok"]:
+            await board_manager.exec_on_board(board, f"rm -rf {wdir} 2>/dev/null || true", timeout=5)
+            raise RuntimeError(f"多优化等级对比编译失败: {build_res['error'][:450]}")
 
-        full_cmd = "\n".join(compile_lines)
-        out = await board_manager.exec_on_board(board, full_cmd, timeout=90)
+        out = await board_manager.exec_on_board(
+            board,
+            f"{wdir}/bench 2>&1; RC=$?; rm -rf {wdir}; exit $RC",
+            timeout=90,
+        )
         if out.startswith("错误:") or "__OPT_ROW__" not in out:
             raise RuntimeError(f"板端多优化等级对比实测失败: {out.strip()[:450]}")
 
-        meta_map: dict[int, dict[str, int]] = {}
+        meta_map: dict[int, dict[str, int]] = dict(build_res.get("obj_meta") or {})
         rows_out: list[dict[str, Any]] = []
         for ln in out.splitlines():
             s = ln.strip()
-            if s.startswith("__OPT_META__"):
-                parts = s[len("__OPT_META__"):].strip().split("|")
-                if len(parts) == 5:
-                    meta_map[int(parts[0])] = {
-                        "code_bytes": int(parts[1] or 0),
-                        "insns": int(parts[2] or 0),
-                        "simd_insns": int(parts[3] or 0),
-                        "stack_spills": int(parts[4] or 0),
-                    }
-            elif s.startswith("__OPT_ROW__"):
+            if s.startswith("__OPT_ROW__"):
                 payload = json.loads(s[len("__OPT_ROW__"):].strip())
                 idx = int(payload["idx"])
                 mm = meta_map.get(idx, {"code_bytes": 0, "insns": 0, "simd_insns": 0, "stack_spills": 0})

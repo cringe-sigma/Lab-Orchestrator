@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import os
+import shlex
 import subprocess
 import uuid
 import asyncssh
@@ -214,6 +216,27 @@ class BoardConnection:
             out = (result.stdout or "") + (result.stderr or "")
             return out
 
+    async def upload_gzipped_ssh(
+        self,
+        remote_path: str,
+        gz_payload: bytes,
+        mode: str = "0755",
+        timeout: int = 30,
+    ) -> tuple[bool, str]:
+        """通过已连接的 SSH 会话流式上传 gzip 压缩后的二进制/文件并设置权限"""
+        async with self._lock:
+            if not self._ssh:
+                return False, "错误: SSH 未连接"
+            q_path = shlex.quote(remote_path)
+            r_dir = os.path.dirname(remote_path.replace("\\", "/")) or "/tmp"
+            q_dir = shlex.quote(r_dir)
+            cmd = f"mkdir -p {q_dir} && gzip -dc > {q_path} && chmod {shlex.quote(mode)} {q_path}"
+            result = await self._ssh.run(cmd, input=gz_payload, encoding=None, check=False, timeout=timeout)
+            rc = result.exit_status if result.exit_status is not None else -1
+            err_b = (result.stderr or b"") + (result.stdout or b"")
+            msg = err_b.decode("utf-8", errors="replace").strip()
+            return (rc == 0), msg
+
     async def write_serial(self, data: str) -> str:
         """写串口并读取返回"""
         async with self._lock:
@@ -381,6 +404,46 @@ class BoardManager:
                 r2 = format_board_conn_error(exc2, host=board.host or "", port=board.port or 22)
                 self._last_errors[board.id] = r2
                 return f"错误: 板卡 {board.name} ({endpoint}) 命令执行失败 — {r2}"
+
+    async def upload_gzipped_bytes_to_board(
+        self,
+        board: Board,
+        remote_path: str,
+        raw_bytes: bytes,
+        mode: str = "0755",
+        password: str = "",
+        timeout: int = 30,
+    ) -> tuple[bool, str]:
+        """将宿主机交叉编译生成的 ELF 二进制进行 gzip 压缩后直传至开发板指定路径"""
+        if board.conn_type != ConnType.SSH.value:
+            return False, f"板卡 {board.name} 当前协议 ({board.conn_type}) 不支持二进制直传"
+
+        gz_payload = await asyncio.to_thread(gzip.compress, raw_bytes, 6)
+        eff_password = password or board.ssh_password or ""
+        conn, was_reused = await self._get_or_open(board, eff_password)
+        endpoint = f"{board.host}:{board.port or 22}"
+        if not conn.is_connected:
+            reason = conn.last_error or self._last_errors.get(board.id, "SSH 连接建立失败")
+            return False, f"板卡 {board.name} ({endpoint}) 连接失败 — {reason}"
+
+        try:
+            return await conn.upload_gzipped_ssh(remote_path, gz_payload, mode=mode, timeout=timeout)
+        except Exception as exc:
+            await self.disconnect(board.id)
+            reason = format_board_conn_error(exc, host=board.host or "", port=board.port or 22)
+            if not was_reused:
+                self._last_errors[board.id] = reason
+                return False, f"板卡 {board.name} ({endpoint}) 上传失败 — {reason}"
+            conn2, _ = await self._get_or_open(board, eff_password)
+            if not conn2.is_connected:
+                return False, f"板卡 {board.name} ({endpoint}) 重连失败 — {conn2.last_error or reason}"
+            try:
+                return await conn2.upload_gzipped_ssh(remote_path, gz_payload, mode=mode, timeout=timeout)
+            except Exception as exc2:
+                await self.disconnect(board.id)
+                r2 = format_board_conn_error(exc2, host=board.host or "", port=board.port or 22)
+                self._last_errors[board.id] = r2
+                return False, f"板卡 {board.name} ({endpoint}) 上传失败 — {r2}"
 
     async def check_health_detail(self, board: Board, password: str = "") -> tuple[BoardStatus, str]:
         """探测板子连通性并返回 (状态, 失败原因字符串)"""

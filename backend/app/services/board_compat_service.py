@@ -25,6 +25,12 @@ from app.models.c_program import (
 from app.services.board_discovery import parse_hw_info_json
 from app.services.board_manager import board_manager
 from app.services.code_param_tags import inject_tag_params_into_c_body
+from app.services.remote_compiler import (
+    check_c_syntax_on_host_cross_sync,
+    compile_and_deploy_on_board,
+    describe_board_effective_compiler,
+    probe_board_compiler_and_arch,
+)
 from app.services.scheduler import format_utc_iso, utc_now_naive
 
 # 单次压测内置 Victim kind 与 C 程序库内置基准的等价映射（用于自动关联单测实板历史）
@@ -93,6 +99,7 @@ def build_board_env_summary(board: Board | None) -> dict[str, Any]:
     cores = int(hw.get("cpu_cores") or 4)
     os_short = "RTOS/裸机" if board.board_type == "mcu" else f"Linux {kernel.split('-')[0]} · {arch}"
 
+    comp_desc = describe_board_effective_compiler(board)
     return {
         "board_id": board.id,
         "board_name": board.name,
@@ -109,7 +116,9 @@ def build_board_env_summary(board: Board | None) -> dict[str, Any]:
         "mem_avail_mb": int(hw.get("mem_avail_mb") or 2048),
         "shm_avail_mb": int(hw.get("shm_avail_mb") or 512),
         "memlock_kb": str(hw.get("memlock_kb") or "default"),
-        "gcc_ver": str(hw.get("gcc_ver") or "gcc"),
+        "gcc_ver": comp_desc["effective_label"],
+        "has_board_gcc": comp_desc["has_board_gcc"],
+        "has_host_cross": comp_desc["has_host_cross"],
         "is_rt_kernel": bool(hw.get("is_rt_kernel")),
     }
 
@@ -769,6 +778,8 @@ int main(void) {{
 }}
 """
 
+    board_cc, detected_arch = await probe_board_compiler_and_arch(board)
+
     ext_checks: list[str] = []
     for ep in ext_progs:
         ekey = ep["key"]
@@ -776,19 +787,39 @@ int main(void) {{
         qpath = shlex.quote(bpath)
         if ep.get("source_type") == "full_c_file":
             cflags = ep.get("compile_flags") or "-O2"
-            ext_checks.append(
-                f"if [ ! -f {qpath} ]; then echo '__PROG__|{ekey}|failed|0.00|板端源文件不存在: {bpath}'; "
-                f"elif gcc {cflags} -fsyntax-only {qpath} >/tmp/lo_pf_err 2>&1; then echo '__PROG__|{ekey}|verified|0.00|板端 .c 语法与头文件编译校验通过'; "
-                f"else ERR=$(head -n 2 /tmp/lo_pf_err | tr '\\n' ' '); echo \"__PROG__|{ekey}|failed|0.00|GCC报错: $ERR\"; fi"
-            )
+            if board_cc:
+                ext_checks.append(
+                    f"if [ ! -f {qpath} ]; then echo '__PROG__|{ekey}|failed|0.00|板端源文件不存在: {bpath}'; "
+                    f"elif {board_cc} {cflags} -fsyntax-only {qpath} >/tmp/lo_pf_err 2>&1; then echo '__PROG__|{ekey}|verified|0.00|板端 .c 语法与头文件编译校验通过'; "
+                    f"else ERR=$(head -n 2 /tmp/lo_pf_err | tr '\\n' ' '); echo \"__PROG__|{ekey}|failed|0.00|编译器报错: $ERR\"; fi"
+                )
+            else:
+                ext_checks.append(
+                    f"if [ ! -f {qpath} ]; then echo '__PROG__|{ekey}|failed|0.00|板端源文件不存在: {bpath}'; "
+                    f"else echo '__PROG__|{ekey}|failed|0.00|板端本地 .c 文件需先在板卡上安装原生 gcc'; fi"
+                )
         else:
             ext_checks.append(
                 f"if [ -x {qpath} ]; then echo '__PROG__|{ekey}|verified|0.00|板端可执行二进制权限与路径有效'; "
                 f"else echo '__PROG__|{ekey}|failed|0.00|板端二进制不存在或无执行权限: {bpath}'; fi"
             )
 
+    pf_dir = f"/tmp/lo_preflight_{board.id}"
+    batch_gcc_err = ""
+    if snippets:
+        build_pf = await compile_and_deploy_on_board(
+            board=board,
+            remote_bin_path=f"{pf_dir}/pf_bin",
+            main_c_source=c_harness,
+            main_flags="-O2 -std=c11",
+            extra_libs=["-lm"],
+            timeout=30,
+        )
+        if not build_pf["ok"]:
+            batch_gcc_err = (build_pf.get("error") or "编译失败")[:240]
+
     script_lines = [
-        "export LC_ALL=C",
+        "export LC_ALL=C PATH=\"/usr/local/bin:/usr/bin:/bin:$PATH\"",
         "echo \"__ENV_ARCH__=$(uname -m 2>/dev/null)\"",
         "echo \"__ENV_KERNEL__=$(uname -r 2>/dev/null)\"",
         "echo \"__ENV_PAGE__=$(getconf PAGESIZE 2>/dev/null || echo 4096)\"",
@@ -796,27 +827,14 @@ int main(void) {{
         "THP=$(tr ' ' '\\n' </sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null | grep '\\[' | tr -d '[]')",
         "echo \"__ENV_THP__=${THP:-none}\"",
         "echo \"__ENV_MEMLOCK__=$(ulimit -l 2>/dev/null || echo unknown)\"",
-        "echo \"__ENV_GCC__=$(gcc -dumpfullversion -dumpversion 2>/dev/null || echo gcc)\"",
-        "PF_DIR=/tmp/lo_preflight_$$",
-        "mkdir -p \"$PF_DIR\" 2>/dev/null || (PF_DIR=\"$HOME/.cache/lo_preflight_$$\" && mkdir -p \"$PF_DIR\")",
+        "echo \"__ENV_GCC__=$(gcc -dumpfullversion -dumpversion 2>/dev/null || true)\"",
     ]
 
-    if snippets:
-        script_lines.extend(
-            [
-                "cat << '__LO_PREFLIGHT_EOF__' > \"$PF_DIR/pf.c\"",
-                c_harness,
-                "__LO_PREFLIGHT_EOF__",
-                "if gcc -O2 -std=c11 \"$PF_DIR/pf.c\" -o \"$PF_DIR/pf_bin\" >\"$PF_DIR/gcc.err\" 2>&1; then",
-                "  taskset -c 0 \"$PF_DIR/pf_bin\" 2>&1 || \"$PF_DIR/pf_bin\" 2>&1",
-                "else",
-                "  echo \"__BATCH_GCC_ERR__=$(head -n 3 \"$PF_DIR/gcc.err\" | tr '\\n' ' ')\"",
-                "fi",
-            ]
-        )
+    if snippets and not batch_gcc_err:
+        script_lines.append(f"taskset -c 0 {shlex.quote(pf_dir + '/pf_bin')} 2>&1 || {shlex.quote(pf_dir + '/pf_bin')} 2>&1")
 
     script_lines.extend(ext_checks)
-    script_lines.append("rm -rf \"$PF_DIR\" /tmp/lo_pf_err 2>/dev/null || true")
+    script_lines.append(f"rm -rf {shlex.quote(pf_dir)} /tmp/lo_pf_err 2>/dev/null || true")
 
     full_cmd = "\n".join(script_lines)
     out = await board_manager.exec_on_board(board, full_cmd, timeout=25, connect_timeout=6.0)
@@ -825,8 +843,7 @@ int main(void) {{
 
     # 解析板端环境与逐程序实测结果
     hw = parse_hw_info_json(board.hw_info)
-    gcc_ver = str(hw.get("gcc_ver") or "gcc")
-    batch_gcc_err = ""
+    gcc_ver = str(hw.get("gcc_ver") or "")
     prog_outcomes: dict[str, tuple[str, float | None, str]] = {}
 
     for raw_ln in out.splitlines():
@@ -848,8 +865,14 @@ int main(void) {{
         elif ln.startswith("__ENV_MEMLOCK__="):
             hw["memlock_kb"] = ln.split("=", 1)[1].strip()
         elif ln.startswith("__ENV_GCC__="):
-            gcc_ver = f"gcc {ln.split('=', 1)[1].strip()}"
-            hw["gcc_ver"] = gcc_ver
+            g_raw = ln.split("=", 1)[1].strip()
+            if g_raw:
+                gcc_ver = f"gcc {g_raw}"
+                hw["gcc_ver"] = gcc_ver
+                hw["has_board_gcc"] = True
+            else:
+                hw.pop("gcc_ver", None)
+                hw["has_board_gcc"] = False
         elif ln.startswith("__BATCH_GCC_ERR__="):
             batch_gcc_err = ln.split("=", 1)[1].strip()
         elif ln.startswith("__PROG__|"):
@@ -862,8 +885,9 @@ int main(void) {{
                     ms_val = None
                 prog_outcomes[pkey] = (st, ms_val if (ms_val and ms_val > 0) else None, note)
 
-    # 若批量合并编译因某款自定义代码语法错误失败，单独逐个 gcc -fsyntax-only 精准定位报错程序，绝不连坐其它健康基准！
+    # 若批量合并编译因某款自定义代码语法错误失败，单独逐个 -fsyntax-only 精准定位报错程序，绝不连坐其它健康基准！
     if batch_gcc_err and not prog_outcomes and snippets:
+        import asyncio as _aio
         for sp in snippets:
             single_c = (
                 "#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n"
@@ -871,18 +895,25 @@ int main(void) {{
                 + inject_tag_params_into_c_body(sp["c_code"], {})
                 + "\nreturn checksum; }\n"
             )
-            chk_cmd = (
-                "cat << '__EOF_S__' > /tmp/lo_s_$$.c\n"
-                + single_c
-                + "__EOF_S__\n"
-                + "if gcc -O2 -std=c11 -fsyntax-only /tmp/lo_s_$$.c >/tmp/lo_s_$$.err 2>&1; then echo '__OK__'; "
-                + "else head -n 2 /tmp/lo_s_$$.err; fi; rm -f /tmp/lo_s_$$.c /tmp/lo_s_$$.err"
-            )
-            s_out = await board_manager.exec_on_board(board, chk_cmd, timeout=8, connect_timeout=4.0)
-            if "__OK__" in s_out:
-                prog_outcomes[sp["key"]] = ("verified", None, "GCC 独立编译语法通过")
+            if board_cc:
+                chk_cmd = (
+                    "cat << '__EOF_S__' > /tmp/lo_s_$$.c\n"
+                    + single_c
+                    + "__EOF_S__\n"
+                    + f"if {board_cc} -O2 -std=c11 -fsyntax-only /tmp/lo_s_$$.c >/tmp/lo_s_$$.err 2>&1; then echo '__OK__'; "
+                    + "else head -n 2 /tmp/lo_s_$$.err; fi; rm -f /tmp/lo_s_$$.c /tmp/lo_s_$$.err"
+                )
+                s_out = await board_manager.exec_on_board(board, chk_cmd, timeout=8, connect_timeout=4.0)
+                if "__OK__" in s_out:
+                    prog_outcomes[sp["key"]] = ("verified", None, "GCC 独立编译语法通过")
+                else:
+                    prog_outcomes[sp["key"]] = ("failed", None, f"GCC 编译错误: {s_out.strip()[:160]}")
             else:
-                prog_outcomes[sp["key"]] = ("failed", None, f"GCC 编译错误: {s_out.strip()[:160]}")
+                syn_ok, syn_err = await _aio.to_thread(check_c_syntax_on_host_cross_sync, detected_arch, single_c, "-O2")
+                if syn_ok:
+                    prog_outcomes[sp["key"]] = ("verified", None, "交叉编译器独立语法校验通过")
+                else:
+                    prog_outcomes[sp["key"]] = ("failed", None, f"交叉编译语法错误: {syn_err}")
 
     board.hw_info = json.dumps(hw, ensure_ascii=False)
     board.status = BoardStatus.ONLINE.value

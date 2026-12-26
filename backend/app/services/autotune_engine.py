@@ -27,6 +27,7 @@ from app.services.board_discovery import parse_hw_info_json
 from app.services.c_library_service import list_all_c_programs
 from app.services.code_param_tags import inject_tag_params_into_c_body
 from app.services.paper_analytics import analyze_tim_channel_coupling
+from app.services.remote_compiler import compile_and_deploy_on_board, probe_board_compiler_and_arch
 from app.services.scheduler import utc_now_naive, verify_board_exclusive_access
 
 PRIMITIVES = ["cache", "memory", "row_buffer", "tlb"]
@@ -1065,33 +1066,51 @@ async def start_autotune_job(
                 if not bg_job or not bg_board:
                     return
 
-                # 1. 编译外部板端 .c 文件（如有）及参数化多核批量评估器
+                # 1. 编译外部板端 .c 文件（如有）及参数化多核批量评估器（板端无 gcc 自动降级宿主机同架构交叉编译）
                 tuner_c = _build_parameterized_tuner_c(selected_progs, work_dir, bg_cores)
                 ext_compile_cmds: list[str] = []
+                board_cc_for_ext = ""
+                if any(p.get("source_type") == "full_c_file" and p.get("board_path") for p in selected_progs):
+                    board_cc_for_ext, _ = await probe_board_compiler_and_arch(bg_board)
                 for idx, p in enumerate(selected_progs):
                     if p.get("source_type") == "full_c_file" and p.get("board_path"):
+                        if not board_cc_for_ext:
+                            bg_job.status = "failed"
+                            bg_job.error_reason = f"程序 {p.get('name')} 为板端本地 .c 源文件 ({p['board_path']})，需先在板卡上安装原生 gcc"
+                            bg_job.completed_at = utc_now_naive()
+                            await bg_db.commit()
+                            return
                         flags = p.get("compile_flags") or "-O2"
                         ext_compile_cmds.append(
-                            f"gcc {flags} {shlex.quote(p['board_path'])} -lm -pthread -o {shlex.quote(work_dir + f'/ext_prog_{idx}')} 2>&1"
+                            f"{board_cc_for_ext} {flags} {shlex.quote(p['board_path'])} -lm -pthread -o {shlex.quote(work_dir + f'/ext_prog_{idx}')} 2>&1"
                         )
 
-                delim = f"__EOF_TUNER_{job_id}__"
-                ext_part = (" && ".join(ext_compile_cmds) + " && ") if ext_compile_cmds else ""
-                compile_cmd = (
-                    f"mkdir -p {shlex.quote(work_dir)} && "
-                    f"{ext_part}"
-                    f"cat <<'{delim}' > {shlex.quote(work_dir)}/tuner.c\n"
-                    f"{tuner_c}\n"
-                    f"{delim}\n"
-                    f"gcc -O2 -std=c11 -pthread {shlex.quote(work_dir)}/tuner.c -o {shlex.quote(work_dir)}/tuner 2>&1 && "
-                    f"echo '__TUNER_COMPILE_OK__'"
-                )
-                comp_out = await board_manager.exec_on_board(bg_board, compile_cmd, timeout=45)
-                bg_job.log = (bg_job.log or "") + f"[1. 编译 C 程序库与调参器]\n{comp_out}\n"
+                if ext_compile_cmds:
+                    ext_out = await board_manager.exec_on_board(
+                        bg_board,
+                        f"mkdir -p {shlex.quote(work_dir)} && " + " && ".join(ext_compile_cmds) + " && echo '__EXT_OK__'",
+                        timeout=35,
+                    )
+                    if "__EXT_OK__" not in ext_out:
+                        bg_job.status = "failed"
+                        bg_job.error_reason = ext_out.strip()[:500] or "板端外部 .c 文件编译失败"
+                        bg_job.completed_at = utc_now_naive()
+                        await bg_db.commit()
+                        return
 
-                if "__TUNER_COMPILE_OK__" not in comp_out:
+                build_res = await compile_and_deploy_on_board(
+                    board=bg_board,
+                    remote_bin_path=f"{work_dir}/tuner",
+                    main_c_source=tuner_c,
+                    main_flags="-O2 -std=c11 -pthread",
+                    extra_libs=["-lm"],
+                    timeout=45,
+                )
+                bg_job.log = (bg_job.log or "") + f"[1. 编译 C 程序库与调参器 ({build_res.get('compiler') or 'gcc'})]\n{build_res.get('log', '')}\n"
+
+                if not build_res["ok"]:
                     bg_job.status = "failed"
-                    bg_job.error_reason = comp_out.strip()[:500] or "板端 gcc 编译失败"
+                    bg_job.error_reason = (build_res.get("error") or "").strip()[:500] or "自动调参器编译失败"
                     bg_job.completed_at = utc_now_naive()
                     await bg_db.commit()
                     await board_manager.exec_on_board(bg_board, f"rm -rf {shlex.quote(work_dir)}", timeout=5)

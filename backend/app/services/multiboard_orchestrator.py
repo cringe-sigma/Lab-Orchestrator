@@ -12,6 +12,7 @@ from app.services.board_manager import board_manager
 from app.services.c_library_service import BUILTIN_C_LIBRARY
 from app.services.contention_engine import CoreInterfererConfig, _generate_core_interferer_fn
 from app.services.gcc_opt_inspector import sanitize_gcc_flags
+from app.services.remote_compiler import compile_and_deploy_on_board
 
 _BUILTIN_META_MAP: dict[str, dict[str, Any]] = {b["key"]: b for b in BUILTIN_C_LIBRARY}
 
@@ -414,10 +415,14 @@ def _wrap_isolated_c_body(fn_name: str, c_body: str) -> str:
     macro_names = re.findall(r"^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)", c_body, flags=re.MULTILINE)
     undefs = "\n".join(f"#undef {m}" for m in dict.fromkeys(macro_names))
     return f"""
-static __attribute__((noinline)) uint64_t {fn_name}(uint8_t *vbuf, size_t vlen) {{
+static __attribute__((noinline)) uint64_t {fn_name}(uint8_t *vbuf, size_t vlen, int rep) {{
+    uint8_t *buf = vbuf;
+    size_t len = vlen;
+    uint64_t sink = 0;
     uint64_t checksum = 0;
+    (void)vbuf; (void)vlen; (void)buf; (void)len; (void)rep; (void)sink;
 {c_body}
-    return checksum;
+    return checksum + sink;
 }}
 {undefs}
 """
@@ -510,16 +515,21 @@ async def _measure_stage_on_physical_board(
     wdir = f"/dev/shm/lab_mb_stage_{st.stage_id}_{slot_idx}"
     v_macros = re.findall(r"^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)", v_body, flags=re.MULTILINE)
     v_undefs = "\n".join(f"#undef {m}" for m in dict.fromkeys(v_macros))
-    v_src = f"""#include <stddef.h>
+    v_src = f"""#include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 uint64_t run_stage_victim(uint8_t *vbuf, size_t vlen) {{
+    uint8_t *buf = vbuf;
+    size_t len = vlen;
+    uint64_t sink = 0;
     uint64_t checksum = 0;
+    (void)buf; (void)len; (void)sink;
     for (int rep = 0; rep < {iters}; ++rep) {{
 {v_body}
     }}
-    return checksum;
+    return checksum + sink;
 }}
 {v_undefs}
 """
@@ -542,7 +552,7 @@ uint64_t run_stage_victim(uint8_t *vbuf, size_t vlen) {{
                 bg_ws_kb_list.append(max(64, min(8192, c_ws)))
                 bg_enabled_list.append(1)
                 bg_dispatch_cases.append(
-                    f"        case {cid}: while (__atomic_load_n(&g_phase, __ATOMIC_RELAXED) == 2) {{ acc += {fn_name}(buf, blen); }} break;"
+                    f"        case {cid}: {{ int bg_rep = 0; while (__atomic_load_n(&g_phase, __ATOMIC_RELAXED) == 2) {{ acc += {fn_name}(buf, blen, bg_rep); bg_rep = (bg_rep + 1) & 1023; }} }} break;"
                 )
     else:
         for cfg in if_cfgs:
@@ -565,6 +575,7 @@ uint64_t run_stage_victim(uint8_t *vbuf, size_t vlen) {{
     )
 
     h_src = f"""#define _GNU_SOURCE
+#include <math.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
@@ -679,17 +690,24 @@ int main(void) {{
     return 0;
 }}"""
 
-    cmd = (
-        f"set -e\n"
-        f"mkdir -p {wdir}\n"
-        f"cat <<'__EOF_MBV__' > {wdir}/v.c\n{v_src}\n__EOF_MBV__\n"
-        f"cat <<'__EOF_MBH__' > {wdir}/h.c\n{h_src}\n__EOF_MBH__\n"
-        f"gcc {opt} -std=c11 -c {wdir}/v.c -o {wdir}/v.o 2>&1\n"
-        f"gcc -O2 -std=c11 -pthread {wdir}/h.c {wdir}/v.o -o {wdir}/run 2>&1\n"
-        f"set +e\n"
-        f"{wdir}/run 2>&1; RC=$?; rm -rf {wdir}; exit $RC"
+    build_res = await compile_and_deploy_on_board(
+        board=board,
+        remote_bin_path=f"{wdir}/run",
+        main_c_source=h_src,
+        main_flags="-O2 -std=c11 -pthread",
+        units=[{"source": v_src, "flags": opt}],
+        extra_libs=["-lm"],
+        timeout=45,
     )
-    out = await board_manager.exec_on_board(board, cmd, timeout=45)
+    if not build_res["ok"]:
+        await board_manager.exec_on_board(board, f"rm -rf {wdir} 2>/dev/null || true", timeout=5)
+        raise RuntimeError(f"节点 {st.stage_id} 在板卡 {board.name} 上编译失败: {build_res['error'][:360]}")
+
+    out = await board_manager.exec_on_board(
+        board,
+        f"{wdir}/run 2>&1; RC=$?; rm -rf {wdir}; exit $RC",
+        timeout=45,
+    )
     if out.startswith("错误:") or "__MB_RES__" not in out:
         raise RuntimeError(f"节点 {st.stage_id} 在板卡 {board.name} 上执行失败: {out.strip()[:360]}")
 

@@ -64,7 +64,7 @@ const form = reactive({
   install_pubkey: true,
   write_ssh_config: true,
   clear_password_after_key: true,
-  auto_install_gcc: false,
+  auto_install_gcc: true,
   jump_host: '',
   jump_port: 22,
   jump_username: '',

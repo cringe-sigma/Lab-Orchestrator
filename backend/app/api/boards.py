@@ -33,6 +33,10 @@ from app.services.ssh_bootstrap import (
     run_one_click_ssh_bootstrap,
     serial_enable_board_ssh_and_fetch_ip,
 )
+from app.services.remote_compiler import (
+    describe_board_effective_compiler,
+    install_board_gcc_with_ssh_proxy,
+)
 from app.services.board_discovery import (
     parse_hw_info_json,
     ensure_memory_topology_in_hw_info,
@@ -214,6 +218,8 @@ async def _build_board_responses(
             description=b.description or "",
         )
         parsed_hw["power_control"] = extract_board_power_config(parsed_hw, mask_secret=True)
+        if b.conn_type == ConnType.SSH.value:
+            parsed_hw["compiler_status"] = describe_board_effective_compiler(b)
         items.append(
             BoardResponse(
                 id=b.id,
@@ -1272,6 +1278,53 @@ async def register_http_agent(data: dict, db: AsyncSession = Depends(get_db)):
     board.last_heartbeat = utc_now_naive()
     await db.commit()
     return {"board_id": board.id, "name": board.name}
+
+
+class BoardInstallGccRequest(BaseModel):
+    sudo_password: str = ""
+
+
+@router.post("/{board_id}/install-gcc")
+async def install_board_native_gcc(
+    board_id: int,
+    body: BoardInstallGccRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("boards:exec")),
+):
+    """在目标 Linux 开发板上一键安装原生 gcc + libc6-dev（若开发板网线直连无外网，自动启用服务器 SSH 反向隧道代理联网下载）"""
+    board = await db.get(Board, board_id)
+    if not board or not board.is_active:
+        raise HTTPException(status_code=404, detail="板子不存在")
+    if board.conn_type != ConnType.SSH.value:
+        raise HTTPException(status_code=400, detail="仅 SSH 连接的 Linux 开发板支持在线安装 gcc")
+
+    perms = await get_effective_permissions(user, db)
+    if board.locked_by and board.locked_by != user.id and "users:manage" not in perms:
+        raise HTTPException(status_code=409, detail="该开发板当前正被其他成员独占锁定，无法执行环境安装")
+
+    try:
+        res = await install_board_gcc_with_ssh_proxy(board, sudo_password=body.sudo_password or "")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"连接开发板安装 gcc 失败: {exc}") from exc
+
+    if res.get("ok"):
+        await probe_single_ssh_board(db, board, force_even_if_locked=True, manual_trigger=True)
+        await db.refresh(board)
+        await record_audit_log(
+            db,
+            user.id,
+            user.username,
+            "board:install_gcc",
+            board_id=board.id,
+            board_name=board.name,
+            details=res.get("message") or "一键安装板端原生 gcc",
+        )
+
+    resp_board = (await _build_board_responses([board], db, show_token=("boards:create" in perms)))[0]
+    return {
+        **res,
+        "board": resp_board,
+    }
 
 
 @router.get("/{board_id}/pending-commands")
