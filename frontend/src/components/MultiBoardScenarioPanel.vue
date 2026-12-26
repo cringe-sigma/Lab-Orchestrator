@@ -382,7 +382,7 @@ function stageHeadroomFactor(st: MultiBoardStageSpec): number {
 }
 
 /**
- * 基于当前 DAG 拓扑（串行流水线或分支汇聚）由各阶段预算 + 板间通信耗时汇总端到端截止期 D_E2E
+ * 基于当前 DAG 拓扑（串行流水线或分支汇聚）由各阶段预算 + 板间通信耗时汇总端到端总时限
  */
 function computeCriticalPathBudgetSum(
   stageList: MultiBoardStageSpec[],
@@ -435,11 +435,11 @@ function syncResultBudgetsInPlace() {
 function syncDeadlineFromStageBudgets() {
   editableDeadlineMs.value = computeCriticalPathBudgetSum(stages.value, links.value)
   syncResultBudgetsInPlace()
-  calibNotice.value = `已按各节点预算与板间通信关键路径汇总更新 D_E2E = ${editableDeadlineMs.value} ms`
+  calibNotice.value = `已按各节点阶段预算与板间通信关键路径汇总更新总时限 = ${editableDeadlineMs.value} ms`
 }
 
 /**
- * 能力 1：按单核基线 Solo 自动标定阶段预算与总截止期 D_E2E
+ * 能力 1：按单核基线 Solo 自动标定阶段预算与端到端总时限
  * - ensurePhysicalFirst=true 时若绑定了物理板且尚未实测，先自动执行一次真机测量再按真机 Solo 标定
  */
 async function calibrateBudgetsFromSolo(ensurePhysicalFirst = false, onlyStageId = '') {
@@ -468,7 +468,7 @@ async function calibrateBudgetsFromSolo(ensurePhysicalFirst = false, onlyStageId
   }
   editableDeadlineMs.value = computeCriticalPathBudgetSum(stages.value, links.value)
   syncResultBudgetsInPlace()
-  calibNotice.value = `已按单核 Solo 标定预算（${parts.join(' · ')}），D_E2E = ${editableDeadlineMs.value} ms`
+  calibNotice.value = `已按单核 Solo 标定预算（${parts.join(' · ')}），总时限 = ${editableDeadlineMs.value} ms`
 }
 
 /**
@@ -540,7 +540,7 @@ function resetTemplateBudgetsAndIters() {
       st.working_set_kb = tSt.working_set_kb
     }
   }
-  calibNotice.value = '已恢复场景模板默认阶段预算、端到端截止期与单帧迭代次数'
+  calibNotice.value = '已恢复场景模板默认阶段预算、端到端总时限与单帧迭代次数'
   triggerRun(false)
 }
 
@@ -818,8 +818,11 @@ watch(
         >
           公开基准推演
         </button>
-        <label class="mb-dl-inp" title="端到端因果链截止期 D_E2E (ms)，可直接手改立即刷新达标判定">
-          <span>D<sub>E2E</sub></span>
+        <label
+          class="mb-dl-inp"
+          title="端到端总时限：一帧数据从入口板卡经所有节点计算与板间通信到末尾板卡输出的总耗时红线 (ms)，可直接手改立即刷新达标判定"
+        >
+          <span>总时限</span>
           <input v-model.number="editableDeadlineMs" type="number" min="0.5" max="5000" step="0.5" />
           <small>ms</small>
         </label>
@@ -909,7 +912,7 @@ watch(
           type="button"
           class="mrs-link-btn accent"
           :disabled="running || calibratingWorkload"
-          title="若已绑定开发板且尚未真机实测，先自动跑一次真机 Solo，再按 Solo×安全裕度设定各节点预算与总截止期 D_E2E"
+          title="若已绑定开发板且尚未真机实测，先自动跑一次真机 Solo，再按 Solo×安全裕度设定各节点预算与端到端总时限"
           @click="calibrateBudgetsFromSolo(true)"
         >
           🎯 按真机 Solo 一键标定全链路预算
@@ -958,7 +961,7 @@ watch(
     <!-- 双模式同屏对比摘要条（点击「⇄ 双模式对比」后展开） -->
     <div v-if="dualCompare" class="mb-dual-compare-card">
       <div class="mdcc-head">
-        <strong>端到端双模式对照（实际部署真实应用组 vs 最坏干扰搜索安全上界 · 截止期 {{ editableDeadlineMs }} ms）</strong>
+        <strong>端到端双模式对照（实际部署真实应用组 vs 最坏干扰搜索安全上界 · 总时限 {{ editableDeadlineMs }} ms）</strong>
         <button type="button" class="mbl-clr" @click="dualCompare = null">✕ 收起对比</button>
       </div>
       <div class="mdcc-grid">
@@ -1480,7 +1483,7 @@ watch(
               type="button"
               class="mrs-link-btn accent"
               :disabled="running || calibratingWorkload"
-              :title="`按当前节点单核 Solo × ${stageHeadroomFactor(activeStageEdit)}× 安全裕度自动设定本节点预算并同步 D_E2E`"
+              :title="`按当前节点单核 Solo × ${stageHeadroomFactor(activeStageEdit)}× 安全裕度自动设定本节点预算并同步端到端总时限`"
               @click="calibrateBudgetsFromSolo(true, activeStageEdit.stage_id)"
             >
               🎯 按Solo定预算
@@ -1497,10 +1500,10 @@ watch(
             <button
               type="button"
               class="mrs-link-btn"
-              title="按各阶段当前预算与板间通信关键路径重新汇总顶部总截止期 D_E2E"
+              title="按各阶段当前预算与板间通信关键路径重新汇总顶部端到端总时限"
               @click="syncDeadlineFromStageBudgets"
             >
-              ∑ 汇总D_E2E
+              ∑ 汇总总时限
             </button>
           </div>
 
@@ -1638,7 +1641,7 @@ watch(
           <span><i class="g-sw solo" />单核计算耗时</span>
           <span><i class="g-sw net" />同板多核争用延时 (+ΔT)</span>
           <span><i class="g-sw hwm" />最坏抖动上界</span>
-          <span><i class="g-sw dl" />端到端截止期 D<sub>E2E</sub></span>
+          <span><i class="g-sw dl" />端到端总时限</span>
           <button
             v-if="mbViewLayer !== 'gantt'"
             type="button"
@@ -1751,7 +1754,7 @@ watch(
           fill="#991b1b"
         />
         <text :x="ganttScene.deadlineX" y="14.5" text-anchor="middle" class="svg-dl-tag">
-          截止期 {{ editableDeadlineMs }}ms
+          总时限 {{ editableDeadlineMs }}ms
         </text>
       </svg>
     </div>

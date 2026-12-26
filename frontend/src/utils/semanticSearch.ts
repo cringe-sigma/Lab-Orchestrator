@@ -166,12 +166,15 @@ const DOMAIN_EXPANSION_RULES: Array<{
     ],
   },
   {
-    triggers: ['deadline', 'slack', '时限', '截止', '余量'],
+    triggers: ['deadline', 'slack', '时限', '截止', '余量', '总时限', '预算'],
     expansions: [
       'deadline',
       'd_max',
       'd_e2e',
       'slack',
+      '总时限',
+      '端到端总时限',
+      '阶段预算',
       '截止时限',
       '截止期',
       '时限余量',
