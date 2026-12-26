@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import MultiChartGallery from './MultiChartGallery.vue'
+import MulticoreAttributionPanel from './MulticoreAttributionPanel.vue'
+import AvionicsComplianceReportPanel from './AvionicsComplianceReportPanel.vue'
 import { matchesSemanticSearch } from '../utils/semanticSearch'
 import {
   contentionApi,
+  type DataLedgerBatchCatalogItem,
+  type DataLedgerBoardCatalogItem,
   type DataLedgerRow,
   type CoreInterfererSpec,
 } from '../api/client'
@@ -23,15 +28,54 @@ const loading = ref(false)
 const includeReference = ref(false)
 const serverRows = ref<DataLedgerRow[]>([])
 const importedRows = ref<DataLedgerRow[]>([])
+const boardsCatalog = ref<DataLedgerBoardCatalogItem[]>([])
+const experimentBatches = ref<DataLedgerBatchCatalogItem[]>([])
 const liveCount = ref(0)
 const errMsg = ref('')
 const okToast = ref('')
 const importInputRef = ref<HTMLInputElement | null>(null)
 
-// ===== 工作簿子视图 =====
-const wbView = ref<'grid' | 'charts' | 'pivot' | 'diff' | 'explorer'>('grid')
+const route = useRoute()
+const router = useRouter()
 
-// ===== 8 维分面筛选状态 =====
+type WbViewKey = 'attribution' | 'grid' | 'charts' | 'pivot' | 'diff' | 'explorer' | 'avionics'
+function resolveWbViewFromQuery(q: unknown): WbViewKey {
+  if (
+    q === 'attribution' ||
+    q === 'grid' ||
+    q === 'charts' ||
+    q === 'pivot' ||
+    q === 'diff' ||
+    q === 'explorer' ||
+    q === 'avionics'
+  ) {
+    return q
+  }
+  return 'attribution'
+}
+
+// ===== 工作簿子视图（支持 URL ?tab=workbook&wb=... 直达） =====
+const wbView = ref<WbViewKey>(resolveWbViewFromQuery(route.query.wb))
+
+watch(
+  () => route.query.wb,
+  (q) => {
+    const next = resolveWbViewFromQuery(q)
+    if (wbView.value !== next) wbView.value = next
+  },
+)
+
+function switchWbView(k: WbViewKey) {
+  wbView.value = k
+  if (route.path === '/contention' && route.query.tab === 'workbook' && route.query.wb !== k) {
+    router.replace({ path: '/contention', query: { ...route.query, tab: 'workbook', wb: k } })
+  }
+}
+
+// ===== 跨板 + 批次 + 通道家族 + 多维分类筛选状态 =====
+const filterBoardId = ref<string>('ALL')
+const filterBatchKey = ref<string>('ALL')
+const filterChannelFamily = ref<string>('ALL')
 const filterSource = ref<string>('ALL')
 const filterProgram = ref<string>('ALL')
 const filterChannel = ref<string>('ALL')
@@ -144,8 +188,11 @@ async function loadLedger() {
   loading.value = true
   errMsg.value = ''
   try {
-    const res = await contentionApi.getDataLedger(props.boardId || undefined, includeReference.value)
+    // 默认拉取全平台所有开发板的实测数据，防止切换到新接入开发板 (如 pi5) 时其它开发板的已有实测记录被静默隐藏
+    const res = await contentionApi.getDataLedger(undefined, includeReference.value)
     serverRows.value = res.data.rows
+    boardsCatalog.value = res.data.boards_catalog || []
+    experimentBatches.value = res.data.experiment_batches || []
     liveCount.value = res.data.live_count
     // 默认预装两条同程序不同干扰的对比项供 A/B 差分视图开箱检视
     if (compareUids.value.length === 0 && res.data.rows.length >= 2) {
@@ -164,7 +211,7 @@ async function loadLedger() {
 }
 
 watch(
-  () => [props.boardId, includeReference.value],
+  () => includeReference.value,
   () => {
     loadLedger()
   },
@@ -175,6 +222,75 @@ onMounted(() => {
 })
 
 const allRows = computed<DataLedgerRow[]>(() => [...importedRows.value, ...serverRows.value])
+
+function resolveRowChannelFamily(r: DataLedgerRow): string {
+  if (r.channel_family && r.channel_family !== 'IDLE_BASE') return r.channel_family
+  const p = (r.dominant_channel || '').toLowerCase()
+  if (p === 'hetero') return 'HETERO_MULTI'
+  if (p === 'row_buffer') return 'DRAM_ROW'
+  if (p === 'tlb') return 'MMU_TLB'
+  if (p === 'bus_coherency') return 'BUS_COH'
+  if (p === 'cache' || p === 'asm_micro') return 'LLC_CACHE'
+  if (p === 'idle') return 'IDLE_BASE'
+  return 'MEM_BW'
+}
+
+const CHANNEL_FAMILY_PILLS: Array<{ key: string; label: string }> = [
+  { key: 'ALL', label: '全部干扰通道' },
+  { key: 'DRAM_ROW', label: 'DRAM 行缓冲' },
+  { key: 'MMU_TLB', label: 'MMU/TLB 页表' },
+  { key: 'LLC_CACHE', label: 'Shared LLC 缓存' },
+  { key: 'MEM_BW', label: '主存带宽队列' },
+  { key: 'BUS_COH', label: '一致性总线' },
+  { key: 'HETERO_MULTI', label: '多核异构组合' },
+]
+
+const channelFamilyCounts = computed(() => {
+  const m: Record<string, number> = { ALL: 0 }
+  for (const r of allRows.value) {
+    if (r.archived) continue
+    if (filterBoardId.value !== 'ALL' && String(r.board_id) !== filterBoardId.value) continue
+    if (filterBatchKey.value !== 'ALL' && r.batch_key !== filterBatchKey.value) continue
+    m.ALL = (m.ALL || 0) + 1
+    const fam = resolveRowChannelFamily(r)
+    m[fam] = (m[fam] || 0) + 1
+  }
+  return m
+})
+
+const boardFilterPills = computed(() => {
+  const counts = new Map<number, { id: number; name: string; count: number }>()
+  for (const b of boardsCatalog.value) {
+    counts.set(b.id, { id: b.id, name: b.name, count: 0 })
+  }
+  for (const r of allRows.value) {
+    if (r.archived) continue
+    const cur = counts.get(r.board_id)
+    if (cur) cur.count++
+    else counts.set(r.board_id, { id: r.board_id, name: r.board_name, count: 1 })
+  }
+  return Array.from(counts.values())
+})
+
+const visibleBatchesForBoard = computed(() => {
+  if (filterBoardId.value === 'ALL') return experimentBatches.value
+  return experimentBatches.value.filter((b) => String(b.board_id) === filterBoardId.value)
+})
+
+const hasActiveFilters = computed(
+  () =>
+    filterBoardId.value !== 'ALL' ||
+    filterBatchKey.value !== 'ALL' ||
+    filterChannelFamily.value !== 'ALL' ||
+    filterSource.value !== 'ALL' ||
+    filterProgram.value !== 'ALL' ||
+    filterChannel.value !== 'ALL' ||
+    filterCores.value !== 'ALL' ||
+    filterIfBand.value !== 'ALL' ||
+    filterGroup.value !== 'ALL' ||
+    filterCuration.value !== 'NORMAL' ||
+    Boolean(searchKeyword.value.trim()),
+)
 
 const facetPrograms = computed(() =>
   Array.from(new Set(allRows.value.map((r) => r.program_name))).sort(),
@@ -198,6 +314,9 @@ const filteredRows = computed<DataLedgerRow[]>(() => {
       if (filterCuration.value === 'MASKED_ONLY' && r.significant_3pct) return false
     }
 
+    if (filterBoardId.value !== 'ALL' && String(r.board_id) !== filterBoardId.value) return false
+    if (filterBatchKey.value !== 'ALL' && r.batch_key !== filterBatchKey.value) return false
+    if (filterChannelFamily.value !== 'ALL' && resolveRowChannelFamily(r) !== filterChannelFamily.value) return false
     if (filterSource.value !== 'ALL' && r.source_kind !== filterSource.value) return false
     if (filterProgram.value !== 'ALL' && r.program_name !== filterProgram.value) return false
     if (filterChannel.value !== 'ALL' && r.dominant_channel !== filterChannel.value) return false
@@ -249,6 +368,9 @@ function toggleSort(field: SortField) {
 }
 
 function resetFilters() {
+  filterBoardId.value = 'ALL'
+  filterBatchKey.value = 'ALL'
+  filterChannelFamily.value = 'ALL'
   filterSource.value = 'ALL'
   filterProgram.value = 'ALL'
   filterChannel.value = 'ALL'
@@ -257,6 +379,26 @@ function resetFilters() {
   filterGroup.value = 'ALL'
   filterCuration.value = 'NORMAL'
   searchKeyword.value = ''
+}
+
+function handleAttributionDrillToGrid(payload: { channelFamily?: string; programName?: string; activeCores?: string }) {
+  if (payload.channelFamily) filterChannelFamily.value = payload.channelFamily
+  if (payload.programName) filterProgram.value = payload.programName
+  if (payload.activeCores) filterCores.value = payload.activeCores
+  switchWbView('grid')
+}
+
+function quickExtractDownload(fmt: 'csv' | 'json' | 'latex' | 'markdown') {
+  exportScope.value = selectedUids.value.length > 0 ? 'selected' : 'filtered'
+  exportFormat.value = fmt
+  downloadExportFile()
+  notifyOk(`已直接提取并下载 ${exportTargetRows.value.length} 条记录 (${fmt.toUpperCase()})`)
+}
+
+async function quickCopyLatexTable() {
+  exportScope.value = selectedUids.value.length > 0 ? 'selected' : 'filtered'
+  exportFormat.value = 'latex'
+  await copyExportContent()
 }
 
 // ===== 顶部汇总统计指标 =====
@@ -971,29 +1113,73 @@ function downloadExportFile() {
       <button type="button" @click="okToast = ''">✕</button>
     </div>
 
-    <!-- 简洁单行检索栏 + 按需展开的高级分面筛选 -->
+    <!-- 1. 显式「已有实验数据提取 & 分类筛选舱」（一眼看清所有板卡与历史实验批次，支持顶栏一键提取导出） -->
     <div class="facet-panel card">
-      <div class="fp-quick-row">
-        <input
-          v-model="searchKeyword"
-          class="fp-search-inp"
-          placeholder="搜索受测程序 / 干扰原语 / 分组 / 批注..."
-        />
-        <select v-model="filterProgram" class="fp-sel">
-          <option value="ALL">全部受测程序 ({{ facetPrograms.length }})</option>
-          <option v-for="pn in facetPrograms" :key="pn" :value="pn">{{ pn }}</option>
-        </select>
-        <select v-model="filterChannel" class="fp-sel">
-          <option value="ALL">全部干扰通道</option>
-          <option v-for="ch in facetChannels" :key="ch" :value="ch">
-            {{ channelLabels[ch] || ch }}
-          </option>
-        </select>
-        <label class="ref-chk" title="默认仅显示开发板真实跑出的实验记录；勾选后可临时载入 24 条内置示例数据用于预览多图表">
-          <input type="checkbox" v-model="includeReference" />
-          叠加内置示例数据 (24条)
-        </label>
-        <div class="fp-actions" style="margin-left: auto">
+      <!-- 第一层：按开发板 + 按历史实验批次快速提取 + 右侧一键提取导出 -->
+      <div class="extractor-band">
+        <div class="eb-left">
+          <span class="eb-tag">① 选择已有数据源</span>
+          <div class="pill-group">
+            <button
+              type="button"
+              class="cat-pill"
+              :class="{ active: filterBoardId === 'ALL' }"
+              @click="filterBoardId = 'ALL'; filterBatchKey = 'ALL'"
+            >
+              全部开发板 ({{ allRows.filter((x) => !x.archived).length }})
+            </button>
+            <button
+              v-for="bp in boardFilterPills"
+              :key="bp.id"
+              type="button"
+              class="cat-pill"
+              :class="{ active: filterBoardId === String(bp.id) }"
+              @click="filterBoardId = String(bp.id); filterBatchKey = 'ALL'"
+            >
+              {{ bp.name }} ({{ bp.count }})
+            </button>
+          </div>
+
+          <select
+            v-if="visibleBatchesForBoard.length > 0"
+            v-model="filterBatchKey"
+            class="fp-sel batch-sel"
+            title="直接提取某一次历史批量测试、最坏干扰搜索或单次精测集的数据"
+          >
+            <option value="ALL">全部历史实验批次 ({{ visibleBatchesForBoard.length }} 批)</option>
+            <option
+              v-for="bt in visibleBatchesForBoard"
+              :key="bt.batch_key"
+              :value="bt.batch_key"
+            >
+              {{ bt.title }} ({{ bt.record_count }}条 · 峰值{{ bt.max_hwm_if.toFixed(2) }}×)
+            </option>
+          </select>
+
+          <button
+            v-if="workbookSummary.starredTotal > 0"
+            type="button"
+            class="cat-pill star"
+            :class="{ active: filterCuration === 'STARRED' }"
+            @click="filterCuration = filterCuration === 'STARRED' ? 'NORMAL' : 'STARRED'"
+          >
+            ★ 星标精选 ({{ workbookSummary.starredTotal }})
+          </button>
+        </div>
+
+        <div class="eb-right">
+          <span class="eb-export-lbl">
+            一键提取{{ selectedUids.length > 0 ? `已勾选(${selectedUids.length}条)` : `当前集(${filteredRows.length}条)` }}：
+          </span>
+          <button type="button" class="btn-xs primary" :disabled="!filteredRows.length" @click="quickExtractDownload('csv')">
+            📥 提取 CSV (Excel)
+          </button>
+          <button type="button" class="btn-xs" :disabled="!filteredRows.length" @click="quickExtractDownload('json')">
+            📥 JSON
+          </button>
+          <button type="button" class="btn-xs" :disabled="!filteredRows.length" @click="quickCopyLatexTable">
+            📋 LaTeX 三线表
+          </button>
           <button type="button" class="btn-xs" @click="triggerImportFile">导入 CSV/JSON</button>
           <input
             ref="importInputRef"
@@ -1002,98 +1188,131 @@ function downloadExportFile() {
             style="display: none"
             @change="handleImportFile"
           />
-          <button type="button" class="btn-xs" @click="resetFilters">重置</button>
-          <button type="button" class="btn-xs primary" @click="loadLedger">
-            {{ loading ? '同步中...' : '刷新' }}
+          <button type="button" class="btn-xs" @click="loadLedger">
+            {{ loading ? '同步中...' : '↻ 刷新' }}
           </button>
         </div>
       </div>
 
-      <details class="rvs-fold" style="margin-top: 8px">
-        <summary>
-          <span class="rvs-fold-title">更多高级筛选条件（记录来源 · 激活核数 · 减速分档 · 课题分组 · 显著状态）</span>
-        </summary>
-        <div class="rvs-fold-body">
-          <div class="facet-grid five-cols">
-            <label>
-              <span>记录来源</span>
-              <select v-model="filterSource">
-                <option value="ALL">全部来源</option>
-                <option value="SINGLE">单组精测</option>
-                <option value="BATCH">批量矩阵</option>
-                <option value="AUTOTUNE">自动调参</option>
-                <option value="IMPORT">本地导入</option>
-                <option value="REF">标准参考集</option>
-              </select>
-            </label>
-            <label>
-              <span>激活干扰核数</span>
-              <select v-model="filterCores">
-                <option value="ALL">全部核数</option>
-                <option value="1">1 核 (1C)</option>
-                <option value="2">2 核 (2C)</option>
-                <option value="3+">3 核及以上 (3C+)</option>
-              </select>
-            </label>
-            <label>
-              <span>减速强度分档</span>
-              <select v-model="filterIfBand">
-                <option value="ALL">全部强度区间</option>
-                <option value="MILD">&lt; 1.40× (轻度)</option>
-                <option value="UNSAT">1.40~2.20× (未饱和)</option>
-                <option value="SWEET">2.20~3.20× (诊断区)</option>
-                <option value="HIGH">&ge; 3.20× (高压区)</option>
-              </select>
-            </label>
-            <label>
-              <span>课题实验分组</span>
-              <select v-model="filterGroup">
-                <option value="ALL">全部实验组</option>
-                <option value="__UNGROUPED__">(未归组)</option>
-                <option v-for="gp in facetGroups" :key="gp" :value="gp">{{ gp }}</option>
-              </select>
-            </label>
-            <label>
-              <span>整理与显著状态</span>
-              <select v-model="filterCuration">
-                <option value="NORMAL">正常记录</option>
-                <option value="STARRED">★ 论文精选集</option>
-                <option value="SIG_ONLY">显著争用 (ΔT ≥ 3%)</option>
-                <option value="MASKED_ONLY">饱和掩蔽 (ΔT &lt; 3%)</option>
-                <option value="ARCHIVED">已归档回收站</option>
-              </select>
-            </label>
-          </div>
+      <!-- 第二层：直观可视化分类胶囊（按物理干扰通道 · 并发核数 · 受测程序 · 减速严重度快速切片） -->
+      <div class="visual-facets-row">
+        <span class="eb-tag alt">② 分类筛选</span>
+        <div class="pill-group">
+          <button
+            v-for="cf in CHANNEL_FAMILY_PILLS"
+            :key="cf.key"
+            type="button"
+            class="cat-pill"
+            :class="{ active: filterChannelFamily === cf.key }"
+            @click="filterChannelFamily = cf.key"
+          >
+            {{ cf.label }} ({{ channelFamilyCounts[cf.key] || 0 }})
+          </button>
         </div>
-      </details>
+
+        <div class="pill-group">
+          <button
+            v-for="ck in [
+              { k: 'ALL', l: '全部核数' },
+              { k: '1', l: '1核干扰' },
+              { k: '2', l: '2核干扰' },
+              { k: '3+', l: '3核+满载' },
+            ]"
+            :key="ck.k"
+            type="button"
+            class="cat-pill"
+            :class="{ active: filterCores === ck.k }"
+            @click="filterCores = ck.k"
+          >
+            {{ ck.l }}
+          </button>
+        </div>
+
+        <select v-model="filterProgram" class="fp-sel">
+          <option value="ALL">全部受测程序 ({{ facetPrograms.length }})</option>
+          <option v-for="pn in facetPrograms" :key="pn" :value="pn">{{ pn }}</option>
+        </select>
+
+        <select v-model="filterIfBand" class="fp-sel">
+          <option value="ALL">全部减速严重度</option>
+          <option value="MILD">&lt; 1.40× (轻度)</option>
+          <option value="UNSAT">1.40~2.20× (中度)</option>
+          <option value="SWEET">2.20~3.20× (显著高压)</option>
+          <option value="HIGH">&ge; 3.20× (极端争用)</option>
+        </select>
+
+        <input
+          v-model="searchKeyword"
+          class="fp-search-inp"
+          placeholder="搜索程序 / 原语 / 步长 / 分组 / 批注..."
+        />
+
+        <label class="ref-chk" title="勾选后可叠加 24 条标准正交参考记录用于对照">
+          <input type="checkbox" v-model="includeReference" />
+          含参考集
+        </label>
+
+        <button v-if="hasActiveFilters" type="button" class="btn-xs danger" @click="resetFilters">
+          ✕ 清空筛选
+        </button>
+      </div>
     </div>
 
-    <!-- 五大工作簿子模块切换栏 -->
+    <!-- 七大分析、提取与适航报告模块切换栏 -->
     <div class="wb-subtabs">
-      <button type="button" :class="{ active: wbView === 'grid' }" @click="wbView = 'grid'">
-        实验数据记录表 ({{ filteredRows.length }})
+      <button type="button" :class="{ active: wbView === 'attribution' }" @click="switchWbView('attribution')">
+        🔍 多核干扰归因分析
       </button>
-      <button type="button" :class="{ active: wbView === 'charts' }" @click="wbView = 'charts'">
-        多维统计图表
+      <button type="button" :class="{ active: wbView === 'grid' }" @click="switchWbView('grid')">
+        🗂 分类数据明细与提取 ({{ filteredRows.length }})
       </button>
-      <button type="button" :class="{ active: wbView === 'pivot' }" @click="wbView = 'pivot'">
-        分组汇总表
+      <button type="button" :class="{ active: wbView === 'charts' }" @click="switchWbView('charts')">
+        📊 多维统计图表库
       </button>
-      <button type="button" :class="{ active: wbView === 'diff' }" @click="wbView = 'diff'">
-        多方案并排对比 ({{ comparedRows.length }})
+      <button type="button" :class="{ active: wbView === 'pivot' }" @click="switchWbView('pivot')">
+        📐 分组透视汇总
       </button>
-      <button type="button" :class="{ active: wbView === 'explorer' }" @click="wbView = 'explorer'">
-        散点图与数据导出
+      <button type="button" :class="{ active: wbView === 'diff' }" @click="switchWbView('diff')">
+        ⚖ 多方案并排差分 ({{ comparedRows.length }})
+      </button>
+      <button type="button" :class="{ active: wbView === 'explorer' }" @click="switchWbView('explorer')">
+        🔬 散点关联与多格式脚本
+      </button>
+      <button type="button" :class="{ active: wbView === 'avionics' }" @click="switchWbView('avionics')">
+        ✈️ 航电适航报告 (AC 20-193 / DO-178C / DO-254)
       </button>
     </div>
+
+    <!-- ========================================================== -->
+    <!-- SUB-VIEW 00: 多核共享存储干扰因果归因工作台                 -->
+    <!-- ========================================================== -->
+    <MulticoreAttributionPanel
+      v-if="wbView === 'attribution'"
+      :rows="filteredRows"
+      :boards-catalog="boardsCatalog"
+      @inspect-row="openRowInspector"
+      @apply-config="(p) => emit('apply-config', p)"
+      @filter-category="handleAttributionDrillToGrid"
+      @open-avionics="switchWbView('avionics')"
+    />
+
+    <!-- ========================================================== -->
+    <!-- SUB-VIEW 06: 航空电子标准 DO-178C / DO-254 / AC 20-193 报告 -->
+    <!-- ========================================================== -->
+    <AvionicsComplianceReportPanel
+      v-else-if="wbView === 'avionics'"
+      :rows="filteredRows"
+      :boards-catalog="boardsCatalog"
+      :selected-board-filter="filterBoardId"
+    />
 
     <!-- ========================================================== -->
     <!-- SUB-VIEW 02: 多类型科研图表可视化画廊 (9 种图表 + 矢量导出) -->
     <!-- ========================================================== -->
     <MultiChartGallery
-      v-if="wbView === 'charts'"
+      v-else-if="wbView === 'charts'"
       :rows="filteredRows"
-      title="筛选集多类型科研图表展示台（与上方 8 维分面筛选器实时联动）"
+      title="筛选集多类型科研图表展示台（与上方分类筛选胶囊实时联动）"
     />
 
     <!-- ========================================================== -->
@@ -1797,12 +2016,18 @@ function downloadExportFile() {
           <button type="button" @click="detailRow = null">✕</button>
         </div>
         <div class="insp-meta">
-          <div><strong>来源任务：</strong>{{ detailRow.source_title }} (<code>{{ detailRow.uid }}</code>)</div>
+          <div><strong>来源任务：</strong>{{ detailRow.source_title }} · 板卡 <b>{{ detailRow.board_name }}</b> (<code>{{ detailRow.uid }}</code>)</div>
           <div><strong>干扰方案：</strong>{{ detailRow.config_label }} ({{ detailRow.core_summary }})</div>
           <div>
             <strong>核心读数：</strong>
             T<sub>solo</sub>={{ detailRow.solo_ms }}ms · Mean={{ detailRow.mean_ms }}ms · P95={{ detailRow.p95_ms }}ms ·
             HWM={{ detailRow.hwm_ms }}ms ({{ detailRow.hwm_if }}×) · 平均 IF={{ detailRow.if_trim }}×
+          </div>
+          <div v-if="detailRow.per_core_shares?.length" class="insp-core-shares">
+            <strong>逐核干扰归因分摊：</strong>
+            <div v-for="cs in detailRow.per_core_shares" :key="cs.core_id" class="ics-line">
+              <code>CPU {{ cs.core_id }}</code> {{ cs.channel_cn }} ({{ cs.working_set_kb }}KiB / {{ cs.stride_bytes }}B) → 贡献 <b>{{ cs.share_pct }}%</b> (≈ +{{ cs.est_delay_ms }}ms) · {{ cs.mechanism_note }}
+            </div>
           </div>
         </div>
         <label class="insp-field">
@@ -1851,6 +2076,90 @@ function downloadExportFile() {
 .wb-err { background: #fef2f2; border: 1px solid #fca5a5; color: #991b1b; padding: 7px 12px; border-radius: 3px; font-size: 12px; display: flex; justify-content: space-between; }
 .wb-ok { background: #f0fdf4; border: 1px solid #86efac; color: #166534; padding: 7px 12px; border-radius: 3px; font-size: 12px; display: flex; justify-content: space-between; }
 .wb-err button, .wb-ok button { background: none; border: none; cursor: pointer; color: inherit; }
+
+/* 显式已有数据提取与可视化分类胶囊筛选舱 */
+.extractor-band {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px dashed #cbd5e1;
+}
+.eb-left, .eb-right, .visual-facets-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.eb-tag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: #dff2ea;
+  color: #155342;
+  white-space: nowrap;
+}
+.eb-tag.alt {
+  background: #e8eef6;
+  color: #1e3a5f;
+}
+.eb-export-lbl {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #1e293b;
+}
+.pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.cat-pill {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  padding: 3.5px 8.5px;
+  border-radius: 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.12s;
+}
+.cat-pill:hover {
+  border-color: var(--rvs-accent, #1e6f5c);
+  color: var(--rvs-accent, #1e6f5c);
+}
+.cat-pill.active {
+  background: var(--rvs-accent, #1e6f5c);
+  border-color: var(--rvs-accent, #1e6f5c);
+  color: #ffffff;
+  font-weight: 700;
+}
+.cat-pill.star.active {
+  background: #b45309;
+  border-color: #b45309;
+}
+.batch-sel {
+  max-width: 310px;
+  font-weight: 600;
+}
+.insp-core-shares {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px dashed #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ics-line {
+  font-size: 11.2px;
+  color: #1e293b;
+}
 
 /* 简洁单行筛选与高级分面筛选器 */
 .fp-quick-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

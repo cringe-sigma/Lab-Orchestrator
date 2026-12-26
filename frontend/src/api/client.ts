@@ -1461,21 +1461,102 @@ export const contentionApi = {
   deleteScheme: (id: number) => api.delete(`/contention/schemes/${id}`),
 }
 
+export interface DataLedgerPerCoreShare {
+  core_id: number
+  primitive: string
+  channel_family: string
+  channel_cn: string
+  hw_unit: string
+  working_set_kb: number
+  ws_vs_llc_ratio: number
+  stride_bytes: number
+  access_mode: string
+  duty_pct: number
+  mechanism_note: string
+  share_pct: number
+  est_delay_ms: number
+}
+
+export interface DataLedgerPmuSummary {
+  cycles_delta_pct: number | null
+  cache_misses_delta_pct: number | null
+  bus_cycles_delta_pct: number | null
+  dtlb_misses_delta_pct: number | null
+  cache_misses_corun: number
+  bus_cycles_corun: number
+  dtlb_misses_corun: number
+}
+
+export interface DataLedgerBoardCatalogItem {
+  id: number
+  name: string
+  status: string
+  model: string
+  soc_name: string
+  arch: string
+  uarch: string
+  cpu_cores: number
+  llc_kb: number
+  llc_level: string
+  llc_ways: number
+  line_size_b: number
+  private_l2_kb: number
+  l1d_kb: number
+  l1i_kb: number
+  interconnect_name: string
+  coherency_protocol: string
+  dram_type: string
+  dram_geometry: string
+  l2_tlb_spec: string
+  governor: string
+  freq_mhz: number
+  max_freq_mhz: number
+  kernel: string
+  is_rt_kernel: boolean
+  temp_c: number | null
+  page_size_b: number
+  aslr_mode: number
+  thp_mode: string
+  gcc_ver: string
+  record_count: number
+  topology_completion_pct: number
+  topology_mode_label: string
+}
+
+export interface DataLedgerBatchCatalogItem {
+  batch_key: string
+  source_kind: 'SINGLE' | 'BATCH' | 'AUTOTUNE' | string
+  source_id: number
+  title: string
+  board_id: number
+  board_name: string
+  record_count: number
+  program_count: number
+  geo_if: number
+  max_hwm_if: number
+  created_at: string
+}
+
 export interface DataLedgerRow {
   uid: string
+  batch_key?: string
   source_kind: 'SINGLE' | 'BATCH' | 'AUTOTUNE' | 'REF' | 'IMPORT'
   source_id: number
   source_title: string
   board_id: number
   board_name: string
+  board_llc_kb?: number
   program_key: string
   program_name: string
+  compile_flags?: string
   config_label: string
   dominant_channel: string
+  channel_family?: 'LLC_CACHE' | 'DRAM_ROW' | 'MMU_TLB' | 'MEM_BW' | 'BUS_COH' | 'HETERO_MULTI' | 'IDLE_BASE' | string
   active_cores: number
   total_ws_kb: number
   core_summary: string
   interferers: CoreInterfererSpec[]
+  per_core_shares?: DataLedgerPerCoreShare[]
   rounds_n: number
   solo_ms: number
   overhead_ms: number
@@ -1484,6 +1565,7 @@ export interface DataLedgerRow {
   p50_ms: number
   p95_ms: number
   hwm_ms: number
+  tail_jitter_ms?: number
   net_delay_ms: number
   net_pct: number
   if_trim: number
@@ -1493,6 +1575,8 @@ export interface DataLedgerRow {
   p_value: number | null
   significant_3pct: boolean
   temp_c: number | null
+  has_pmu?: boolean
+  pmu_summary?: DataLedgerPmuSummary | null
   created_at: string
   starred: boolean
   archived: boolean
@@ -1503,6 +1587,8 @@ export interface DataLedgerRow {
 export interface DataLedgerPayload {
   live_count: number
   total_count: number
+  boards_catalog?: DataLedgerBoardCatalogItem[]
+  experiment_batches?: DataLedgerBatchCatalogItem[]
   facets: {
     programs: string[]
     channels: string[]

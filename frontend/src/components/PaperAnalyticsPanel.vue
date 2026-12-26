@@ -475,6 +475,26 @@ function onPaDutyLeave() {
 
 <template>
   <div class="paper-analytics">
+    <!-- 跨模块快捷分析跳转带：一键直达多核干扰归因、跨板数据分类提取与航电 AC 20-193 适航报告 -->
+    <div class="pa-cross-nav">
+      <span class="pcn-lbl">结果分析全景切换：</span>
+      <button type="button" class="pcn-btn" @click="router.push({ path: '/contention', query: { tab: 'workbook', wb: 'attribution' } })">
+        🔍 多核干扰归因分析
+      </button>
+      <button type="button" class="pcn-btn" @click="router.push({ path: '/contention', query: { tab: 'workbook', wb: 'grid' } })">
+        🗂 跨板数据分类筛选与一键提取
+      </button>
+      <button type="button" class="pcn-btn" @click="router.push({ path: '/contention', query: { tab: 'workbook', wb: 'charts' } })">
+        📊 多维统计图表库
+      </button>
+      <button type="button" class="pcn-btn active">
+        ⏱ 单次执行耗时分布与 PMU
+      </button>
+      <button type="button" class="pcn-btn" @click="router.push({ path: '/contention', query: { tab: 'workbook', wb: 'avionics' } })">
+        ✈️ 航电适航报告 (AC 20-193 / DO-178C / DO-254)
+      </button>
+    </div>
+
     <!-- 顶部数据源与导出控制台（默认仅显示当前开发板真实测量数据） -->
     <div class="pa-toolbar card">
       <div class="pat-left">
@@ -1226,6 +1246,42 @@ function onPaDutyLeave() {
 .pdm-bar { height: 5px; border-radius: 1px; }
 .pdm-bar.solo { background: #3d6b66; }
 .pdm-bar.corun { background: #2b4c7e; }
+
+.pa-cross-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+}
+.pcn-lbl {
+  font-size: 11.8px;
+  font-weight: 700;
+  color: #334155;
+}
+.pcn-btn {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #1e293b;
+  padding: 4px 10px;
+  border-radius: 3px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pcn-btn:hover {
+  border-color: var(--rvs-accent, #1e6f5c);
+  color: var(--rvs-accent, #1e6f5c);
+}
+.pcn-btn.active {
+  background: var(--rvs-accent, #1e6f5c);
+  border-color: var(--rvs-accent, #1e6f5c);
+  color: #ffffff;
+}
 
 @media (max-width: 1180px) {
   .fw-grid { grid-template-columns: repeat(2, 1fr); }

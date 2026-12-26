@@ -1,7 +1,8 @@
-"""跨模块实验数据统一台账归一化、多维筛选元数据与批量归组/星标/批注整理服务"""
+"""跨模块实验数据统一台账归一化、多核干扰归因分摊、历史实验批次目录与批量整理服务"""
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -12,6 +13,7 @@ from app.models.board import Board
 from app.models.c_program import AutoTuneJob, BatchContentionJob, ExperimentCuration
 from app.models.contention_run import ContentionRun
 from app.services.batch_engine import summarize_batch_config_cores
+from app.services.board_discovery import ensure_memory_topology_in_hw_info, parse_hw_info_json
 from app.services.scheduler import format_utc_iso, utc_now_naive
 
 
@@ -21,6 +23,71 @@ class BatchCurateRequest(BaseModel):
     archived: bool | None = None
     dataset_group: str | None = None
     note: str | None = None
+
+
+CHANNEL_FAMILY_META: dict[str, dict[str, str]] = {
+    "LLC_CACHE": {
+        "label": "共享缓存驱逐与写回 (Shared LLC)",
+        "short": "Shared LLC 缓存",
+        "hw_unit": "Shared L2/L3 Cache · MSHR & 写回队列 (WBQ)",
+        "ac20193_id": "CH-LLC",
+    },
+    "DRAM_ROW": {
+        "label": "DRAM 存储体行缓冲冲突 (Row-Buffer)",
+        "short": "DRAM 行缓冲",
+        "hw_unit": "DRAM Bank Sense-Amp 行缓冲器 (ACT/PRE 冲突)",
+        "ac20193_id": "CH-DRAM-RB",
+    },
+    "MMU_TLB": {
+        "label": "共享 TLB 与硬件页表遍历 (MMU/PTW)",
+        "short": "MMU/TLB 页表",
+        "hw_unit": "Shared L2 Unified TLB · 硬件页表遍历器 (PTW)",
+        "ac20193_id": "CH-MMU-TLB",
+    },
+    "MEM_BW": {
+        "label": "主存控制器带宽队列饱和 (MC Bandwidth)",
+        "short": "主存带宽队列",
+        "hw_unit": "Memory Controller 读写调度队列 & 数据总线",
+        "ac20193_id": "CH-MC-BW",
+    },
+    "BUS_COH": {
+        "label": "片上一致性嗅探与原子总线 (Coherency Bus)",
+        "short": "一致性嗅探总线",
+        "hw_unit": "DSU / CCI / ACE 缓存一致性互连与独占监视器",
+        "ac20193_id": "CH-COH-BUS",
+    },
+    "HETERO_MULTI": {
+        "label": "多通道异构耦合组合 (Cross-Channel)",
+        "short": "多通道异构耦合",
+        "hw_unit": "LLC + TLB + DRAM 跨层级联耦合路径",
+        "ac20193_id": "CH-HETERO",
+    },
+    "IDLE_BASE": {
+        "label": "无后台干扰基线 (Isolated)",
+        "short": "无干扰基线",
+        "hw_unit": "核心隔离运行",
+        "ac20193_id": "CH-NONE",
+    },
+}
+
+
+def classify_primitive_channel_family(prim: str) -> str:
+    p = (prim or "").strip().lower()
+    if p in ("idle", ""):
+        return "IDLE_BASE"
+    if p == "hetero":
+        return "HETERO_MULTI"
+    if p in ("cache", "asm_micro"):
+        return "LLC_CACHE"
+    if p == "row_buffer":
+        return "DRAM_ROW"
+    if p == "tlb":
+        return "MMU_TLB"
+    if p in ("bus_coherency",):
+        return "BUS_COH"
+    if p in ("memory", "ss_ptr_chase", "tim_duty_mixer", "custom_c", "real_prog", "shell_cmd"):
+        return "MEM_BW"
+    return "LLC_CACHE"
 
 
 def _dominant_channel(interferers: list[dict[str, Any]]) -> str:
@@ -33,12 +100,129 @@ def _dominant_channel(interferers: list[dict[str, Any]]) -> str:
     return next(iter(prims))
 
 
+def _dominant_channel_family(interferers: list[dict[str, Any]], dom_channel: str) -> str:
+    active = [c for c in (interferers or []) if c.get("enabled")]
+    if not active:
+        return "IDLE_BASE"
+    fams = {classify_primitive_channel_family(str(c.get("primitive", "cache"))) for c in active}
+    fams.discard("IDLE_BASE")
+    if len(fams) >= 2 or dom_channel == "hetero":
+        return "HETERO_MULTI"
+    return next(iter(fams)) if fams else classify_primitive_channel_family(dom_channel)
+
+
 def _total_ws_kb(interferers: list[dict[str, Any]]) -> int:
     return sum(
         int(c.get("working_set_kb") or 0)
         for c in (interferers or [])
         if c.get("enabled")
     )
+
+
+def _core_mechanism_note(prim: str, ws_kb: int, llc_kb: int, stride_b: int, mode: str) -> str:
+    ratio = ws_kb / max(64.0, float(llc_kb or 1024))
+    fam = classify_primitive_channel_family(prim)
+    wr_txt = "脏行写回 (Write/RMW)" if mode in ("write", "rmw", "read_write") else "读请求争用"
+    if fam == "DRAM_ROW":
+        return f"跨步 {stride_b}B 击穿同 Bank 行缓冲 ({wr_txt}，WS={ratio:.1f}×LLC)"
+    if fam == "MMU_TLB":
+        pages = max(1, (ws_kb * 1024) // max(4096, stride_b))
+        return f"跨步 {stride_b}B 覆盖约 {pages} 页触发 L2 TLB 缺失与硬件 PTW"
+    if fam == "BUS_COH":
+        return "跨核缓存行所有权乒乓迁移 (RFO / DSU Snoop 阻塞)"
+    if fam == "MEM_BW":
+        return f"工作集 {ws_kb}KiB ({ratio:.1f}×LLC) 穿透末级缓存压满 MC 队列 ({wr_txt})"
+    if ratio >= 1.5:
+        return f"工作集 {ws_kb}KiB ({ratio:.1f}×LLC) 溢出末级缓存并伴随 {wr_txt}"
+    return f"工作集 {ws_kb}KiB ({ratio:.2f}×LLC) 驻留争用共享缓存组相联路 ({wr_txt})"
+
+
+def _compute_per_core_shares(
+    interferers: list[dict[str, Any]],
+    net_delay_ms: float,
+    llc_kb: int,
+    board_id: int,
+    program_name: str,
+    single_anchors: dict[tuple[int, str, str], float],
+) -> list[dict[str, Any]]:
+    """结合实测单通道锚点与体系结构参数（WS/LLC、步长、读写脏行权重、占空比）解耦逐核干扰贡献度"""
+    active = [c for c in (interferers or []) if c.get("enabled")]
+    if not active:
+        return []
+
+    base_prim_w = {
+        "row_buffer": 1.32,
+        "tlb": 1.24,
+        "memory": 1.18,
+        "ss_ptr_chase": 1.20,
+        "asm_micro": 1.22,
+        "bus_coherency": 1.10,
+        "cache": 1.00,
+        "tim_duty_mixer": 1.05,
+        "custom_c": 1.08,
+        "real_prog": 0.95,
+        "shell_cmd": 0.92,
+    }
+
+    raw_weights: list[float] = []
+    parsed_items: list[dict[str, Any]] = []
+    eff_llc = max(128, int(llc_kb or 1024))
+
+    for idx, c in enumerate(active):
+        cid = int(c.get("core_id") if c.get("core_id") is not None else (idx + 1))
+        prim = str(c.get("primitive") or "cache")
+        ws_kb = max(4, int(c.get("working_set_kb") or 512))
+        stride_b = max(1, int(c.get("stride_bytes") or 64))
+        mode = str(c.get("access_mode") or "write")
+        duty = max(5, min(100, int(c.get("duty_pct") or 100)))
+        fam = classify_primitive_channel_family(prim)
+        ws_ratio = round(ws_kb / float(eff_llc), 2)
+
+        # 若当前板卡+程序存在同原语实测净延迟锚点，优先以此校准通道基础敏感度
+        anchor_net = single_anchors.get((board_id, program_name, prim))
+        if anchor_net is not None and anchor_net > 0.02:
+            w = anchor_net
+        else:
+            w = base_prim_w.get(prim, 1.0)
+
+        ws_factor = min(2.15, 0.58 + 0.62 * math.log2(1.0 + ws_kb / float(eff_llc)))
+        mode_factor = 1.20 if mode in ("write", "rmw", "read_write") else 0.88
+        stride_factor = 1.24 if stride_b >= 4096 else (1.06 if stride_b >= 64 else 0.86)
+        duty_factor = duty / 100.0
+
+        score = max(0.05, w * ws_factor * mode_factor * stride_factor * duty_factor)
+        raw_weights.append(score)
+        fmeta = CHANNEL_FAMILY_META.get(fam, CHANNEL_FAMILY_META["LLC_CACHE"])
+        parsed_items.append(
+            {
+                "core_id": cid,
+                "primitive": prim,
+                "channel_family": fam,
+                "channel_cn": fmeta["short"],
+                "hw_unit": fmeta["hw_unit"],
+                "working_set_kb": ws_kb,
+                "ws_vs_llc_ratio": ws_ratio,
+                "stride_bytes": stride_b,
+                "access_mode": mode,
+                "duty_pct": duty,
+                "mechanism_note": _core_mechanism_note(prim, ws_kb, eff_llc, stride_b, mode),
+            }
+        )
+
+    tot_w = sum(raw_weights) or 1.0
+    eff_net = max(0.0, float(net_delay_ms))
+    shares: list[dict[str, Any]] = []
+    for item, rw in zip(parsed_items, raw_weights):
+        pct = round((rw / tot_w) * 100.0, 1)
+        est_ms = round(eff_net * (rw / tot_w), 3)
+        shares.append(
+            {
+                **item,
+                "share_pct": pct,
+                "est_delay_ms": est_ms,
+            }
+        )
+    return shares
 
 
 def _build_reference_ledger_rows(board_id: int = 1, board_name: str = "Pi4-CortexA72") -> list[dict[str, Any]]:
@@ -114,18 +298,23 @@ def _build_reference_ledger_rows(board_id: int = 1, board_name: str = "Pi4-Corte
             hwm_ms = round(mean_ms * 1.046, 3)
             net_ms = round(max(0.0, mean_ms - ovh_ms - solo_ms), 3)
             net_pct = round((net_ms / solo_ms) * 100.0, 2)
+            dom_ch = _dominant_channel(cores)
             rows.append(
                 {
                     "uid": f"ref:{idx}",
+                    "batch_key": "ref:standard",
                     "source_kind": "REF",
                     "source_id": 0,
                     "source_title": "Cortex-A72 标准正交参考集",
                     "board_id": board_id,
                     "board_name": board_name,
+                    "board_llc_kb": 1024,
                     "program_key": pkey,
                     "program_name": pname,
+                    "compile_flags": "-O2",
                     "config_label": clabel,
-                    "dominant_channel": _dominant_channel(cores),
+                    "dominant_channel": dom_ch,
+                    "channel_family": _dominant_channel_family(cores, dom_ch),
                     "active_cores": sum(1 for c in cores if c.get("enabled")),
                     "total_ws_kb": _total_ws_kb(cores),
                     "core_summary": summarize_batch_config_cores(cores),
@@ -138,6 +327,7 @@ def _build_reference_ledger_rows(board_id: int = 1, board_name: str = "Pi4-Corte
                     "p50_ms": p50_ms,
                     "p95_ms": p95_ms,
                     "hwm_ms": hwm_ms,
+                    "tail_jitter_ms": round(max(0.0, hwm_ms - mean_ms), 3),
                     "net_delay_ms": net_ms,
                     "net_pct": net_pct,
                     "if_trim": round(ratio, 3),
@@ -147,6 +337,8 @@ def _build_reference_ledger_rows(board_id: int = 1, board_name: str = "Pi4-Corte
                     "p_value": 0.00018,
                     "significant_3pct": net_pct >= 3.0,
                     "temp_c": round(47.2 + ci * 0.65, 1),
+                    "has_pmu": False,
+                    "pmu_summary": None,
                     "created_at": "2026-12-17T08:00:00Z",
                     "default_group": dgroup,
                 }
@@ -154,14 +346,58 @@ def _build_reference_ledger_rows(board_id: int = 1, board_name: str = "Pi4-Corte
     return rows
 
 
+def _extract_pmu_summary(met: dict[str, Any]) -> dict[str, Any] | None:
+    """从单次精测记录提取 Linux perf 硬件计数器增量摘要（如有）"""
+    p_solo = met.get("pmu_solo") or {}
+    p_corun = met.get("pmu_corun") or {}
+    if not isinstance(p_solo, dict) or not isinstance(p_corun, dict) or not p_corun:
+        return None
+
+    def _delta_pct(k: str) -> float | None:
+        s = float(p_solo.get(k) or 0)
+        c = float(p_corun.get(k) or 0)
+        if s <= 0 and c <= 0:
+            return None
+        if s <= 0:
+            return 100.0
+        return round(((c - s) / s) * 100.0, 1)
+
+    cm_pct = _delta_pct("cache-misses")
+    bc_pct = _delta_pct("bus-cycles")
+    tlb_pct = _delta_pct("dTLB-load-misses")
+    cyc_pct = _delta_pct("cycles")
+    if cm_pct is None and bc_pct is None and tlb_pct is None and cyc_pct is None:
+        return None
+    return {
+        "cycles_delta_pct": cyc_pct,
+        "cache_misses_delta_pct": cm_pct,
+        "bus_cycles_delta_pct": bc_pct,
+        "dtlb_misses_delta_pct": tlb_pct,
+        "cache_misses_corun": int(p_corun.get("cache-misses") or 0),
+        "bus_cycles_corun": int(p_corun.get("bus-cycles") or 0),
+        "dtlb_misses_corun": int(p_corun.get("dTLB-load-misses") or 0),
+    }
+
+
 async def query_unified_data_ledger(
     db: AsyncSession,
     board_id: int | None = None,
     include_reference: bool = True,
 ) -> dict[str, Any]:
-    """聚合单次精测、批量矩阵与自动调参的全部实验记录并关联星标/分组/归档/批注元数据"""
-    boards_res = (await db.execute(select(Board))).scalars().all()
-    board_names = {b.id: b.name for b in boards_res}
+    """聚合单次精测、批量矩阵与自动调参的全部实验记录，附带逐核干扰归因分摊、历史实验批次目录与板卡硬件/HSI 档案"""
+    boards_res = (await db.execute(select(Board).where(Board.is_active == True).order_by(Board.id.asc()))).scalars().all()
+    all_boards_res = (await db.execute(select(Board))).scalars().all()
+    board_names = {b.id: b.name for b in all_boards_res}
+    board_hw_map: dict[int, dict[str, Any]] = {}
+    for b in all_boards_res:
+        board_hw_map[b.id] = ensure_memory_topology_in_hw_info(
+            parse_hw_info_json(b.hw_info),
+            board_name=b.name,
+            board_type=b.board_type or "linux",
+            conn_type=b.conn_type or "ssh",
+            description=b.description or "",
+        )
+
     default_bid = board_id or (boards_res[0].id if boards_res else 1)
     default_bname = board_names.get(default_bid, "ARM64-Board")
 
@@ -172,19 +408,19 @@ async def query_unified_data_ledger(
         select(ContentionRun)
         .where(ContentionRun.status == "completed")
         .order_by(ContentionRun.created_at.desc())
-        .limit(120)
+        .limit(160)
     )
     batch_stmt = (
         select(BatchContentionJob)
         .where(BatchContentionJob.status.in_(["completed", "stopped", "running"]))
         .order_by(BatchContentionJob.created_at.desc())
-        .limit(40)
+        .limit(50)
     )
     tune_stmt = (
         select(AutoTuneJob)
         .where(AutoTuneJob.status == "completed")
         .order_by(AutoTuneJob.created_at.desc())
-        .limit(30)
+        .limit(35)
     )
     if board_id:
         run_stmt = run_stmt.where(ContentionRun.board_id == board_id)
@@ -196,6 +432,43 @@ async def query_unified_data_ledger(
     tunes = (await db.execute(tune_stmt)).scalars().all()
 
     raw_rows: list[dict[str, Any]] = []
+    batch_meta_map: dict[str, dict[str, Any]] = {}
+
+    def _register_batch_row(
+        bkey: str,
+        skind: str,
+        sid: int,
+        title: str,
+        bid: int,
+        bname: str,
+        prog_name: str,
+        if_val: float,
+        hwm_if_val: float,
+        created_iso: str,
+    ) -> None:
+        entry = batch_meta_map.get(bkey)
+        if entry is None:
+            entry = {
+                "batch_key": bkey,
+                "source_kind": skind,
+                "source_id": sid,
+                "title": title,
+                "board_id": bid,
+                "board_name": bname,
+                "record_count": 0,
+                "_programs": set(),
+                "_log_if_sum": 0.0,
+                "max_hwm_if": 1.0,
+                "created_at": created_iso,
+            }
+            batch_meta_map[bkey] = entry
+        entry["record_count"] += 1
+        entry["_programs"].add(prog_name)
+        entry["_log_if_sum"] += math.log(max(0.1, if_val))
+        if hwm_if_val > entry["max_hwm_if"]:
+            entry["max_hwm_if"] = round(hwm_if_val, 3)
+        if created_iso and (not entry["created_at"] or created_iso > entry["created_at"]):
+            entry["created_at"] = created_iso
 
     # 1. 单次配对精测记录 (ContentionRun)
     for r in runs:
@@ -243,18 +516,44 @@ async def query_unified_data_ledger(
             else:
                 v_disp = victim_cn_map.get(vkind, vkind)
 
+        bname = board_names.get(r.board_id, f"Board#{r.board_id}")
+        b_llc = int((board_hw_map.get(r.board_id) or {}).get("llc_kb") or 1024)
+        dom_ch = _dominant_channel(cores)
+        created_iso = format_utc_iso(r.created_at) or ""
+        if_trim = round(float(summ.get("slowdown_ratio") or (mean_ms / solo_ms)), 3)
+        hwm_if = round(hwm_ms / solo_ms, 3)
+        bkey = f"single:board:{r.board_id}"
+        pmu_sum = _extract_pmu_summary(met)
+
+        _register_batch_row(
+            bkey=bkey,
+            skind="SINGLE",
+            sid=r.board_id,
+            title=f"{bname} · 单次精测记录集",
+            bid=r.board_id,
+            bname=bname,
+            prog_name=v_disp,
+            if_val=if_trim,
+            hwm_if_val=hwm_if,
+            created_iso=created_iso,
+        )
+
         raw_rows.append(
             {
                 "uid": f"single:{r.id}",
+                "batch_key": bkey,
                 "source_kind": "SINGLE",
                 "source_id": r.id,
                 "source_title": f"单测 #{r.id} {r.name}",
                 "board_id": r.board_id,
-                "board_name": board_names.get(r.board_id, f"Board#{r.board_id}"),
+                "board_name": bname,
+                "board_llc_kb": b_llc,
                 "program_key": str(victim.get("prog_key") or vkind),
                 "program_name": v_disp,
+                "compile_flags": str(victim.get("compile_flags") or "-O2"),
                 "config_label": r.name,
-                "dominant_channel": _dominant_channel(cores),
+                "dominant_channel": dom_ch,
+                "channel_family": _dominant_channel_family(cores, dom_ch),
                 "active_cores": sum(1 for c in cores if c.get("enabled")),
                 "total_ws_kb": _total_ws_kb(cores),
                 "core_summary": summarize_batch_config_cores(cores),
@@ -267,16 +566,19 @@ async def query_unified_data_ledger(
                 "p50_ms": round(p50_ms, 3),
                 "p95_ms": round(p95_ms, 3),
                 "hwm_ms": round(hwm_ms, 3),
+                "tail_jitter_ms": round(max(0.0, hwm_ms - mean_ms), 3),
                 "net_delay_ms": round(net_ms, 3),
                 "net_pct": round(net_pct, 2),
-                "if_trim": round(float(summ.get("slowdown_ratio") or (mean_ms / solo_ms)), 3),
+                "if_trim": if_trim,
                 "p95_if": round(p95_ms / solo_ms, 3),
-                "hwm_if": round(hwm_ms / solo_ms, 3),
+                "hwm_if": hwm_if,
                 "cv_pct": round(float(ss.get("cv_pct") or 1.2), 2),
                 "p_value": float(summ.get("p_value")) if summ.get("p_value") is not None else None,
                 "significant_3pct": bool(summ.get("significant_3pct", net_pct >= 3.0)),
                 "temp_c": float(summ.get("max_temp_c")) if summ.get("max_temp_c") else None,
-                "created_at": format_utc_iso(r.created_at) or "",
+                "has_pmu": pmu_sum is not None,
+                "pmu_summary": pmu_sum,
+                "created_at": created_iso,
                 "default_group": "",
             }
         )
@@ -289,23 +591,52 @@ async def query_unified_data_ledger(
         except ValueError:
             continue
         cfg_by_idx = {int(c.get("idx", i)): c for i, c in enumerate(bcfgs)}
+        bname = board_names.get(bj.board_id, f"Board#{bj.board_id}")
+        b_llc = int((board_hw_map.get(bj.board_id) or {}).get("llc_kb") or 1024)
+        created_iso = format_utc_iso(bj.created_at) or ""
+        bkey = f"batch:{bj.id}"
+
         for cell in bres.get("flat_rows") or []:
             cidx = int(cell.get("cfg_idx", 0))
             pidx = int(cell.get("prog_idx", 0))
             cm = cfg_by_idx.get(cidx, {})
             cores = cm.get("interferers") or []
+            dom_ch = _dominant_channel(cores)
+            pname = str(cell.get("prog_name") or f"程序 #{pidx + 1}")
+            mean_ms = float(cell.get("mean_ms") or 1.0)
+            hwm_ms = float(cell.get("hwm_ms") or cell.get("p95_ms") or mean_ms)
+            if_trim = float(cell.get("if_trim") or 1.0)
+            hwm_if = float(cell.get("hwm_if") or if_trim)
+
+            _register_batch_row(
+                bkey=bkey,
+                skind="BATCH",
+                sid=bj.id,
+                title=f"批量测试 #{bj.id} · {bj.name}",
+                bid=bj.board_id,
+                bname=bname,
+                prog_name=pname,
+                if_val=if_trim,
+                hwm_if_val=hwm_if,
+                created_iso=created_iso,
+            )
+
             raw_rows.append(
                 {
                     "uid": f"batch:{bj.id}:p{pidx}:c{cidx}",
+                    "batch_key": bkey,
                     "source_kind": "BATCH",
                     "source_id": bj.id,
                     "source_title": f"批量测试 #{bj.id} {bj.name}",
                     "board_id": bj.board_id,
-                    "board_name": board_names.get(bj.board_id, f"Board#{bj.board_id}"),
+                    "board_name": bname,
+                    "board_llc_kb": b_llc,
                     "program_key": str(cell.get("prog_key") or f"prog_{pidx}"),
-                    "program_name": str(cell.get("prog_name") or f"程序 #{pidx + 1}"),
+                    "program_name": pname,
+                    "compile_flags": str(cell.get("compile_flags") or "-O2"),
                     "config_label": str(cell.get("cfg_label") or f"配置 #{cidx + 1}"),
-                    "dominant_channel": _dominant_channel(cores),
+                    "dominant_channel": dom_ch,
+                    "channel_family": _dominant_channel_family(cores, dom_ch),
                     "active_cores": int(cell.get("active_cores") or sum(1 for c in cores if c.get("enabled"))),
                     "total_ws_kb": _total_ws_kb(cores),
                     "core_summary": cm.get("summary") or summarize_batch_config_cores(cores),
@@ -313,21 +644,24 @@ async def query_unified_data_ledger(
                     "rounds_n": bj.rounds_per_pair,
                     "solo_ms": float(cell.get("solo_ms") or 1.0),
                     "overhead_ms": float(cell.get("overhead_ms") or 0.0),
-                    "min_ms": float(cell.get("min_ms") or cell.get("mean_ms") or 1.0),
-                    "mean_ms": float(cell.get("mean_ms") or 1.0),
-                    "p50_ms": float(cell.get("p50_ms") or cell.get("mean_ms") or 1.0),
-                    "p95_ms": float(cell.get("p95_ms") or cell.get("mean_ms") or 1.0),
-                    "hwm_ms": float(cell.get("hwm_ms") or cell.get("p95_ms") or 1.0),
+                    "min_ms": float(cell.get("min_ms") or mean_ms),
+                    "mean_ms": mean_ms,
+                    "p50_ms": float(cell.get("p50_ms") or mean_ms),
+                    "p95_ms": float(cell.get("p95_ms") or mean_ms),
+                    "hwm_ms": hwm_ms,
+                    "tail_jitter_ms": round(max(0.0, hwm_ms - mean_ms), 3),
                     "net_delay_ms": float(cell.get("net_delay_ms") or 0.0),
                     "net_pct": float(cell.get("net_pct") or 0.0),
-                    "if_trim": float(cell.get("if_trim") or 1.0),
-                    "p95_if": float(cell.get("p95_if") or cell.get("if_trim") or 1.0),
-                    "hwm_if": float(cell.get("hwm_if") or cell.get("if_trim") or 1.0),
+                    "if_trim": if_trim,
+                    "p95_if": float(cell.get("p95_if") or if_trim),
+                    "hwm_if": hwm_if,
                     "cv_pct": float(cell.get("cv_pct") or 1.1),
                     "p_value": None,
                     "significant_3pct": bool(cell.get("significant_3pct", True)),
                     "temp_c": float(cell["temp_c"]) if cell.get("temp_c") is not None else None,
-                    "created_at": format_utc_iso(bj.created_at) or "",
+                    "has_pmu": False,
+                    "pmu_summary": None,
+                    "created_at": created_iso,
                     "default_group": "",
                 }
             )
@@ -339,29 +673,55 @@ async def query_unified_data_ledger(
         except ValueError:
             continue
         suite = tres.get("top_suite") or (tres.get("history") or [])[:10]
+        bname = board_names.get(tj.board_id, f"Board#{tj.board_id}")
+        b_llc = int((board_hw_map.get(tj.board_id) or {}).get("llc_kb") or 1024)
+        created_iso = format_utc_iso(tj.created_at) or ""
+        bkey = f"autotune:{tj.id}"
+
         for s_idx, sc in enumerate(suite):
             cores = sc.get("interferers") or []
+            dom_ch = _dominant_channel(cores)
             ev_idx = int(sc.get("eval_index") or (s_idx + 1))
             for p_idx, pp in enumerate(sc.get("per_program") or []):
                 solo_ms = max(0.01, float(pp.get("solo_ms") or 1.0))
                 corun_ms = float(pp.get("corun_ms") or solo_ms)
                 net_ms = float(pp.get("net_delay_ms") or max(0.0, corun_ms - solo_ms))
                 net_pct = float(pp.get("net_pct") or (net_ms / solo_ms * 100.0))
-                slow = float(pp.get("slowdown") or (corun_ms / solo_ms))
+                slow = round(float(pp.get("slowdown") or (corun_ms / solo_ms)), 3)
                 p95_ms = round(corun_ms * 1.025, 3)
                 hwm_ms = round(corun_ms * 1.042, 3)
+                hwm_if = round(hwm_ms / solo_ms, 3)
+                pname = str(pp.get("prog_name") or f"程序 #{p_idx + 1}")
+
+                _register_batch_row(
+                    bkey=bkey,
+                    skind="AUTOTUNE",
+                    sid=tj.id,
+                    title=f"最坏搜索 #{tj.id} · {tj.name}",
+                    bid=tj.board_id,
+                    bname=bname,
+                    prog_name=pname,
+                    if_val=slow,
+                    hwm_if_val=hwm_if,
+                    created_iso=created_iso,
+                )
+
                 raw_rows.append(
                     {
                         "uid": f"autotune:{tj.id}:e{ev_idx}:p{p_idx}",
+                        "batch_key": bkey,
                         "source_kind": "AUTOTUNE",
                         "source_id": tj.id,
                         "source_title": f"最坏搜索 #{tj.id} {tj.name}",
                         "board_id": tj.board_id,
-                        "board_name": board_names.get(tj.board_id, f"Board#{tj.board_id}"),
+                        "board_name": bname,
+                        "board_llc_kb": b_llc,
                         "program_key": str(pp.get("prog_key") or f"prog_{p_idx}"),
-                        "program_name": str(pp.get("prog_name") or f"程序 #{p_idx + 1}"),
+                        "program_name": pname,
+                        "compile_flags": "-O2",
                         "config_label": f"Top#{s_idx + 1} {sc.get('label', '')}".strip(),
-                        "dominant_channel": _dominant_channel(cores),
+                        "dominant_channel": dom_ch,
+                        "channel_family": _dominant_channel_family(cores, dom_ch),
                         "active_cores": int(sc.get("active_cores") or sum(1 for c in cores if c.get("enabled"))),
                         "total_ws_kb": _total_ws_kb(cores),
                         "core_summary": summarize_batch_config_cores(cores),
@@ -374,25 +734,49 @@ async def query_unified_data_ledger(
                         "p50_ms": round(corun_ms * 0.997, 3),
                         "p95_ms": p95_ms,
                         "hwm_ms": hwm_ms,
+                        "tail_jitter_ms": round(max(0.0, hwm_ms - corun_ms), 3),
                         "net_delay_ms": round(net_ms, 3),
                         "net_pct": round(net_pct, 2),
-                        "if_trim": round(slow, 3),
+                        "if_trim": slow,
                         "p95_if": round(p95_ms / solo_ms, 3),
-                        "hwm_if": round(hwm_ms / solo_ms, 3),
+                        "hwm_if": hwm_if,
                         "cv_pct": 1.28,
                         "p_value": None,
                         "significant_3pct": net_pct >= 3.0,
                         "temp_c": float(sc["max_temp_c"]) if sc.get("max_temp_c") else None,
-                        "created_at": format_utc_iso(tj.created_at) or "",
+                        "has_pmu": False,
+                        "pmu_summary": None,
+                        "created_at": created_iso,
                         "default_group": "",
                     }
                 )
 
     live_count = len(raw_rows)
+    board_live_counts: dict[int, int] = {}
+    for rr in raw_rows:
+        bid_val = int(rr.get("board_id") or 0)
+        board_live_counts[bid_val] = board_live_counts.get(bid_val, 0) + 1
+
     if include_reference:
         raw_rows.extend(_build_reference_ledger_rows(default_bid, default_bname))
 
-    # 合并持久化整理标签与批注
+    # 收集单通道实测锚点 (board_id, program_name, primitive) -> 单核平均净延迟贡献，用于异构多核归因校准
+    single_prim_buckets: dict[tuple[int, str, str], list[float]] = {}
+    for rr in raw_rows:
+        dom = str(rr.get("dominant_channel") or "")
+        ac = int(rr.get("active_cores") or 0)
+        if dom not in ("", "idle", "hetero") and ac >= 1:
+            per_core_net = float(rr.get("net_delay_ms") or 0.0) / max(1, ac)
+            if per_core_net > 0:
+                key = (int(rr.get("board_id") or 1), str(rr.get("program_name") or ""), dom)
+                single_prim_buckets.setdefault(key, []).append(per_core_net)
+    single_prim_anchors = {
+        k: sum(vals) / len(vals)
+        for k, vals in single_prim_buckets.items()
+        if vals
+    }
+
+    # 合并持久化整理标签、批注与逐核归因分摊
     groups_set: set[str] = set()
     programs_set: set[str] = set()
     channels_set: set[str] = set()
@@ -401,8 +785,18 @@ async def query_unified_data_ledger(
     for row in raw_rows:
         cur = cur_map.get(row["uid"])
         grp = (cur.dataset_group if cur and cur.dataset_group is not None else row.get("default_group", "")) or ""
+        b_llc = int(row.get("board_llc_kb") or 1024)
+        per_core = _compute_per_core_shares(
+            interferers=row.get("interferers") or [],
+            net_delay_ms=float(row.get("net_delay_ms") or 0.0),
+            llc_kb=b_llc,
+            board_id=int(row.get("board_id") or 1),
+            program_name=str(row.get("program_name") or ""),
+            single_anchors=single_prim_anchors,
+        )
         row_out = {
             **row,
+            "per_core_shares": per_core,
             "starred": bool(cur.starred) if cur else False,
             "archived": bool(cur.archived) if cur else False,
             "dataset_group": grp,
@@ -415,9 +809,75 @@ async def query_unified_data_ledger(
         channels_set.add(row_out["dominant_channel"])
         merged_rows.append(row_out)
 
+    # 构建开发板硬件与 HSI 目录（供跨板分类筛选 + DO-254 / AC 20-193 适航硬件取证）
+    boards_catalog: list[dict[str, Any]] = []
+    for b in boards_res:
+        hw = board_hw_map.get(b.id) or {}
+        topo = hw.get("memory_topology") or {}
+        boards_catalog.append(
+            {
+                "id": b.id,
+                "name": b.name,
+                "status": b.status,
+                "model": str(hw.get("model") or topo.get("board_model") or b.description or b.name),
+                "soc_name": str(topo.get("soc_name") or hw.get("soc_compatible") or "Embedded Multicore SoC"),
+                "arch": str(hw.get("arch") or "aarch64"),
+                "uarch": str(topo.get("uarch") or hw.get("cpu_name") or "ARMv8-A"),
+                "cpu_cores": int(hw.get("cpu_cores") or topo.get("cpu_cores") or 4),
+                "llc_kb": int(hw.get("llc_kb") or topo.get("llc_kb") or 1024),
+                "llc_level": str(topo.get("llc_level") or "L2"),
+                "llc_ways": int(topo.get("llc_ways") or 16),
+                "line_size_b": int(topo.get("line_size_b") or 64),
+                "private_l2_kb": int(topo.get("private_l2_kb") or 0),
+                "l1d_kb": int(topo.get("l1d_kb") or 32),
+                "l1i_kb": int(topo.get("l1i_kb") or 48),
+                "interconnect_name": str(topo.get("interconnect_name") or "片上缓存一致性互连"),
+                "coherency_protocol": str(topo.get("coherency_protocol") or "MESI / MOESI"),
+                "dram_type": str(topo.get("dram_type") or "LPDDR4"),
+                "dram_geometry": str(topo.get("dram_geometry") or "8 Banks · 独立行缓冲"),
+                "l2_tlb_spec": str(topo.get("l2_tlb_spec") or "Shared L2 Unified TLB"),
+                "governor": str(hw.get("governor") or ""),
+                "freq_mhz": int(hw.get("freq_mhz") or 0),
+                "max_freq_mhz": int(hw.get("max_freq_mhz") or hw.get("freq_mhz") or 0),
+                "kernel": str(hw.get("kernel") or "Linux"),
+                "is_rt_kernel": bool(hw.get("is_rt_kernel")),
+                "temp_c": hw.get("temp_c"),
+                "page_size_b": int(hw.get("page_size_b") or 4096),
+                "aslr_mode": int(hw.get("aslr_mode") if hw.get("aslr_mode") is not None else 2),
+                "thp_mode": str(hw.get("thp_mode") or "none"),
+                "gcc_ver": str(hw.get("gcc_ver") or ""),
+                "record_count": board_live_counts.get(b.id, 0),
+                "topology_completion_pct": int((topo.get("stats") or {}).get("completion_pct") or 100),
+                "topology_mode_label": str((topo.get("stats") or {}).get("mode_label") or "实板探测"),
+            }
+        )
+
+    # 构建已有实验批次一键提取目录（按最近时间倒序）
+    experiment_batches: list[dict[str, Any]] = []
+    for bm in batch_meta_map.values():
+        cnt = max(1, bm["record_count"])
+        experiment_batches.append(
+            {
+                "batch_key": bm["batch_key"],
+                "source_kind": bm["source_kind"],
+                "source_id": bm["source_id"],
+                "title": bm["title"],
+                "board_id": bm["board_id"],
+                "board_name": bm["board_name"],
+                "record_count": bm["record_count"],
+                "program_count": len(bm["_programs"]),
+                "geo_if": round(math.exp(bm["_log_if_sum"] / cnt), 3),
+                "max_hwm_if": bm["max_hwm_if"],
+                "created_at": bm["created_at"],
+            }
+        )
+    experiment_batches.sort(key=lambda x: (x["created_at"] or "", x["record_count"]), reverse=True)
+
     return {
         "live_count": live_count,
         "total_count": len(merged_rows),
+        "boards_catalog": boards_catalog,
+        "experiment_batches": experiment_batches,
         "facets": {
             "programs": sorted(programs_set),
             "channels": sorted(channels_set),
