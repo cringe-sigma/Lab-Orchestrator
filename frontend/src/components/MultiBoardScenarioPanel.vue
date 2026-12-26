@@ -36,6 +36,12 @@ const selectedStageId = ref<string>('')
 
 const running = ref(false)
 const comparingDual = ref(false)
+const calibratingWorkload = ref(false)
+const showBudgetCalibBar = ref(false)
+const budgetRuleMode = ref<'crit_tiered' | 'uniform_k'>('crit_tiered')
+const uniformBudgetFactor = ref<number>(1.65)
+const targetSoloBudgetPct = ref<number>(55)
+const calibNotice = ref('')
 const errorMsg = ref('')
 const runResult = ref<MultiBoardRunResponse | null>(null)
 const dualCompare = ref<{
@@ -186,6 +192,7 @@ function loadScenarioTemplate(tpl: MultiBoardScenarioTemplate, autoBindOnline = 
   activeScenarioKey.value = tpl.key
   editableDeadlineMs.value = tpl.e2e_deadline_ms
   dualCompare.value = null
+  calibNotice.value = ''
   const online = onlineBoards.value
   stages.value = tpl.stages.map((st, idx) => {
     const bId = autoBindOnline && online.length > 0 ? online[idx % online.length].id : null
@@ -361,6 +368,190 @@ async function runDualModeComparison(usePhysicalBoards = false) {
 const activeStageEdit = computed(
   () => stages.value.find((s) => s.stage_id === selectedStageId.value) || stages.value[0] || null,
 )
+
+/**
+ * 按节点混合关键级返回推荐安全裕度倍数（Solo -> 阶段预算）
+ */
+function stageHeadroomFactor(st: MultiBoardStageSpec): number {
+  if (budgetRuleMode.value === 'uniform_k') {
+    return Math.max(1.1, Math.min(5.0, Number(uniformBudgetFactor.value) || 1.65))
+  }
+  if (st.criticality === 'ASIL-D') return 1.35
+  if (st.criticality === 'ASIL-B') return 1.75
+  return 2.1
+}
+
+/**
+ * 基于当前 DAG 拓扑（串行流水线或分支汇聚）由各阶段预算 + 板间通信耗时汇总端到端截止期 D_E2E
+ */
+function computeCriticalPathBudgetSum(
+  stageList: MultiBoardStageSpec[],
+  linkList: MultiBoardLinkSpec[],
+): number {
+  const incoming = new Map<string, MultiBoardLinkSpec[]>()
+  for (const st of stageList) incoming.set(st.stage_id, [])
+  for (const lk of linkList) {
+    if (incoming.has(lk.to_stage)) incoming.get(lk.to_stage)!.push(lk)
+  }
+  const finish = new Map<string, number>()
+  for (const st of stageList) {
+    const inc = incoming.get(st.stage_id) || []
+    const start = inc.length
+      ? Math.max(...inc.map((lk) => (finish.get(lk.from_stage) || 0) + (Number(lk.ipc_ms) || 0)))
+      : 0
+    finish.set(st.stage_id, start + Math.max(0.1, Number(st.stage_budget_ms) || 0))
+  }
+  const maxEnd = finish.size ? Math.max(...Array.from(finish.values())) : 10
+  return Number((maxEnd * 1.03).toFixed(1))
+}
+
+function applyBudgetsToResponse(resp: MultiBoardRunResponse | null) {
+  if (!resp) return
+  const dl = Math.max(0.5, Number(editableDeadlineMs.value) || resp.e2e_deadline_ms)
+  resp.e2e_deadline_ms = dl
+  for (const sr of resp.stages) {
+    const cfg = stages.value.find((x) => x.stage_id === sr.stage_id)
+    if (cfg) {
+      const b = Math.max(0.1, Number(cfg.stage_budget_ms) || sr.stage_budget_ms)
+      sr.stage_budget_ms = b
+      sr.budget_met = sr.hwm_ms <= b
+    }
+  }
+  resp.e2e_slack_ms = Number((dl - resp.e2e_hwm_ms).toFixed(3))
+  resp.deadline_met = resp.e2e_slack_ms >= 0
+}
+
+/**
+ * 手改阶段预算或总截止期时，0ms 本地同步刷新达标判定、甘特图红线与双模式余量（无需重跑板卡编译）
+ */
+function syncResultBudgetsInPlace() {
+  applyBudgetsToResponse(runResult.value)
+  if (dualCompare.value) {
+    applyBudgetsToResponse(dualCompare.value.realApps)
+    applyBudgetsToResponse(dualCompare.value.worstSearch)
+  }
+}
+
+function syncDeadlineFromStageBudgets() {
+  editableDeadlineMs.value = computeCriticalPathBudgetSum(stages.value, links.value)
+  syncResultBudgetsInPlace()
+  calibNotice.value = `已按各节点预算与板间通信关键路径汇总更新 D_E2E = ${editableDeadlineMs.value} ms`
+}
+
+/**
+ * 能力 1：按单核基线 Solo 自动标定阶段预算与总截止期 D_E2E
+ * - ensurePhysicalFirst=true 时若绑定了物理板且尚未实测，先自动执行一次真机测量再按真机 Solo 标定
+ */
+async function calibrateBudgetsFromSolo(ensurePhysicalFirst = false, onlyStageId = '') {
+  if (!stages.value.length) return
+  const targetStages = onlyStageId
+    ? stages.value.filter((s) => s.stage_id === onlyStageId)
+    : stages.value
+  const needLiveMeasure =
+    ensurePhysicalFirst &&
+    targetStages.some(
+      (s) => Boolean(s.board_id) && stageResultMap.value.get(s.stage_id)?.exec_source !== 'live_board',
+    )
+  if (needLiveMeasure) {
+    await triggerRun(true)
+    if (errorMsg.value) return
+  }
+
+  const parts: string[] = []
+  for (const st of targetStages) {
+    const res = stageResultMap.value.get(st.stage_id)
+    const solo = res ? res.solo_ms : st.ref_solo_ms
+    const factor = stageHeadroomFactor(st)
+    const nextBudget = Number(Math.max(0.2, solo * factor).toFixed(2))
+    st.stage_budget_ms = nextBudget
+    parts.push(`${st.stage_id}: Solo ${solo.toFixed(2)}ms × ${factor.toFixed(2)} → ${nextBudget}ms`)
+  }
+  editableDeadlineMs.value = computeCriticalPathBudgetSum(stages.value, links.value)
+  syncResultBudgetsInPlace()
+  calibNotice.value = `已按单核 Solo 标定预算（${parts.join(' · ')}），D_E2E = ${editableDeadlineMs.value} ms`
+}
+
+/**
+ * 能力 2：固定（或手填）阶段预算，反向自动校准开发板单帧循环迭代次数 iterations，
+ * 使真机（或孪生）单核 Solo 耗时落在「阶段预算 × 目标占比（默认 55%）」的真实帧耗时量级
+ */
+async function calibrateIterationsToMatchBudget(onlyStageId = '') {
+  if (!stages.value.length) return
+  errorMsg.value = ''
+  calibratingWorkload.value = true
+  try {
+    const targetStages = onlyStageId
+      ? stages.value.filter((s) => s.stage_id === onlyStageId)
+      : stages.value
+    const hasAnyBoundBoard = stages.value.some((s) => Boolean(s.board_id))
+
+    // 若目标节点绑定了物理开发板但尚未拿到真机 live_board 耗时，先做一次 2 轮快速真机探针获取每轮单核耗时
+    const missingLive = targetStages.some(
+      (s) => Boolean(s.board_id) && stageResultMap.value.get(s.stage_id)?.exec_source !== 'live_board',
+    )
+    if (missingLive) {
+      const probeStages = stages.value.map((st) => ({
+        ...st,
+        board_id: st.board_id || null,
+      }))
+      const { data: probeData } = await contentionApi.runMultiBoardScenario({
+        scenario_key: activeScenarioKey.value,
+        scenario_name: currentScenarioTpl.value?.name || '',
+        topology_kind: currentScenarioTpl.value?.topology_kind || 'pipeline',
+        e2e_deadline_ms: editableDeadlineMs.value,
+        rounds: 2,
+        stages: probeStages,
+        links: links.value,
+      })
+      runResult.value = probeData
+    }
+
+    const ratio = Math.max(20, Math.min(90, Number(targetSoloBudgetPct.value) || 55)) / 100
+    const summaryParts: string[] = []
+    for (const st of targetStages) {
+      const curRes = stageResultMap.value.get(st.stage_id)
+      const curSolo = curRes ? curRes.solo_ms : st.ref_solo_ms
+      const curIters = Math.max(1, Number(st.iterations) || 2)
+      const msPerIter = Math.max(0.015, curSolo / curIters)
+      const targetSoloMs = Math.max(0.2, (Number(st.stage_budget_ms) || 10) * ratio)
+      const nextIters = Math.max(1, Math.min(500, Math.round(targetSoloMs / msPerIter)))
+      st.iterations = nextIters
+      summaryParts.push(`${st.stage_id}: ${curIters}→${nextIters}轮 (目标Solo≈${targetSoloMs.toFixed(1)}ms)`)
+    }
+
+    await triggerRun(hasAnyBoundBoard)
+    calibNotice.value = `已按预算 ${(ratio * 100).toFixed(0)}% 反推校准单帧负载并完成重测（${summaryParts.join(' · ')}）`
+  } catch (err: any) {
+    errorMsg.value = err?.response?.data?.detail || err?.message || '反推校准单帧迭代数失败'
+  } finally {
+    calibratingWorkload.value = false
+  }
+}
+
+function resetTemplateBudgetsAndIters() {
+  const tpl = currentScenarioTpl.value
+  if (!tpl) return
+  editableDeadlineMs.value = tpl.e2e_deadline_ms
+  for (const st of stages.value) {
+    const tSt = tpl.stages.find((x) => x.stage_id === st.stage_id)
+    if (tSt) {
+      st.stage_budget_ms = tSt.stage_budget_ms
+      st.iterations = tSt.iterations
+      st.working_set_kb = tSt.working_set_kb
+    }
+  }
+  calibNotice.value = '已恢复场景模板默认阶段预算、端到端截止期与单帧迭代次数'
+  triggerRun(false)
+}
+
+function onStageIterationsEdited() {
+  const hasLive = runResult.value?.stages?.some((r) => r.exec_source === 'live_board')
+  if (!hasLive) {
+    triggerRun(false)
+  } else {
+    calibNotice.value = '已修改单帧迭代轮数，点击右上「▶ 执行多板协同实测」即可按新负载量在开发板上重测'
+  }
+}
 
 function formatInterfererChip(c: CoreInterfererSpec): string {
   if (!c.enabled) return `C${c.core_id}: 空闲隔离`
@@ -572,6 +763,10 @@ onMounted(async () => {
   }
 })
 
+watch(editableDeadlineMs, () => {
+  syncResultBudgetsInPlace()
+})
+
 watch(
   () => props.boards.length,
   () => {
@@ -623,11 +818,20 @@ watch(
         >
           公开基准推演
         </button>
-        <label class="mb-dl-inp" title="端到端因果链截止期 D_E2E (ms)">
+        <label class="mb-dl-inp" title="端到端因果链截止期 D_E2E (ms)，可直接手改立即刷新达标判定">
           <span>D<sub>E2E</sub></span>
-          <input v-model.number="editableDeadlineMs" type="number" min="10" max="500" step="5" />
+          <input v-model.number="editableDeadlineMs" type="number" min="0.5" max="5000" step="0.5" />
           <small>ms</small>
         </label>
+        <button
+          type="button"
+          class="mb-btn ghost"
+          :class="{ 'is-open': showBudgetCalibBar }"
+          title="展开或收起：按真机实测 Solo 自动标定预算 / 按阶段预算反推校准单帧迭代数"
+          @click="showBudgetCalibBar = !showBudgetCalibBar"
+        >
+          ⏱ {{ showBudgetCalibBar ? '▾ 预算标定' : '预算标定' }}
+        </button>
         <button
           type="button"
           class="mb-btn outline"
@@ -686,6 +890,65 @@ watch(
           当前使用通用三通道最坏包络（可在「最坏干扰搜索」生成板卡专属结果）
         </span>
       </div>
+    </div>
+
+    <!-- 按需展开：全链路时限预算标定 & 单帧负载迭代反推校准工具条（默认折叠不占屏） -->
+    <div v-if="showBudgetCalibBar" class="mb-calib-drawer">
+      <div class="mcd-row">
+        <span class="mcd-badge">方式 1 · 按单核 Solo 定预算</span>
+        <select v-model="budgetRuleMode" class="mb-sel">
+          <option value="crit_tiered">按关键级差异化裕度 (ASIL-D 1.35× / ASIL-B 1.75× / 其余 2.1×)</option>
+          <option value="uniform_k">统一安全裕度倍数 (k × Solo)</option>
+        </select>
+        <label v-if="budgetRuleMode === 'uniform_k'" class="mcd-num-lbl">
+          <span>倍数 k</span>
+          <input v-model.number="uniformBudgetFactor" type="number" min="1.1" max="5" step="0.05" class="mb-num-inp xs" />
+          <small>×</small>
+        </label>
+        <button
+          type="button"
+          class="mrs-link-btn accent"
+          :disabled="running || calibratingWorkload"
+          title="若已绑定开发板且尚未真机实测，先自动跑一次真机 Solo，再按 Solo×安全裕度设定各节点预算与总截止期 D_E2E"
+          @click="calibrateBudgetsFromSolo(true)"
+        >
+          🎯 按真机 Solo 一键标定全链路预算
+        </button>
+
+        <span class="mcd-sep">|</span>
+
+        <span class="mcd-badge alt">方式 2 · 按预算反推单帧迭代</span>
+        <label class="mcd-num-lbl" title="使各节点单核 Solo 耗时校准到该节点阶段预算的指定百分比（默认 55%，预留 45% 争用空间）">
+          <span>目标单核占预算</span>
+          <input v-model.number="targetSoloBudgetPct" type="number" min="25" max="85" step="5" class="mb-num-inp xs" />
+          <small>%</small>
+        </label>
+        <button
+          type="button"
+          class="mrs-link-btn accent"
+          :disabled="running || calibratingWorkload"
+          title="保持当前各节点预算不变，根据各开发板实际算力自动倍增/缩放循环迭代次数 iterations 并重新实测"
+          @click="calibrateIterationsToMatchBudget()"
+        >
+          {{ calibratingWorkload ? '校准实测中...' : '⚖ 按预算自动校准全节点迭代数' }}
+        </button>
+
+        <button
+          type="button"
+          class="mrs-link-btn"
+          :disabled="running || calibratingWorkload"
+          title="恢复当前场景模板原始的阶段预算、总截止期与默认迭代次数"
+          @click="resetTemplateBudgetsAndIters"
+        >
+          ↺ 恢复模板默认
+        </button>
+      </div>
+      <div v-if="calibNotice" class="mcd-notice">{{ calibNotice }}</div>
+    </div>
+
+    <div v-if="calibNotice && !showBudgetCalibBar" class="mcd-notice inline-strip">
+      <span>{{ calibNotice }}</span>
+      <button type="button" class="mbl-clr" @click="calibNotice = ''">✕</button>
     </div>
 
     <div v-if="errorMsg" class="mb-err">
@@ -1183,6 +1446,63 @@ watch(
               <option value="-Os">-Os</option>
             </select>
           </label>
+
+          <label title="直接手改当前节点的阶段时限预算 (ms)，立即刷新卡片进度条与超限判定">
+            <span>阶段预算</span>
+            <input
+              v-model.number="activeStageEdit.stage_budget_ms"
+              type="number"
+              min="0.2"
+              max="2000"
+              step="0.5"
+              class="mb-num-inp"
+              @input="syncResultBudgetsInPlace"
+            />
+            <small class="mono">ms</small>
+          </label>
+
+          <label title="当前节点被测程序单帧执行的循环迭代次数 (1~500 轮)，增大可拉长真机单帧计算耗时以贴合真实控制周期">
+            <span>单帧迭代</span>
+            <input
+              v-model.number="activeStageEdit.iterations"
+              type="number"
+              min="1"
+              max="500"
+              step="1"
+              class="mb-num-inp xs"
+              @change="onStageIterationsEdited"
+            />
+            <small>轮</small>
+          </label>
+
+          <div class="mne-calib-pills">
+            <button
+              type="button"
+              class="mrs-link-btn accent"
+              :disabled="running || calibratingWorkload"
+              :title="`按当前节点单核 Solo × ${stageHeadroomFactor(activeStageEdit)}× 安全裕度自动设定本节点预算并同步 D_E2E`"
+              @click="calibrateBudgetsFromSolo(true, activeStageEdit.stage_id)"
+            >
+              🎯 按Solo定预算
+            </button>
+            <button
+              type="button"
+              class="mrs-link-btn"
+              :disabled="running || calibratingWorkload"
+              :title="`按本节点预算 (${activeStageEdit.stage_budget_ms}ms × ${targetSoloBudgetPct}%) 自动反推本板所需的循环迭代轮数并实测`"
+              @click="calibrateIterationsToMatchBudget(activeStageEdit.stage_id)"
+            >
+              {{ calibratingWorkload ? '校准中...' : '⚖ 按预算校迭代' }}
+            </button>
+            <button
+              type="button"
+              class="mrs-link-btn"
+              title="按各阶段当前预算与板间通信关键路径重新汇总顶部总截止期 D_E2E"
+              @click="syncDeadlineFromStageBudgets"
+            >
+              ∑ 汇总D_E2E
+            </button>
+          </div>
 
           <!-- 单节点背景负载双模式切换开关 -->
           <div class="mne-mode-switch">
@@ -1807,7 +2127,7 @@ watch(
 }
 
 .mb-dl-inp input {
-  width: 48px;
+  width: 54px;
   border: none;
   background: transparent;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -1815,6 +2135,101 @@ watch(
   color: #0f172a;
   text-align: right;
   outline: none;
+}
+
+.mb-btn.ghost.is-open {
+  background: #e6f4f0;
+  border-color: #1e6f5c;
+  color: #185c4b;
+  font-weight: 700;
+}
+
+.mb-calib-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  background: #f4faf7;
+  border: 1px solid #c7dfd4;
+  border-left: 3.5px solid #1e6f5c;
+  border-radius: 5px;
+  font-size: 12px;
+}
+
+.mcd-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mcd-badge {
+  font-size: 11.2px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: #dff2ea;
+  color: #155342;
+  white-space: nowrap;
+}
+
+.mcd-badge.alt {
+  background: #e8eef6;
+  color: #1e3a5f;
+}
+
+.mcd-sep {
+  color: #cbd5e1;
+  padding: 0 2px;
+}
+
+.mcd-num-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #334155;
+  font-weight: 600;
+}
+
+.mcd-notice {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #155342;
+  background: #e9f7f1;
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+
+.mcd-notice.inline-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid #bce3d3;
+}
+
+.mb-num-inp {
+  width: 64px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.4px;
+  font-weight: 700;
+  padding: 3.5px 6px;
+  border-radius: 4px;
+  text-align: right;
+}
+
+.mb-num-inp.xs {
+  width: 54px;
+}
+
+.mne-calib-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
 }
 
 .mb-err {

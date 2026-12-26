@@ -351,14 +351,14 @@ class MultiBoardStageInput(BaseModel):
     prog_key: str = "builtin:disparity_sad"
     compile_flags: str = "-O2"
     working_set_kb: int = Field(default=1024, ge=64, le=8192)
-    iterations: int = Field(default=2, ge=1, le=50)
+    iterations: int = Field(default=2, ge=1, le=500)
     bg_mode: str = "real_apps"  # "real_apps" (固定真实应用组共跑) | "worst_search" (最坏干扰搜索出的最坏情况)
     bg_real_progs: list[str] = Field(default_factory=list)
     bg_interferers: list[dict[str, Any]] = Field(default_factory=list)
     bg_search_label: str = ""
     bg_profile: str = "dma_stream"
     bg_intensity_pct: int = Field(default=85, ge=0, le=100)
-    stage_budget_ms: float = 18.0
+    stage_budget_ms: float = Field(default=18.0, ge=0.1, le=5000.0)
     ref_solo_ms: float = 8.0
     ref_corun_ms: float = 14.0
     ref_hwm_ms: float = 15.5
@@ -376,10 +376,17 @@ class MultiBoardRunRequest(BaseModel):
     scenario_key: str = "autoware_slam_pipeline"
     scenario_name: str = ""
     topology_kind: str = "pipeline"  # "pipeline" | "fork_join"
-    e2e_deadline_ms: float = Field(default=50.0, ge=5.0, le=1000.0)
+    e2e_deadline_ms: float = Field(default=50.0, ge=0.5, le=5000.0)
     rounds: int = Field(default=4, ge=2, le=10)
     stages: list[MultiBoardStageInput]
     links: list[MultiBoardLinkInput]
+
+
+_TPL_DEFAULT_STAGE_ITERS: dict[str, int] = {
+    st["stage_id"]: max(1, int(st.get("iterations") or 2))
+    for sc in PUBLIC_MULTIBOARD_SCENARIOS
+    for st in sc.get("stages", [])
+}
 
 
 def _resolve_c_snippet_and_ws(
@@ -508,7 +515,7 @@ async def _measure_stage_on_physical_board(
         v_body = "for (size_t i = 0; i < vlen; i += 64) { vbuf[i] += 1; checksum += vbuf[i]; }"
     opt = sanitize_gcc_flags(st.compile_flags, "-O2")
     ws_kb = max(64, min(8192, int(st.working_set_kb)))
-    iters = max(1, min(40, int(st.iterations)))
+    iters = max(1, min(500, int(st.iterations)))
 
     mode, real_keys, if_cfgs, core_labels, bg_summary = _normalize_stage_bg_meta(st, custom_progs_map)
 
@@ -741,8 +748,10 @@ def _estimate_stage_from_public_dataset(
     """公开基准数字孪生推演：严格区分『固定真实应用组共跑』与『最坏干扰搜索上界』的共享资源争用幅度"""
     mode, real_keys, if_cfgs, core_labels, bg_summary = _normalize_stage_bg_meta(st, custom_progs_map)
     opt_mul = 0.84 if "-O3" in st.compile_flags or "-Ofast" in st.compile_flags else (1.42 if "-O0" in st.compile_flags else 1.0)
-    solo = round(st.ref_solo_ms * opt_mul, 3)
-    base_ref_net = max(0.3, st.ref_corun_ms - st.ref_solo_ms)
+    tpl_base_iters = _TPL_DEFAULT_STAGE_ITERS.get(st.stage_id, 2)
+    iter_scale = max(1, int(st.iterations or tpl_base_iters)) / max(1, tpl_base_iters)
+    solo = round(st.ref_solo_ms * opt_mul * iter_scale, 3)
+    base_ref_net = max(0.3, st.ref_corun_ms - st.ref_solo_ms) * iter_scale
 
     # 被测程序对共享存储的敏感系数
     victim_w = _REAL_PROG_CONTENTION_WEIGHT.get(st.prog_key, 0.28)
