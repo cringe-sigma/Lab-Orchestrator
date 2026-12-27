@@ -7,21 +7,31 @@ const props = defineProps<{
   boardTitle?: string
 }>()
 
-type PinnableTimingPane = 'etp' | 'boxplot' | 'aggregate' | 'swimlane'
+type PinnableTimingPane = 'etp' | 'boxplot' | 'aggregate' | 'swimlane' | 'hem_reg'
 type ViewerMode = PinnableTimingPane | 'split'
 const activeSection = ref<ViewerMode>('etp')
 const splitRightTab = ref<'etp' | 'aggregate' | 'boxplot'>('etp')
-const etpRenderStyle = ref<'hist' | 'density' | 'cdf'>('hist')
+const etpRenderStyle = ref<'hist' | 'density' | 'cdf' | 'ccdf'>('hist')
 const etpZoomPreset = ref<'full' | 'solo' | 'corun' | 'tail'>('full')
 const showGridLines = ref(true)
 const showRefMarkers = ref(true)
 
-const TIMING_PANE_META: Array<{ key: PinnableTimingPane; label: string; tip: string }> = [
-  { key: 'etp', label: '耗时频率与累积分布', tip: '单核基线 T_solo 与多核并发 T_corun 实测耗时直方图、密度与累积分布 CDF 及双游标测距' },
-  { key: 'boxplot', label: '多场景分位箱线图', tip: '各实测场景 [Min, Q1, P50, Q3, P95, ◆Max] 分位数箱线与参考预算线对比' },
-  { key: 'aggregate', label: '三相实测耗时构成', tip: '基于三相配对实测拆分 T_max = 单核基线 T_solo + 同步开销 O_sync + 并发净增均值 ΔT_net + 尾部波动 ΔT_tail' },
-  { key: 'swimlane', label: '三相配对时间线', tip: 'Phase A 单核基线 → Phase B 空转开销校准 → Phase C 多核并发实测时长对照轨' },
-]
+const TIMING_PANE_META = computed<Array<{ key: PinnableTimingPane; label: string; tip: string }>>(() => {
+  const base: Array<{ key: PinnableTimingPane; label: string; tip: string }> = [
+    { key: 'etp', label: '耗时频率与超越分布', tip: '单核基线 T_solo 与多核并发 T_corun 实测耗时直方图、平滑密度、累积 CDF 与对数尾部超越概率 1-CDF' },
+    { key: 'boxplot', label: '多场景分位箱线图', tip: '各实测场景 [Min, Q1, P50, Q3, P95, ◆Max] 分位数箱线与参考预算线对比' },
+    { key: 'aggregate', label: '三相实测耗时构成', tip: '基于三相配对实测拆分 T_max = 单核基线 T_solo + 同步开销 O_sync + 并发净增均值 ΔT_net + 尾部波动 ΔT_tail' },
+    { key: 'swimlane', label: '三相配对时间线', tip: 'Phase A 单核基线 → Phase B 空转开销校准 → Phase C 多核并发实测时长对照轨' },
+  ]
+  if (props.profile?.hem_correlation?.points?.length) {
+    base.push({
+      key: 'hem_reg',
+      label: '事件率×致慢回归',
+      tip: '共享硬件争用事件注入率 (kEv/ms) 与观测致慢比 (Mean / Max) 线性回归、饱和拐点与通道贡献权威度',
+    })
+  }
+  return base
+})
 
 const pinnedPanes = ref<PinnableTimingPane[]>([])
 const pinnedCols = ref<1 | 2>(1)
@@ -44,7 +54,7 @@ const visiblePinnedPanes = computed(() =>
 )
 
 function paneLabelOf(k: PinnableTimingPane): string {
-  return TIMING_PANE_META.find((m) => m.key === k)?.label || k
+  return TIMING_PANE_META.value.find((m) => m.key === k)?.label || k
 }
 
 const etp = computed(() => props.profile.etp_histogram)
@@ -199,17 +209,29 @@ const etpSvg = computed(() => {
 
   const span = Math.max(0.4, hi - lo)
   const isCdf = etpRenderStyle.value === 'cdf'
+  const isCcdf = etpRenderStyle.value === 'ccdf'
 
-  let maxPct = isCdf ? 100 : 16
-  if (!isCdf) {
+  let maxPct = isCdf || isCcdf ? 100 : 16
+  if (!isCdf && !isCcdf) {
     for (const b of h.bins) {
       maxPct = Math.max(maxPct, b.solo_pct, b.corun_pct)
     }
     maxPct *= 1.18
   }
 
+  const ccdfMinPct = 0.5
+  const ccdfLogMin = Math.log10(ccdfMinPct)
+  const ccdfLogMax = 2.0 // log10(100)
+
   const xOf = (ms: number) => padL + Math.min(1, Math.max(0, (ms - lo) / span)) * innerW
-  const yOf = (pct: number) => padT + innerH - (Math.min(maxPct, Math.max(0, pct)) / maxPct) * innerH
+  const yOf = (pct: number) => {
+    if (isCcdf) {
+      const clamped = Math.min(100, Math.max(ccdfMinPct, pct))
+      const lg = Math.log10(clamped)
+      return padT + innerH - ((lg - ccdfLogMin) / (ccdfLogMax - ccdfLogMin)) * innerH
+    }
+    return padT + innerH - (Math.min(maxPct, Math.max(0, pct)) / maxPct) * innerH
+  }
 
   const bars = h.bins
     .filter((b) => b.end_ms >= lo && b.start_ms <= hi)
@@ -229,7 +251,7 @@ const etpSvg = computed(() => {
       }
     })
 
-  // Solo / Co-Run 平滑折线或 CDF 累积曲线
+  // Solo / Co-Run 平滑折线、CDF 累积曲线或 Log10 CCDF 尾部超越概率曲线
   let accS = 0
   let accC = 0
   const soloPts: string[] = []
@@ -240,8 +262,16 @@ const etpSvg = computed(() => {
     accS += b.solo_pct
     accC += b.corun_pct
     const cx = xOf(b.center_ms)
-    const valS = isCdf ? Math.min(100, accS) : b.solo_pct
-    const valC = isCdf ? Math.min(100, accC) : b.corun_pct
+    const valS = isCcdf
+      ? Math.max(ccdfMinPct, 100 - Math.min(100, accS))
+      : isCdf
+        ? Math.min(100, accS)
+        : b.solo_pct
+    const valC = isCcdf
+      ? Math.max(ccdfMinPct, 100 - Math.min(100, accC))
+      : isCdf
+        ? Math.min(100, accC)
+        : b.corun_pct
     soloKnots.push({ t: b.center_ms, y: valS })
     corunKnots.push({ t: b.center_ms, y: valC })
     const ys = yOf(valS)
@@ -250,30 +280,40 @@ const etpSvg = computed(() => {
     corunPts.push(`${corunPts.length === 0 ? 'M' : 'L'}${cx.toFixed(1)},${yc.toFixed(1)}`)
   })
 
-  // 左表勾选的场景分位叠绘曲线 (基于五数分位构造经验分布/CDF)
+  // 左表勾选的场景分位叠绘曲线 (基于五数分位构造经验分布/CDF/1-CDF)
   const overlayCurves = (props.profile.scenario_boxplots || [])
     .filter((sc) => overlayScenarioIds.value.includes(sc.id))
     .map((sc, idx) => {
       const color = OVERLAY_COLORS[idx % OVERLAY_COLORS.length]
-      const knots = isCdf
+      const knots = isCcdf
         ? [
-            { t: sc.min_ms * 0.985, y: 0 },
-            { t: sc.min_ms, y: 6 },
-            { t: sc.q1_ms, y: 25 },
+            { t: sc.min_ms * 0.985, y: 100 },
+            { t: sc.min_ms, y: 94 },
+            { t: sc.q1_ms, y: 75 },
             { t: sc.median_ms, y: 50 },
-            { t: sc.q3_ms, y: 75 },
-            { t: sc.p95_ms, y: 95 },
-            { t: sc.hwm_ms, y: 100 },
+            { t: sc.q3_ms, y: 25 },
+            { t: sc.p95_ms, y: 5 },
+            { t: sc.hwm_ms, y: 0.7 },
           ]
-        : [
-            { t: Math.max(lo, sc.min_ms * 0.985), y: 0 },
-            { t: sc.q1_ms, y: maxPct * 0.34 },
-            { t: sc.median_ms, y: maxPct * 0.66 },
-            { t: sc.q3_ms, y: maxPct * 0.38 },
-            { t: sc.p95_ms, y: maxPct * 0.14 },
-            { t: sc.hwm_ms, y: maxPct * 0.04 },
-            { t: Math.min(hi, sc.hwm_ms * 1.01), y: 0 },
-          ]
+        : isCdf
+          ? [
+              { t: sc.min_ms * 0.985, y: 0 },
+              { t: sc.min_ms, y: 6 },
+              { t: sc.q1_ms, y: 25 },
+              { t: sc.median_ms, y: 50 },
+              { t: sc.q3_ms, y: 75 },
+              { t: sc.p95_ms, y: 95 },
+              { t: sc.hwm_ms, y: 100 },
+            ]
+          : [
+              { t: Math.max(lo, sc.min_ms * 0.985), y: 0 },
+              { t: sc.q1_ms, y: maxPct * 0.34 },
+              { t: sc.median_ms, y: maxPct * 0.66 },
+              { t: sc.q3_ms, y: maxPct * 0.38 },
+              { t: sc.p95_ms, y: maxPct * 0.14 },
+              { t: sc.hwm_ms, y: maxPct * 0.04 },
+              { t: Math.min(hi, sc.hwm_ms * 1.01), y: 0 },
+            ]
       const path = knots
         .map((k, ki) => `${ki === 0 ? 'M' : 'L'}${xOf(k.t).toFixed(1)},${yOf(k.y).toFixed(1)}`)
         .join(' ')
@@ -292,10 +332,15 @@ const etpSvg = computed(() => {
     const val = lo + r * span
     return { x: xOf(val), label: val.toFixed(1) }
   })
-  const yTicks = [0, 0.25, 0.5, 0.75, 1.0].map((r) => {
-    const val = r * maxPct
-    return { y: yOf(val), label: `${val.toFixed(0)}%` }
-  })
+  const yTicks = isCcdf
+    ? [100, 50, 10, 5, 1].map((val) => ({
+        y: yOf(val),
+        label: val === 10 ? '10%' : val === 5 ? '5%' : val === 1 ? '1%' : `${val}%`,
+      }))
+    : [0, 0.25, 0.5, 0.75, 1.0].map((r) => {
+        const val = r * maxPct
+        return { y: yOf(val), label: `${val.toFixed(0)}%` }
+      })
 
   const hwmX = xOf(h.corun_hwm_ms)
   const p95X = xOf(h.corun_p95_ms)
@@ -329,16 +374,17 @@ const etpSvg = computed(() => {
       soloVal = hitBin ? hitBin.solo_pct : 0
       corunVal = hitBin ? hitBin.corun_pct : 0
     } else {
-      const rightS = isCdf ? (soloKnots.length ? soloKnots[soloKnots.length - 1].y : 100) : 0
-      const rightC = isCdf ? (corunKnots.length ? corunKnots[corunKnots.length - 1].y : 100) : 0
-      soloVal = interpKnots(soloKnots, t, 0, rightS)
-      corunVal = interpKnots(corunKnots, t, 0, rightC)
+      const leftBound = isCcdf ? 100 : 0
+      const rightS = isCcdf ? ccdfMinPct : isCdf ? (soloKnots.length ? soloKnots[soloKnots.length - 1].y : 100) : 0
+      const rightC = isCcdf ? ccdfMinPct : isCdf ? (corunKnots.length ? corunKnots[corunKnots.length - 1].y : 100) : 0
+      soloVal = interpKnots(soloKnots, t, leftBound, rightS)
+      corunVal = interpKnots(corunKnots, t, leftBound, rightC)
     }
 
     const rawPts = [
       {
         id: 'corun',
-        label: isCdf ? '多核 CDF' : '多核占比',
+        label: isCcdf ? '多核 1-CDF' : isCdf ? '多核 CDF' : '多核占比',
         yVal: corunVal,
         yFmt: `${corunVal.toFixed(1)}%`,
         cy: yOf(corunVal),
@@ -346,14 +392,14 @@ const etpSvg = computed(() => {
       },
       {
         id: 'solo',
-        label: isCdf ? '单核 CDF' : '单核占比',
+        label: isCcdf ? '单核 1-CDF' : isCdf ? '单核 CDF' : '单核占比',
         yVal: soloVal,
         yFmt: `${soloVal.toFixed(1)}%`,
         cy: yOf(soloVal),
         color: '#3d6b66',
       },
       ...overlayCurves.slice(0, 2).map((ov) => {
-        const ovVal = interpKnots(ov.knots, t, 0, isCdf ? 100 : 0)
+        const ovVal = interpKnots(ov.knots, t, isCcdf ? 100 : 0, isCcdf ? 0.7 : isCdf ? 100 : 0)
         const cleanLbl = ov.label
           .replace(/^\d+\s*\/\/\s*/, '')
           .replace(/\s*[（(].*$/, '')
@@ -922,8 +968,85 @@ const tlCaliperDelta = computed(() => {
   return { a: tlCursorA.value, b: tlCursorB.value, deltaMs: diff.toFixed(2) }
 })
 
+// ===== 05. 硬件争用事件率 × 致慢比回归与通道权威度视图 =====
+const hemHoverIdx = ref<number | null>(null)
+
+const hemRegSvg = computed(() => {
+  const hc = props.profile?.hem_correlation
+  if (!hc || !hc.points?.length) return null
+
+  const W = 720
+  const H = 252
+  const padL = 54
+  const padR = 24
+  const padT = 26
+  const padB = 38
+  const innerW = W - padL - padR
+  const innerH = H - padT - padB
+
+  const pts = hc.points
+  const xs = pts.map((p) => p.hem_rate_kev_ms)
+  const ys = pts.flatMap((p) => [p.slowdown_if, p.hwm_if])
+
+  const minX = 0
+  const maxX = Math.max(10, Math.max(...xs, hc.regression?.saturation_knee_kev_ms || 0) * 1.12)
+  const minY = Math.min(0.95, Math.min(...ys) * 0.94)
+  const maxY = Math.max(minY + 0.5, Math.max(...ys) * 1.12)
+
+  const xOf = (x: number) => padL + ((Math.min(maxX, Math.max(minX, x)) - minX) / Math.max(0.1, maxX - minX)) * innerW
+  const yOf = (y: number) => padT + innerH - ((Math.min(maxY, Math.max(minY, y)) - minY) / Math.max(0.1, maxY - minY)) * innerH
+
+  const reg = hc.regression || { slope: 0.01, intercept: 1.0, r_squared: 0, saturation_knee_kev_ms: maxX * 0.7 }
+  const regX0 = minX
+  const regX1 = maxX * 0.96
+  const regY0 = reg.intercept + reg.slope * regX0
+  const regY1 = reg.intercept + reg.slope * regX1
+
+  const mappedPts = pts.map((p, idx) => ({
+    ...p,
+    idx,
+    cx: xOf(p.hem_rate_kev_ms),
+    cyMean: yOf(p.slowdown_if),
+    cyHwm: yOf(p.hwm_if),
+  }))
+
+  const xTicks = [0, 0.25, 0.5, 0.75, 1.0].map((t) => {
+    const v = minX + t * (maxX - minX)
+    return { x: xOf(v), label: `${v.toFixed(1)}` }
+  })
+  const yTicks = [0, 0.25, 0.5, 0.75, 1.0].map((t) => {
+    const v = minY + t * (maxY - minY)
+    return { y: yOf(v), label: `${v.toFixed(2)}×` }
+  })
+
+  return {
+    W,
+    H,
+    padL,
+    padR,
+    padT,
+    padB,
+    innerW,
+    innerH,
+    reg,
+    regLine: { x1: xOf(regX0), y1: yOf(regY0), x2: xOf(regX1), y2: yOf(regY1) },
+    kneeX: xOf(reg.saturation_knee_kev_ms),
+    pts: mappedPts,
+    xTicks,
+    yTicks,
+    authorityBars: (hc.authority_bars || []).map((ab) => {
+      const mx = Math.max(1, ...(hc.authority_bars || []).map((x) => x.combined_corun_rate))
+      return {
+        ...ab,
+        soloPct: Math.min(100, (ab.victim_solo_rate / mx) * 100),
+        injPct: Math.min(100, (ab.stressor_injected_rate / mx) * 100),
+      }
+    }),
+  }
+})
+
 // 全屏放大检视弹窗
-const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(null)
+const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot' | 'hem_reg'>(null)
 </script>
 
 <template>
@@ -1151,6 +1274,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
               <button type="button" :class="{ active: etpRenderStyle === 'hist' }" @click="etpRenderStyle = 'hist'">直方+叠绘</button>
               <button type="button" :class="{ active: etpRenderStyle === 'density' }" @click="etpRenderStyle = 'density'">平滑密度</button>
               <button type="button" :class="{ active: etpRenderStyle === 'cdf' }" @click="etpRenderStyle = 'cdf'">累积 CDF</button>
+              <button type="button" :class="{ active: etpRenderStyle === 'ccdf' }" @click="etpRenderStyle = 'ccdf'" title="对数坐标互补超越概率 P(T > t) = 1 - F(t)，放大检视 P95 / P99 长尾极值">尾部超越 1-CDF</button>
             </div>
             <div class="cis-group">
               <span class="cis-lbl">时间轴缩放:</span>
@@ -1398,7 +1522,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
     >
       <div class="inst-pane" v-if="activeSection === 'etp'">
         <div class="dock-titlebar">
-          <span class="dt-title">执行耗时分布（直方图 / 平滑密度 / 累积 CDF）与双游标测距</span>
+          <span class="dt-title">执行耗时分布（直方图 / 平滑密度 / 累积 CDF / 对数尾部超越 1-CDF）与双游标测距</span>
           <div class="dt-btns">
             <button type="button" class="btn-dock-tool" :class="{ on: isPanePinned('etp') }" @click="togglePinPane('etp')">
               {{ isPanePinned('etp') ? '📌 已固定' : '⊕ 固定对照' }}
@@ -1413,6 +1537,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
               <button type="button" :class="{ active: etpRenderStyle === 'hist' }" @click="etpRenderStyle = 'hist'">直方分布</button>
               <button type="button" :class="{ active: etpRenderStyle === 'density' }" @click="etpRenderStyle = 'density'">平滑密度</button>
               <button type="button" :class="{ active: etpRenderStyle === 'cdf' }" @click="etpRenderStyle = 'cdf'">累积 CDF</button>
+              <button type="button" :class="{ active: etpRenderStyle === 'ccdf' }" @click="etpRenderStyle = 'ccdf'" title="对数坐标互补超越概率 P(T > t) = 1 - F(t)，放大检视 P95 / P99 长尾极值">尾部超越 1-CDF (Log)</button>
             </div>
             <div class="cis-group">
               <span class="cis-lbl">时间轴缩放:</span>
@@ -1725,6 +1850,77 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
       </div>
     </div>
 
+    <!-- MODULE 04: 硬件争用事件注入率 × 观测致慢比回归与通道权威度 -->
+    <div class="inst-pane" v-if="activeSection === 'hem_reg' && hemRegSvg">
+      <div class="dock-titlebar">
+        <span class="dt-title">
+          硬件共享资源争用事件率 (kEv/ms) × 观测致慢比线性回归与饱和拐点 (R² = {{ hemRegSvg.reg.r_squared.toFixed(3) }})
+        </span>
+        <div class="dt-btns">
+          <button type="button" class="btn-dock-tool" :class="{ on: isPanePinned('hem_reg') }" @click="togglePinPane('hem_reg')">
+            {{ isPanePinned('hem_reg') ? '📌 已固定' : '⊕ 固定对照' }}
+          </button>
+          <button type="button" class="btn-dock-tool" @click="fullscreenPane = 'hem_reg'">⊕ 放大</button>
+        </div>
+      </div>
+      <div class="pane-body agg-split">
+        <div>
+          <div class="etp-plain-legend" style="margin-bottom: 6px">
+            <span><i class="epl-dot corun"></i><strong>● 实心圆</strong> = 稳态平均减速 IF</span>
+            <span><i class="epl-line max"></i><strong>◆ 菱形</strong> = 单轮最大减速 HWM</span>
+            <span><strong>虚斜线</strong> = 回归拟合 (斜率 {{ hemRegSvg.reg.slope.toFixed(4) }}) · <strong>竖虚线</strong> = 带宽饱和拐点 {{ hemRegSvg.reg.saturation_knee_kev_ms }} kEv/ms</span>
+          </div>
+          <svg :viewBox="`0 0 ${hemRegSvg.W} ${hemRegSvg.H}`" class="blueprint-svg">
+            <rect :x="hemRegSvg.padL" :y="hemRegSvg.padT" :width="hemRegSvg.innerW" :height="hemRegSvg.innerH" fill="#f9fbfd" stroke="#c5ceda" />
+            <g v-for="(yt, yi) in hemRegSvg.yTicks" :key="'hy-' + yi">
+              <line v-if="showGridLines" :x1="hemRegSvg.padL" :y1="yt.y" :x2="hemRegSvg.W - hemRegSvg.padR" :y2="yt.y" stroke="#e3e8f0" />
+              <text :x="hemRegSvg.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" fill="#526071" font-family="Consolas, monospace">{{ yt.label }}</text>
+            </g>
+            <g v-for="(xt, xi) in hemRegSvg.xTicks" :key="'hx-' + xi">
+              <line v-if="showGridLines" :x1="xt.x" :y1="hemRegSvg.padT" :x2="xt.x" :y2="hemRegSvg.padT + hemRegSvg.innerH" stroke="#eaeff5" />
+              <text :x="xt.x" :y="hemRegSvg.H - 10" text-anchor="middle" font-size="9.5" fill="#374151" font-family="Consolas, monospace">{{ xt.label }} kEv/ms</text>
+            </g>
+            <!-- 饱和拐点线 -->
+            <line :x1="hemRegSvg.kneeX" :y1="hemRegSvg.padT" :x2="hemRegSvg.kneeX" :y2="hemRegSvg.padT + hemRegSvg.innerH" stroke="#876240" stroke-width="1.3" stroke-dasharray="4 3" />
+            <text :x="Math.min(hemRegSvg.W - hemRegSvg.padR - 4, hemRegSvg.kneeX + 5)" :y="hemRegSvg.padT + 13" font-size="9" font-weight="700" fill="#876240" font-family="Consolas, 'Microsoft YaHei', monospace">饱和拐点 {{ hemRegSvg.reg.saturation_knee_kev_ms }} kEv/ms</text>
+            <!-- 线性回归线 -->
+            <line :x1="hemRegSvg.regLine.x1" :y1="hemRegSvg.regLine.y1" :x2="hemRegSvg.regLine.x2" :y2="hemRegSvg.regLine.y2" stroke="#3d6b66" stroke-width="1.9" stroke-dasharray="5 3" />
+            <!-- 样本点 (均值 → HWM 连杆) -->
+            <g v-for="p in hemRegSvg.pts" :key="p.idx" @mouseenter="hemHoverIdx = p.idx" @mouseleave="hemHoverIdx = null">
+              <line :x1="p.cx" :y1="p.cyMean" :x2="p.cx" :y2="p.cyHwm" stroke="#94a3b8" stroke-width="1.2" />
+              <circle :cx="p.cx" :cy="p.cyMean" :r="hemHoverIdx === p.idx ? 5.2 : 4.0" fill="#2b4c7e" stroke="#ffffff" stroke-width="1" />
+              <polygon :points="`${p.cx},${p.cyHwm - 4.4} ${p.cx + 4.4},${p.cyHwm} ${p.cx},${p.cyHwm + 4.4} ${p.cx - 4.4},${p.cyHwm}`" fill="#7f2d2a" stroke="#ffffff" stroke-width="0.9" />
+              <title>{{ p.label }} ({{ p.active_cores }}C): 事件率={{ p.hem_rate_kev_ms }} kEv/ms | Mean={{ p.slowdown_if }}× | Max={{ p.hwm_if }}×</title>
+            </g>
+          </svg>
+        </div>
+
+        <table v-if="hemRegSvg.authorityBars.length" class="rvs-data-tbl">
+          <thead>
+            <tr>
+              <th>共享硬件通道</th>
+              <th class="num">单核速率</th>
+              <th class="num">并发总速率</th>
+              <th style="width: 120px">争用贡献权重</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="ab in hemRegSvg.authorityBars" :key="ab.channel_id">
+              <td><strong>{{ ab.channel_name }}</strong></td>
+              <td class="num">{{ ab.victim_solo_rate }} <small>{{ ab.unit }}</small></td>
+              <td class="num"><strong>{{ ab.combined_corun_rate }}</strong> <small>{{ ab.unit }}</small></td>
+              <td>
+                <div class="cell-meter">
+                  <div class="cm-fill" :style="{ width: `${ab.contribution_pct}%`, background: '#2b4c7e' }"></div>
+                  <span>{{ ab.contribution_pct }}%</span>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
     <!-- ===== 用户按需固定的时序对照图表区 ===== -->
     <div v-if="visiblePinnedPanes.length > 0" class="mc-pinned-tray">
       <div class="mcp-head">
@@ -1802,6 +1998,16 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
               <path :d="swimlaneSvg.busLine" fill="none" stroke="#2b4c7e" stroke-width="1.9" />
             </svg>
 
+            <svg v-else-if="pk === 'hem_reg' && hemRegSvg" :viewBox="`0 0 ${hemRegSvg.W} ${hemRegSvg.H}`" class="blueprint-svg">
+              <rect :x="hemRegSvg.padL" :y="hemRegSvg.padT" :width="hemRegSvg.innerW" :height="hemRegSvg.innerH" fill="#f9fbfd" stroke="#c5ceda" />
+              <line :x1="hemRegSvg.regLine.x1" :y1="hemRegSvg.regLine.y1" :x2="hemRegSvg.regLine.x2" :y2="hemRegSvg.regLine.y2" stroke="#3d6b66" stroke-width="1.8" stroke-dasharray="5 3" />
+              <g v-for="p in hemRegSvg.pts" :key="'ph-' + p.idx">
+                <line :x1="p.cx" :y1="p.cyMean" :x2="p.cx" :y2="p.cyHwm" stroke="#94a3b8" />
+                <circle :cx="p.cx" :cy="p.cyMean" r="3.6" fill="#2b4c7e" />
+                <polygon :points="`${p.cx},${p.cyHwm - 4} ${p.cx + 4},${p.cyHwm} ${p.cx},${p.cyHwm + 4} ${p.cx - 4},${p.cyHwm}`" fill="#7f2d2a" />
+              </g>
+            </svg>
+
             <svg v-else :viewBox="`0 0 ${icicleSvg.W} ${icicleSvg.H}`" class="blueprint-svg">
               <g v-for="rc in icicleSvg.rects" :key="'pa-' + rc.id">
                 <rect :x="rc.x" :y="rc.y" :width="rc.w" :height="rc.h" :fill="rc.color" stroke="#f7f9fb" stroke-width="1.2" rx="1.5" />
@@ -1859,6 +2065,23 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot'>(
               <line :x1="it.xMin" :y1="it.cy" :x2="it.xP95" :y2="it.cy" stroke="#526071" stroke-width="1.4" />
               <rect :x="it.xQ1" :y="it.cy - 6" :width="Math.max(3, it.xQ3 - it.xQ1)" height="12" fill="#eaeff6" stroke="#2b4c7e" />
               <polygon :points="`${it.xHwm},${it.cy - 5} ${it.xHwm + 5},${it.cy} ${it.xHwm},${it.cy + 5} ${it.xHwm - 5},${it.cy}`" fill="#7f2d2a" />
+            </g>
+          </svg>
+          <svg v-else-if="fullscreenPane === 'hem_reg' && hemRegSvg" :viewBox="`0 0 ${hemRegSvg.W} ${hemRegSvg.H}`" class="blueprint-svg">
+            <rect :x="hemRegSvg.padL" :y="hemRegSvg.padT" :width="hemRegSvg.innerW" :height="hemRegSvg.innerH" fill="#f9fbfd" stroke="#c5ceda" />
+            <g v-for="(yt, yi) in hemRegSvg.yTicks" :key="'fhy-' + yi">
+              <line :x1="hemRegSvg.padL" :y1="yt.y" :x2="hemRegSvg.W - hemRegSvg.padR" :y2="yt.y" stroke="#e3e8f0" />
+              <text :x="hemRegSvg.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" fill="#526071" font-family="Consolas, monospace">{{ yt.label }}</text>
+            </g>
+            <g v-for="(xt, xi) in hemRegSvg.xTicks" :key="'fhx-' + xi">
+              <text :x="xt.x" :y="hemRegSvg.H - 10" text-anchor="middle" font-size="9.5" fill="#374151" font-family="Consolas, monospace">{{ xt.label }} kEv/ms</text>
+            </g>
+            <line :x1="hemRegSvg.kneeX" :y1="hemRegSvg.padT" :x2="hemRegSvg.kneeX" :y2="hemRegSvg.padT + hemRegSvg.innerH" stroke="#876240" stroke-width="1.3" stroke-dasharray="4 3" />
+            <line :x1="hemRegSvg.regLine.x1" :y1="hemRegSvg.regLine.y1" :x2="hemRegSvg.regLine.x2" :y2="hemRegSvg.regLine.y2" stroke="#3d6b66" stroke-width="2" stroke-dasharray="5 3" />
+            <g v-for="p in hemRegSvg.pts" :key="'fhp-' + p.idx">
+              <line :x1="p.cx" :y1="p.cyMean" :x2="p.cx" :y2="p.cyHwm" stroke="#94a3b8" stroke-width="1.3" />
+              <circle :cx="p.cx" :cy="p.cyMean" r="4.2" fill="#2b4c7e" stroke="#ffffff" stroke-width="1" />
+              <polygon :points="`${p.cx},${p.cyHwm - 4.6} ${p.cx + 4.6},${p.cyHwm} ${p.cx},${p.cyHwm + 4.6} ${p.cx - 4.6},${p.cyHwm}`" fill="#7f2d2a" stroke="#ffffff" stroke-width="0.9" />
             </g>
           </svg>
           <svg v-else :viewBox="`0 0 ${swimlaneSvg.W} ${swimlaneSvg.H}`" class="blueprint-svg">

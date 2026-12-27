@@ -1267,7 +1267,7 @@ function downloadExportFile() {
         🗂 分类数据明细与提取 ({{ filteredRows.length }})
       </button>
       <button type="button" :class="{ active: wbView === 'charts' }" @click="switchWbView('charts')">
-        📊 多维统计图表库
+        📊 多维实时与统计图表库 (17类)
       </button>
       <button type="button" :class="{ active: wbView === 'pivot' }" @click="switchWbView('pivot')">
         📐 分组透视汇总
@@ -1307,12 +1307,12 @@ function downloadExportFile() {
     />
 
     <!-- ========================================================== -->
-    <!-- SUB-VIEW 02: 多类型科研图表可视化画廊 (9 种图表 + 矢量导出) -->
+    <!-- SUB-VIEW 02: 多类型实时性与科研图表画廊 (17 种图表 + 矢量导出) -->
     <!-- ========================================================== -->
     <MultiChartGallery
       v-else-if="wbView === 'charts'"
       :rows="filteredRows"
-      title="筛选集多类型科研图表展示台（与上方分类筛选胶囊实时联动）"
+      title="多维实时确定性与科研统计图表台（五大分类 17 类图表 · 与上方分类筛选胶囊实时联动）"
     />
 
     <!-- ========================================================== -->

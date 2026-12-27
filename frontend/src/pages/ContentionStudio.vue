@@ -167,7 +167,7 @@ const batchQueue = ref<BatchQueuedConfig[]>([])
 const selectedAutoTuneMode = ref<string>('mucotest_suite')
 const manualChartMode = ref<'split' | 'standard' | 'gallery'>('split')
 const singleRoundSubChart = ref<'trace' | 'ecdf' | 'box'>('trace')
-const splitInspectorTab = ref<'etp' | 'ecdf_overlay' | 'trace_overlay' | 'decomp'>('etp')
+const splitInspectorTab = ref<'etp' | 'ecdf_overlay' | 'ccdf_overlay' | 'dumbbell_overlay' | 'trace_overlay' | 'decomp'>('etp')
 const splitEtpMode = ref<'hist' | 'kde' | 'cdf'>('hist')
 const splitZoomKey = ref<'full' | 'solo' | 'corun'>('full')
 const splitDecompNorm = ref<boolean>(false)
@@ -4642,6 +4642,105 @@ const multiRunOverlayEcdfSvg = computed(() => {
   }
 })
 
+// 多方案对数尾部超越概率叠绘 (Log10 CCDF: P(T > t) = 1 - F(t))
+const multiRunOverlayCcdfSvg = computed(() => {
+  const base = multiRunOverlayEcdfSvg.value
+  if (!base) return null
+  const { W, H, padL, padR, padT, padB, innerW, innerH, lo, hi, xOf, xTicks } = base
+  const pMin = 0.02
+  const lgMin = Math.log10(pMin)
+  const lgMax = 0
+  const yOfP = (p: number) => {
+    const cl = Math.min(1, Math.max(pMin, p))
+    return padT + innerH - ((Math.log10(cl) - lgMin) / (lgMax - lgMin)) * innerH
+  }
+  const buildSurvPath = (sorted: number[]) => {
+    if (!sorted.length) return ''
+    const n = sorted.length
+    const cmds = [`M${xOf(lo).toFixed(1)},${yOfP(1.0).toFixed(1)}`]
+    sorted.forEach((v, i) => {
+      const pPrev = i === 0 ? 1.0 : Math.max(pMin, (n - i) / n)
+      const pNext = Math.max(pMin, (n - i - 0.5) / n)
+      const cx = xOf(v).toFixed(1)
+      cmds.push(`L${cx},${yOfP(pPrev).toFixed(1)}`)
+      cmds.push(`L${cx},${yOfP(pNext).toFixed(1)}`)
+    })
+    return cmds.join(' ')
+  }
+  const baseRun =
+    selectedRun.value && (selectedRun.value.metrics?.rounds?.length || 0) > 0
+      ? selectedRun.value
+      : chartRuns.value[0]
+  const baseSolos = (baseRun?.metrics?.rounds || []).map((p) => p.solo_ms).sort((a, b) => a - b)
+  const curves = base.curves.map((cv) => ({
+    ...cv,
+    ccdfPath: buildSurvPath(cv.coruns),
+  }))
+  const yTicks = [
+    { y: yOfP(1.0), label: '100%' },
+    { y: yOfP(0.5), label: '50%' },
+    { y: yOfP(0.1), label: '10%(P90)' },
+    { y: yOfP(0.05), label: '5%(P95)' },
+  ]
+  return {
+    W,
+    H,
+    padL,
+    padR,
+    padT,
+    padB,
+    innerW,
+    innerH,
+    lo,
+    hi,
+    xOf,
+    xTicks,
+    yTicks,
+    soloPath: baseSolos.length ? buildSurvPath(baseSolos) : '',
+    curves,
+  }
+})
+
+// 多方案 Solo → Mean → P95 → Max 哑铃分位区间对照 SVG
+const multiRunDumbbellSvg = computed(() => {
+  const rows = studioLedgerRows.value.slice(0, 10)
+  if (!rows.length) return null
+  const W = 620
+  const rowH = 22
+  const padL = 176
+  const padR = 72
+  const padT = 20
+  const padB = 26
+  const H = padT + padB + rows.length * rowH
+  const innerW = W - padL - padR
+  const minMs = Math.max(0, Math.min(...rows.map((r) => r.solo_ms)) * 0.88)
+  const maxMs = Math.max(minMs + 0.5, Math.max(...rows.map((r) => r.hwm_ms)) * 1.08)
+  const xOf = (ms: number) => padL + ((ms - minMs) / (maxMs - minMs)) * innerW
+
+  const items = rows.map((r, idx) => {
+    const cy = padT + idx * rowH + rowH / 2
+    return {
+      uid: r.uid,
+      sourceId: r.source_id,
+      label: r.config_label.slice(0, 21),
+      cy,
+      xSolo: xOf(r.solo_ms),
+      xMean: xOf(Math.max(r.solo_ms, r.mean_ms)),
+      xP95: xOf(Math.max(r.mean_ms, r.p95_ms)),
+      xHwm: xOf(Math.max(r.p95_ms, r.hwm_ms)),
+      hwmText: `${r.hwm_ms.toFixed(1)}ms (${r.hwm_if.toFixed(2)}×)`,
+      isSelected: selectedRun.value?.id === r.source_id,
+    }
+  })
+
+  const xTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+    const v = minMs + t * (maxMs - minMs)
+    return { x: xOf(v), label: `${v.toFixed(1)}ms` }
+  })
+
+  return { W, H, padL, padR, padT, padB, innerW, items, xTicks }
+})
+
 // 多方案逐轮配对轨迹折线叠绘 (对比各方案轮间稳定性与极值毛刺)
 const multiRunOverlayTraceSvg = computed(() => {
   const activeList = chartRuns.value.filter(
@@ -6718,6 +6817,12 @@ function exportSelectedCsv() {
                   <button type="button" :class="{ active: splitInspectorTab === 'ecdf_overlay' }" @click="splitInspectorTab = 'ecdf_overlay'">
                     累积 CDF
                   </button>
+                  <button type="button" :class="{ active: splitInspectorTab === 'ccdf_overlay' }" @click="splitInspectorTab = 'ccdf_overlay'" title="嵌入式实时性专家常用：对数尾部超越概率 P(T > t) = 1 - F(t)">
+                    尾部超越 1-CDF
+                  </button>
+                  <button type="button" :class="{ active: splitInspectorTab === 'dumbbell_overlay' }" @click="splitInspectorTab = 'dumbbell_overlay'" title="单核基线 Solo → 并发均值 Mean → P95 → 单轮最大 Max 四锚点哑铃区间图">
+                    哑铃分位区间
+                  </button>
                   <button type="button" :class="{ active: splitInspectorTab === 'decomp' }" @click="splitInspectorTab = 'decomp'">
                     耗时构成
                   </button>
@@ -6733,7 +6838,55 @@ function exportSelectedCsv() {
                     <button type="button" :class="{ active: splitZoomKey === 'solo' }" @click="splitZoomKey = 'solo'">Solo</button>
                     <button type="button" :class="{ active: splitZoomKey === 'corun' }" @click="splitZoomKey = 'corun'">争用峰</button>
                   </template>
-                  <template v-else-if="splitInspectorTab === 'decomp'">
+                  <template v-else-if="splitInspectorTab === 'ccdf_overlay' && multiRunOverlayCcdfSvg">
+                  <svg
+                    :viewBox="`0 0 ${multiRunOverlayCcdfSvg.W} ${multiRunOverlayCcdfSvg.H}`"
+                    class="sl-clean-svg rvs-interactive-svg"
+                  >
+                    <g v-for="(yt, yi) in multiRunOverlayCcdfSvg.yTicks" :key="'cy-' + yi">
+                      <line :x1="multiRunOverlayCcdfSvg.padL" :y1="yt.y" :x2="multiRunOverlayCcdfSvg.W - multiRunOverlayCcdfSvg.padR" :y2="yt.y" stroke="#e2e8f0" stroke-dasharray="3 3" />
+                      <text :x="multiRunOverlayCcdfSvg.padL - 5" :y="yt.y + 3.5" text-anchor="end" font-size="9" fill="#64748b" font-family="Consolas, monospace">{{ yt.label }}</text>
+                    </g>
+                    <line
+                      :x1="multiRunOverlayCcdfSvg.padL"
+                      :y1="multiRunOverlayCcdfSvg.padT + multiRunOverlayCcdfSvg.innerH"
+                      :x2="multiRunOverlayCcdfSvg.W - multiRunOverlayCcdfSvg.padR"
+                      :y2="multiRunOverlayCcdfSvg.padT + multiRunOverlayCcdfSvg.innerH"
+                      stroke="#cbd5e1"
+                    />
+                    <g v-for="(xt, xi) in multiRunOverlayCcdfSvg.xTicks" :key="'cx-' + xi">
+                      <text :x="xt.x" :y="multiRunOverlayCcdfSvg.H - 8" text-anchor="middle" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ xt.label }}</text>
+                    </g>
+                    <path v-if="multiRunOverlayCcdfSvg.soloPath" :d="multiRunOverlayCcdfSvg.soloPath" fill="none" stroke="#386b5e" stroke-width="1.8" stroke-dasharray="4 3" />
+                    <g v-for="cv in multiRunOverlayCcdfSvg.curves" :key="cv.id">
+                      <path :d="cv.ccdfPath" fill="none" :stroke="cv.color" :stroke-width="cv.isPrimary ? 2.4 : 1.8" />
+                    </g>
+                  </svg>
+                </template>
+
+                <template v-else-if="splitInspectorTab === 'dumbbell_overlay' && multiRunDumbbellSvg">
+                  <svg
+                    :viewBox="`0 0 ${multiRunDumbbellSvg.W} ${multiRunDumbbellSvg.H}`"
+                    class="sl-clean-svg"
+                  >
+                    <g v-for="(xt, xi) in multiRunDumbbellSvg.xTicks" :key="'dx-' + xi">
+                      <line :x1="xt.x" :y1="multiRunDumbbellSvg.padT" :x2="xt.x" :y2="multiRunDumbbellSvg.H - multiRunDumbbellSvg.padB" stroke="#edf2f7" />
+                      <text :x="xt.x" :y="multiRunDumbbellSvg.H - 7" text-anchor="middle" font-size="9.2" fill="#475569" font-family="Consolas, monospace">{{ xt.label }}</text>
+                    </g>
+                    <g v-for="it in multiRunDumbbellSvg.items" :key="it.uid">
+                      <text :x="multiRunDumbbellSvg.padL - 8" :y="it.cy + 3.5" text-anchor="end" font-size="9.4" :font-weight="it.isSelected ? '700' : '600'" fill="#1e293b" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ it.label }}</text>
+                      <line :x1="it.xSolo" :y1="it.cy" :x2="it.xMean" :y2="it.cy" stroke="#2b4c7e" stroke-width="3.2" stroke-linecap="round" />
+                      <line :x1="it.xMean" :y1="it.cy" :x2="it.xP95" :y2="it.cy" stroke="#b07d3b" stroke-width="2.2" />
+                      <line :x1="it.xP95" :y1="it.cy" :x2="it.xHwm" :y2="it.cy" stroke="#8c3f39" stroke-width="1.5" stroke-dasharray="3 2" />
+                      <circle :cx="it.xSolo" :cy="it.cy" r="3.2" fill="#386b5e" />
+                      <rect :x="it.xMean - 2.6" :y="it.cy - 2.6" width="5.2" height="5.2" fill="#2b4c7e" />
+                      <polygon :points="`${it.xHwm},${it.cy - 4.2} ${it.xHwm + 4.2},${it.cy} ${it.xHwm},${it.cy + 4.2} ${it.xHwm - 4.2},${it.cy}`" fill="#8c3f39" />
+                      <text :x="multiRunDumbbellSvg.W - multiRunDumbbellSvg.padR + 6" :y="it.cy + 3.5" font-size="8.8" font-weight="700" fill="#334155" font-family="Consolas, monospace">{{ it.hwmText }}</text>
+                    </g>
+                  </svg>
+                </template>
+
+                <template v-else-if="splitInspectorTab === 'decomp'">
                     <label class="sps-chk">
                       <input v-model="splitDecompNorm" type="checkbox" />
                       100% 占比
@@ -6762,6 +6915,14 @@ function exportSelectedCsv() {
                     </template>
                   </span>
 
+                  <button
+                    type="button"
+                    class="sl-link-btn"
+                    title="打开包含 pWCET 超越概率、云雨小提琴、减速-抖动四象限、时限达标曲线、双参交互热力面与七维平行坐标在内的 17 类完整图表库"
+                    @click="router.push({ path: '/contention', query: { tab: 'workbook', wb: 'charts' } })"
+                  >
+                    17类图表库 →
+                  </button>
                   <button
                     type="button"
                     class="sl-link-btn muted"
@@ -6893,6 +7054,54 @@ function exportSelectedCsv() {
                         :stroke="nd.trimmed ? '#865f2d' : '#ffffff'"
                         :stroke-width="nd.trimmed ? 1.7 : 1"
                       />
+                    </g>
+                  </svg>
+                </template>
+
+                <template v-else-if="splitInspectorTab === 'ccdf_overlay' && multiRunOverlayCcdfSvg">
+                  <svg
+                    :viewBox="`0 0 ${multiRunOverlayCcdfSvg.W} ${multiRunOverlayCcdfSvg.H}`"
+                    class="sl-clean-svg rvs-interactive-svg"
+                  >
+                    <g v-for="(yt, yi) in multiRunOverlayCcdfSvg.yTicks" :key="'cy-' + yi">
+                      <line :x1="multiRunOverlayCcdfSvg.padL" :y1="yt.y" :x2="multiRunOverlayCcdfSvg.W - multiRunOverlayCcdfSvg.padR" :y2="yt.y" stroke="#e2e8f0" stroke-dasharray="3 3" />
+                      <text :x="multiRunOverlayCcdfSvg.padL - 5" :y="yt.y + 3.5" text-anchor="end" font-size="9" fill="#64748b" font-family="Consolas, monospace">{{ yt.label }}</text>
+                    </g>
+                    <line
+                      :x1="multiRunOverlayCcdfSvg.padL"
+                      :y1="multiRunOverlayCcdfSvg.padT + multiRunOverlayCcdfSvg.innerH"
+                      :x2="multiRunOverlayCcdfSvg.W - multiRunOverlayCcdfSvg.padR"
+                      :y2="multiRunOverlayCcdfSvg.padT + multiRunOverlayCcdfSvg.innerH"
+                      stroke="#cbd5e1"
+                    />
+                    <g v-for="(xt, xi) in multiRunOverlayCcdfSvg.xTicks" :key="'cx-' + xi">
+                      <text :x="xt.x" :y="multiRunOverlayCcdfSvg.H - 8" text-anchor="middle" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ xt.label }}</text>
+                    </g>
+                    <path v-if="multiRunOverlayCcdfSvg.soloPath" :d="multiRunOverlayCcdfSvg.soloPath" fill="none" stroke="#386b5e" stroke-width="1.8" stroke-dasharray="4 3" />
+                    <g v-for="cv in multiRunOverlayCcdfSvg.curves" :key="cv.id">
+                      <path :d="cv.ccdfPath" fill="none" :stroke="cv.color" :stroke-width="cv.isPrimary ? 2.4 : 1.8" />
+                    </g>
+                  </svg>
+                </template>
+
+                <template v-else-if="splitInspectorTab === 'dumbbell_overlay' && multiRunDumbbellSvg">
+                  <svg
+                    :viewBox="`0 0 ${multiRunDumbbellSvg.W} ${multiRunDumbbellSvg.H}`"
+                    class="sl-clean-svg"
+                  >
+                    <g v-for="(xt, xi) in multiRunDumbbellSvg.xTicks" :key="'dx-' + xi">
+                      <line :x1="xt.x" :y1="multiRunDumbbellSvg.padT" :x2="xt.x" :y2="multiRunDumbbellSvg.H - multiRunDumbbellSvg.padB" stroke="#edf2f7" />
+                      <text :x="xt.x" :y="multiRunDumbbellSvg.H - 7" text-anchor="middle" font-size="9.2" fill="#475569" font-family="Consolas, monospace">{{ xt.label }}</text>
+                    </g>
+                    <g v-for="it in multiRunDumbbellSvg.items" :key="it.uid">
+                      <text :x="multiRunDumbbellSvg.padL - 8" :y="it.cy + 3.5" text-anchor="end" font-size="9.4" :font-weight="it.isSelected ? '700' : '600'" fill="#1e293b" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ it.label }}</text>
+                      <line :x1="it.xSolo" :y1="it.cy" :x2="it.xMean" :y2="it.cy" stroke="#2b4c7e" stroke-width="3.2" stroke-linecap="round" />
+                      <line :x1="it.xMean" :y1="it.cy" :x2="it.xP95" :y2="it.cy" stroke="#b07d3b" stroke-width="2.2" />
+                      <line :x1="it.xP95" :y1="it.cy" :x2="it.xHwm" :y2="it.cy" stroke="#8c3f39" stroke-width="1.5" stroke-dasharray="3 2" />
+                      <circle :cx="it.xSolo" :cy="it.cy" r="3.2" fill="#386b5e" />
+                      <rect :x="it.xMean - 2.6" :y="it.cy - 2.6" width="5.2" height="5.2" fill="#2b4c7e" />
+                      <polygon :points="`${it.xHwm},${it.cy - 4.2} ${it.xHwm + 4.2},${it.cy} ${it.xHwm},${it.cy + 4.2} ${it.xHwm - 4.2},${it.cy}`" fill="#8c3f39" />
+                      <text :x="multiRunDumbbellSvg.W - multiRunDumbbellSvg.padR + 6" :y="it.cy + 3.5" font-size="8.8" font-weight="700" fill="#334155" font-family="Consolas, monospace">{{ it.hwmText }}</text>
                     </g>
                   </svg>
                 </template>

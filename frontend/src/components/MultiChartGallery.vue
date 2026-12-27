@@ -4,6 +4,14 @@ import type { DataLedgerRow } from '../api/client'
 
 export type GalleryChartKind =
   | 'quad_overview'
+  | 'ccdf_tail'
+  | 'dumbbell_span'
+  | 'jitter_quadrant'
+  | 'sched_headroom'
+  | 'violin_raincloud'
+  | 'lollipop_rank'
+  | 'contour_surface'
+  | 'parallel_coords'
   | 'param_impact'
   | 'grouped_bar'
   | 'scaling_line'
@@ -34,7 +42,7 @@ type LineXAxisKey =
   | 'total_ws_kb'
   | 'rank'
 
-const activeChart = ref<ChartKind>(props.initialChart || 'grouped_bar')
+const activeChart = ref<ChartKind>(props.initialChart || 'ccdf_tail')
 watch(
   () => props.initialChart,
   (v) => {
@@ -42,8 +50,23 @@ watch(
   },
 )
 const layoutMode = ref<'split' | 'canvas'>('canvas')
+const quadPack = ref<'realtime' | 'classic'>('realtime')
 const empParamFocus = ref<'ranking' | 'stride' | 'ws' | 'duty' | 'cores' | 'mode' | 'quad'>('ranking')
 const pinnedGalleryCharts = ref<ChartKind[]>([])
+
+// 嵌入式实时性专家图表专属交互参数
+const deadlineMult = ref<number>(2.0)
+const dumbbellAgg = ref<'rows' | 'grouped'>('rows')
+const dumbbellScale = ref<'ratio' | 'ms'>('ratio')
+const jitterYMode = ref<'tail_pct' | 'cv_pct'>('tail_pct')
+const schedSubMode = ref<'pass_curve' | 'util_bars'>('pass_curve')
+const baseUtilPct = ref<number>(30)
+const lollipopOrder = ref<'worst' | 'mildest'>('worst')
+type ContourFactorKey = 'stride' | 'ws' | 'cores' | 'duty' | 'mode'
+const contourXFactor = ref<ContourFactorKey>('stride')
+const contourYFactor = ref<ContourFactorKey>('ws')
+const contourAgg = ref<'peak' | 'mean'>('peak')
+const parCoordFocus = ref<'top25' | 'hwm2x' | 'all'>('top25')
 
 function isGalleryChartPinned(k: ChartKind): boolean {
   return pinnedGalleryCharts.value.includes(k)
@@ -75,7 +98,7 @@ watch(groupDim, () => {
   focusedSeriesKey.value = null
 })
 
-type ChartGroupKey = 'param' | 'dist' | 'multi' | 'overview'
+type ChartGroupKey = 'realtime' | 'dist' | 'param' | 'multi' | 'overview'
 
 const chartGroups: Array<{
   key: ChartGroupKey
@@ -83,11 +106,23 @@ const chartGroups: Array<{
   items: Array<{ key: ChartKind; label: string }>
 }> = [
   {
+    key: 'realtime',
+    label: '实时与时限',
+    items: [
+      { key: 'ccdf_tail', label: '尾部超越概率 pWCET' },
+      { key: 'dumbbell_span', label: '单核→最坏哑铃区间' },
+      { key: 'jitter_quadrant', label: '减速-抖动四象限' },
+      { key: 'sched_headroom', label: '时限达标与利用率' },
+    ],
+  },
+  {
     key: 'dist',
     label: '对比与分布',
     items: [
+      { key: 'violin_raincloud', label: '云雨小提琴图' },
       { key: 'grouped_bar', label: '分组柱状图' },
       { key: 'boxplot_strip', label: '箱线散点图' },
+      { key: 'lollipop_rank', label: '棒棒糖排序图' },
       { key: 'ecdf_multi', label: '累积分布 CDF' },
     ],
   },
@@ -96,13 +131,15 @@ const chartGroups: Array<{
     label: '参数规律',
     items: [
       { key: 'scaling_line', label: '单参趋势线' },
-      { key: 'param_impact', label: '参数敏感度' },
+      { key: 'contour_surface', label: '双参交互热力面' },
+      { key: 'param_impact', label: '五维参数敏感度' },
     ],
   },
   {
     key: 'multi',
     label: '多维剖析',
     items: [
+      { key: 'parallel_coords', label: '多维平行坐标图' },
       { key: 'heatmap_2d', label: '二维热力图' },
       { key: 'radar_spider', label: '通道雷达图' },
       { key: 'stacked_decomp', label: '耗时堆叠图' },
@@ -120,7 +157,7 @@ const activeChartGroup = computed<ChartGroupKey>(() => {
   for (const g of chartGroups) {
     if (g.items.some((it) => it.key === activeChart.value)) return g.key
   }
-  return 'dist'
+  return 'realtime'
 })
 
 const currentGroupCharts = computed(() => {
@@ -1477,6 +1514,1134 @@ const paramImpactData = computed(() => {
 })
 
 // ================================================================
+//  10. 对数互补超越概率图 (Log₁₀ CCDF / pWCET Tail Exceedance)
+// ================================================================
+const ccdfTailData = computed(() => {
+  const data = effectiveRows.value
+  if (!data.length) return null
+  const buckets = new Map<string, number[]>()
+  for (const r of data) {
+    const k = dimValOf(r, groupDim.value)
+    const arr = buckets.get(k) || []
+    arr.push(metricValOf(r))
+    buckets.set(k, arr)
+  }
+
+  const W = 720
+  const H = 272
+  const padL = 62
+  const padR = 24
+  const padT = 24
+  const padB = 38
+  const innerW = W - padL - padR
+  const innerH = H - padT - padB
+
+  const allV = data.map((r) => metricValOf(r))
+  const loX = Math.min(...allV) * 0.94
+  const unit = metricMeta[metricKey.value].unit
+  const soloMed = quantile(
+    data.map((r) => r.solo_ms).sort((a, b) => a - b),
+    0.5,
+  )
+  const thresholdX =
+    unit === '×'
+      ? deadlineMult.value
+      : unit === '%'
+        ? Math.max(5, (deadlineMult.value - 1) * 100)
+        : Math.max(0.5, deadlineMult.value * Math.max(0.5, soloMed))
+  const hiX = Math.max(loX + 0.3, Math.max(...allV, thresholdX) * 1.06)
+
+  const maxN = Math.max(10, data.length)
+  const pMin = Math.min(0.01, 0.45 / maxN)
+  const logMin = Math.log10(pMin) // e.g. -2.0 ~ -2.4
+  const logMax = 0 // 10^0 = 100%
+
+  const xOf = (v: number) => padL + ((Math.min(hiX, Math.max(loX, v)) - loX) / Math.max(1e-6, hiX - loX)) * innerW
+  const yOfProb = (p: number) => {
+    const clamped = Math.min(1, Math.max(pMin, p))
+    const lg = Math.log10(clamped)
+    return padT + innerH - ((lg - logMin) / Math.max(1e-6, logMax - logMin)) * innerH
+  }
+
+  const exceedProbAt = (sorted: number[], xVal: number): number => {
+    if (!sorted.length) return pMin
+    let exceedCnt = 0
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      if (sorted[i] > xVal) exceedCnt++
+      else break
+    }
+    return Math.max(pMin, exceedCnt / sorted.length)
+  }
+
+  const curves = Array.from(buckets.entries())
+    .slice(0, 6)
+    .map(([k, vals], idx) => {
+      const sorted = vals.slice().sort((a, b) => a - b)
+      const n = sorted.length
+      const cmds: string[] = [`M${xOf(loX).toFixed(1)},${yOfProb(1.0).toFixed(1)}`]
+      sorted.forEach((v, i) => {
+        const prevSurv = i === 0 ? 1.0 : Math.max(pMin, (n - i) / n)
+        const nextSurv = Math.max(pMin, (n - i - 0.5) / n)
+        const cx = xOf(v).toFixed(1)
+        cmds.push(`L${cx},${yOfProb(prevSurv).toFixed(1)}`)
+        cmds.push(`L${cx},${yOfProb(nextSurv).toFixed(1)}`)
+      })
+      const exCnt = sorted.filter((v) => v > thresholdX).length
+      const exPct = Number(((exCnt / Math.max(1, n)) * 100).toFixed(1))
+      return {
+        keyName: k,
+        label: `${k} (n=${n}, 超限${exPct}%)`,
+        sorted,
+        exCnt,
+        exPct,
+        color: PALETTE[idx % PALETTE.length],
+        path: cmds.join(' '),
+        dots: sorted.map((v, i) => ({
+          cx: xOf(v),
+          cy: yOfProb(Math.max(pMin, (n - i - 0.5) / n)),
+          val: v,
+          probPct: (((n - i - 0.5) / n) * 100).toFixed(1),
+        })),
+      }
+    })
+
+  const totalExceed = allV.filter((v) => v > thresholdX).length
+  const totalExceedPct = Number(((totalExceed / Math.max(1, allV.length)) * 100).toFixed(1))
+
+  const xTicks = [0, 0.25, 0.5, 0.75, 1.0].map((r) => {
+    const v = loX + r * (hiX - loX)
+    return { x: xOf(v), label: fmtMetric(v) }
+  })
+
+  const yProbStops = [
+    { p: 1.0, label: '100% (10⁰)', major: false },
+    { p: 0.5, label: '50% (P50)', major: false },
+    { p: 0.1, label: '10% (P90)', major: true },
+    { p: 0.05, label: '5% (P95)', major: true },
+    { p: 0.01, label: '1% (P99)', major: true },
+  ].filter((s) => s.p >= pMin * 0.98)
+
+  const yTicks = yProbStops.map((s) => ({
+    y: yOfProb(s.p),
+    label: s.label,
+    major: s.major,
+  }))
+
+  let crosshair: null | {
+    cx: number
+    cy: number
+    color: string
+    xHeader: string
+    boxX: number
+    boxY: number
+    boxW: number
+    boxH: number
+    points: Array<{ id: string; label: string; yFmt: string; cy: number; color: string; isPrimary: boolean }>
+  } = null
+
+  if (mcgHover.value?.chart === 'ccdf_tail' && curves.length > 0) {
+    const { vx, vy } = mcgHover.value
+    if (vx >= padL && vx <= W - padR) {
+      const xVal = loX + ((vx - padL) / innerW) * (hiX - loX)
+      const rawPts = curves.slice(0, 5).map((cv) => {
+        const rawCnt = cv.sorted.filter((v) => v > xVal).length
+        const rawPct = (rawCnt / Math.max(1, cv.sorted.length)) * 100
+        const plotP = exceedProbAt(cv.sorted, xVal)
+        return {
+          id: cv.keyName,
+          label: cv.keyName.slice(0, 10),
+          yFmt: `${rawPct.toFixed(1)}%`,
+          cy: yOfProb(plotP),
+          color: cv.color,
+        }
+      })
+      let best = rawPts[0]
+      for (const p of rawPts) {
+        if (Math.abs(p.cy - vy) < Math.abs(best.cy - vy)) best = p
+      }
+      const points = rawPts.map((p) => ({ ...p, isPrimary: p.id === best.id }))
+      const boxW = 178
+      const boxH = 22 + points.length * 13.5
+      const boxX = vx + 10 + boxW > W - padR ? Math.max(padL + 4, vx - boxW - 10) : vx + 10
+      const boxY = Math.min(padT + innerH - boxH - 3, Math.max(padT + 3, best.cy - boxH / 2))
+      crosshair = {
+        cx: vx,
+        cy: best.cy,
+        color: best.color,
+        xHeader: `P(Y > ${fmtMetric(xVal)})`,
+        boxX,
+        boxY,
+        boxW,
+        boxH,
+        points,
+      }
+    }
+  }
+
+  return {
+    W,
+    H,
+    padL,
+    padR,
+    padT,
+    padB,
+    innerW,
+    innerH,
+    curves,
+    xTicks,
+    yTicks,
+    thresholdX,
+    thresholdSvgX: xOf(thresholdX),
+    thresholdLabel: fmtMetric(thresholdX),
+    totalExceed,
+    totalExceedPct,
+    crosshair,
+  }
+})
+
+// ================================================================
+//  11. 单核→并发→P95→最坏上界哑铃区间图 (Dumbbell Span & Deadline Margin)
+// ================================================================
+const dumbbellSpanData = computed(() => {
+  const data = effectiveRows.value
+  if (!data.length) return null
+
+  const isRatio = dumbbellScale.value === 'ratio'
+  interface SpanItem {
+    id: string
+    label: string
+    color: string
+    soloV: number
+    meanV: number
+    p95V: number
+    hwmV: number
+    budgetV: number
+  }
+
+  let items: SpanItem[] = []
+  if (dumbbellAgg.value === 'grouped') {
+    const map = new Map<string, DataLedgerRow[]>()
+    for (const r of data) {
+      const k = dimValOf(r, groupDim.value)
+      const arr = map.get(k) || []
+      arr.push(r)
+      map.set(k, arr)
+    }
+    items = Array.from(map.entries())
+      .map(([k, list], idx) => {
+        const n = list.length
+        const soloMs = list.reduce((s, r) => s + r.solo_ms, 0) / n
+        const meanMs = list.reduce((s, r) => s + r.mean_ms, 0) / n
+        const p95Ms = list.reduce((s, r) => s + r.p95_ms, 0) / n
+        const hwmMs = Math.max(...list.map((r) => r.hwm_ms))
+        const meanIf = list.reduce((s, r) => s + r.if_trim, 0) / n
+        const p95If = list.reduce((s, r) => s + r.p95_if, 0) / n
+        const hwmIf = Math.max(...list.map((r) => r.hwm_if))
+        return {
+          id: `grp_${k}`,
+          label: `${k} (n=${n})`,
+          color: PALETTE[idx % PALETTE.length],
+          soloV: isRatio ? 1.0 : soloMs,
+          meanV: isRatio ? Math.max(1.0, meanIf) : Math.max(soloMs, meanMs),
+          p95V: isRatio ? Math.max(meanIf, p95If) : Math.max(meanMs, p95Ms),
+          hwmV: isRatio ? Math.max(p95If, hwmIf) : Math.max(p95Ms, hwmMs),
+          budgetV: isRatio ? deadlineMult.value : soloMs * deadlineMult.value,
+        }
+      })
+      .sort((a, b) => b.hwmV - a.hwmV)
+      .slice(0, 12)
+  } else {
+    const dimKeys = Array.from(new Set(data.map((r) => dimValOf(r, groupDim.value))))
+    const colorMap = new Map(dimKeys.map((k, i) => [k, PALETTE[i % PALETTE.length]]))
+    items = [...data]
+      .sort((a, b) => (isRatio ? b.hwm_if - a.hwm_if : b.hwm_ms - a.hwm_ms))
+      .slice(0, 14)
+      .map((r) => ({
+        id: r.uid,
+        label: `${r.program_name.slice(0, 11)} · ${r.config_label.slice(0, 15)} (${r.active_cores}C)`,
+        color: colorMap.get(dimValOf(r, groupDim.value)) || '#2b4c7e',
+        soloV: isRatio ? 1.0 : r.solo_ms,
+        meanV: isRatio ? Math.max(1.0, r.if_trim) : Math.max(r.solo_ms, r.mean_ms),
+        p95V: isRatio ? Math.max(r.if_trim, r.p95_if) : Math.max(r.mean_ms, r.p95_ms),
+        hwmV: isRatio ? Math.max(r.p95_if, r.hwm_if) : Math.max(r.p95_ms, r.hwm_ms),
+        budgetV: isRatio ? deadlineMult.value : r.solo_ms * deadlineMult.value,
+      }))
+  }
+
+  const W = 740
+  const rowH = 23
+  const padL = 216
+  const padR = 96
+  const padT = 26
+  const padB = 28
+  const H = padT + padB + items.length * rowH
+  const innerW = W - padL - padR
+
+  const minV = isRatio ? 0.88 : Math.max(0, Math.min(...items.map((x) => x.soloV)) * 0.85)
+  const maxV = Math.max(
+    minV + 0.5,
+    Math.max(...items.map((x) => Math.max(x.hwmV, isRatio ? x.budgetV : 0))) * 1.08,
+  )
+  const xOf = (v: number) => padL + ((Math.min(maxV, Math.max(minV, v)) - minV) / Math.max(1e-6, maxV - minV)) * innerW
+  const fmtSpan = (v: number) => (isRatio ? `${v.toFixed(2)}×` : `${v.toFixed(1)}ms`)
+
+  const rowsMapped = items.map((it, idx) => {
+    const cy = padT + idx * rowH + rowH / 2
+    const margin = it.budgetV - it.hwmV
+    const overrun = margin < 0
+    return {
+      ...it,
+      cy,
+      xSolo: xOf(it.soloV),
+      xMean: xOf(it.meanV),
+      xP95: xOf(it.p95V),
+      xHwm: xOf(it.hwmV),
+      xBudget: xOf(it.budgetV),
+      overrun,
+      marginText: overrun
+        ? `超 +${Math.abs(margin).toFixed(isRatio ? 2 : 1)}${isRatio ? '×' : 'ms'}`
+        : `余 ${margin.toFixed(isRatio ? 2 : 1)}${isRatio ? '×' : 'ms'}`,
+      tip: `${it.label}: Solo=${fmtSpan(it.soloV)} → Mean=${fmtSpan(it.meanV)} → P95=${fmtSpan(it.p95V)} → HWM=${fmtSpan(it.hwmV)} | 时限=${fmtSpan(it.budgetV)}`,
+    }
+  })
+
+  const xTicks = [0, 0.25, 0.5, 0.75, 1.0].map((t) => {
+    const v = minV + t * (maxV - minV)
+    return { x: xOf(v), label: fmtSpan(v) }
+  })
+
+  const passCount = rowsMapped.filter((r) => !r.overrun).length
+
+  return {
+    W,
+    H,
+    padL,
+    padR,
+    padT,
+    padB,
+    innerW,
+    isRatio,
+    budgetLineX: isRatio ? xOf(deadlineMult.value) : null,
+    budgetLineLabel: `时限 ${deadlineMult.value.toFixed(1)}×`,
+    rows: rowsMapped,
+    xTicks,
+    passCount,
+    totalCount: rowsMapped.length,
+  }
+})
+
+// ================================================================
+//  12. 减速-抖动确定性四象限图 (Mean Slowdown × Tail Jitter 4-Quadrant)
+// ================================================================
+const jitterQuadrantData = computed(() => {
+  const data = effectiveRows.value
+  if (!data.length) return null
+
+  const W = 720
+  const H = 278
+  const padL = 56
+  const padR = 22
+  const padT = 26
+  const padB = 38
+  const innerW = W - padL - padR
+  const innerH = H - padT - padB
+
+  const yValOf = (r: DataLedgerRow) => {
+    if (jitterYMode.value === 'cv_pct') return Math.max(0, r.cv_pct)
+    const tailMs = Math.max(0, r.hwm_ms - r.mean_ms)
+    return Number(((tailMs / Math.max(0.01, r.solo_ms)) * 100).toFixed(2))
+  }
+
+  const xs = data.map((r) => r.if_trim)
+  const ys = data.map((r) => yValOf(r))
+
+  const sortedX = [...xs].sort((a, b) => a - b)
+  const sortedY = [...ys].sort((a, b) => a - b)
+  const xSplit = Math.min(2.6, Math.max(1.3, quantile(sortedX, 0.5) || 1.75))
+  const ySplit = Math.max(jitterYMode.value === 'cv_pct' ? 1.8 : 4.5, quantile(sortedY, 0.5) || 5.0)
+
+  const loX = Math.min(0.95, Math.min(...xs) * 0.94)
+  const hiX = Math.max(xSplit * 1.35, Math.max(...xs) * 1.08)
+  const loY = 0
+  const hiY = Math.max(ySplit * 1.65, Math.max(...ys) * 1.12)
+
+  const xOf = (v: number) => padL + ((v - loX) / Math.max(0.1, hiX - loX)) * innerW
+  const yOf = (v: number) => padT + innerH - ((v - loY) / Math.max(0.5, hiY - loY)) * innerH
+
+  const dimKeys = Array.from(new Set(data.map((r) => dimValOf(r, groupDim.value))))
+  const colorByKey = new Map(dimKeys.map((k, i) => [k, PALETTE[i % PALETTE.length]]))
+
+  let q1 = 0 // 低减速·低抖动
+  let q2 = 0 // 高减速·低抖动
+  let q3 = 0 // 低减速·高抖动
+  let q4 = 0 // 高减速·高抖动
+
+  const pts = data.map((r, i) => {
+    const xv = xs[i]
+    const yv = ys[i]
+    if (xv < xSplit && yv < ySplit) q1++
+    else if (xv >= xSplit && yv < ySplit) q2++
+    else if (xv < xSplit && yv >= ySplit) q3++
+    else q4++
+    return {
+      row: r,
+      xv,
+      yv,
+      cx: xOf(xv),
+      cy: yOf(yv),
+      rad: Math.max(4.2, Math.min(10, 3.2 + r.active_cores * 1.8)),
+      color: colorByKey.get(dimValOf(r, groupDim.value)) || '#2b4c7e',
+    }
+  })
+
+  const xTicks = [0, 0.25, 0.5, 0.75, 1.0].map((t) => {
+    const v = loX + t * (hiX - loX)
+    return { x: xOf(v), label: `${v.toFixed(2)}×` }
+  })
+  const yTicks = [0, 0.25, 0.5, 0.75, 1.0].map((t) => {
+    const v = loY + t * (hiY - loY)
+    return { y: yOf(v), label: `${v.toFixed(1)}%` }
+  })
+
+  let crosshair: null | {
+    cx: number
+    cy: number
+    color: string
+    title: string
+    line1: string
+    line2: string
+    boxX: number
+    boxY: number
+    boxW: number
+    boxH: number
+  } = null
+
+  if (mcgHover.value?.chart === 'jitter_quadrant' && pts.length > 0) {
+    const { vx, vy } = mcgHover.value
+    if (vx >= padL && vx <= W - padR && vy >= padT && vy <= padT + innerH) {
+      let snapped = pts[0]
+      let bestD = Infinity
+      for (const p of pts) {
+        const d = Math.hypot(p.cx - vx, p.cy - vy)
+        if (d < bestD) {
+          bestD = d
+          snapped = p
+        }
+      }
+      const boxW = 192
+      const boxH = 48
+      const boxX = snapped.cx + 10 + boxW > W - padR ? Math.max(padL + 4, snapped.cx - boxW - 10) : snapped.cx + 10
+      const boxY = Math.min(padT + innerH - boxH - 3, Math.max(padT + 3, snapped.cy - boxH / 2))
+      const qName =
+        snapped.xv < xSplit && snapped.yv < ySplit
+          ? 'Ⅰ 高确定性理想区'
+          : snapped.xv >= xSplit && snapped.yv < ySplit
+            ? 'Ⅱ 稳态慢速可预算区'
+            : snapped.xv < xSplit && snapped.yv >= ySplit
+              ? 'Ⅲ 偶发长尾毛刺区'
+              : 'Ⅳ 失控争用禁区'
+      crosshair = {
+        cx: snapped.cx,
+        cy: snapped.cy,
+        color: snapped.color,
+        title: `${snapped.row.program_name.slice(0, 13)} · ${snapped.row.active_cores}C`,
+        line1: `平均减速 = ${snapped.xv.toFixed(2)}× | 尾抖 = ${snapped.yv.toFixed(1)}%`,
+        line2: qName,
+        boxX,
+        boxY,
+        boxW,
+        boxH,
+      }
+    }
+  }
+
+  return {
+    W,
+    H,
+    padL,
+    padR,
+    padT,
+    padB,
+    innerW,
+    innerH,
+    xSplit,
+    ySplit,
+    sx: xOf(xSplit),
+    sy: yOf(ySplit),
+    qCounts: { q1, q2, q3, q4 },
+    pts,
+    xTicks,
+    yTicks,
+    yAxisName: jitterYMode.value === 'cv_pct' ? '耗时变异系数 CV%' : '尾部突刺膨胀 (HWM-Mean)/Solo%',
+    crosshair,
+  }
+})
+
+// ================================================================
+//  13. 时限达标率曲线与周期任务 CPU 利用率膨胀图 (Schedulability & Utilization)
+// ================================================================
+const schedHeadroomData = computed(() => {
+  const data = effectiveRows.value
+  if (!data.length) return null
+
+  const W = 720
+  const H = 272
+  const padL = 56
+  const padR = 26
+  const padT = 26
+  const padB = 38
+  const innerW = W - padL - padR
+  const innerH = H - padT - padB
+
+  // 子模式 A: 时限容忍倍率 α ∈ [1.0, maxAlpha] 达标率扫描曲线
+  const maxHwmAll = Math.max(2.2, ...data.map((r) => r.hwm_if))
+  const minAlpha = 1.0
+  const maxAlpha = Math.max(3.5, Math.min(6.0, Math.ceil(maxHwmAll * 1.08 * 2) / 2))
+  const steps = 32
+  const alphas = Array.from({ length: steps + 1 }, (_, i) => minAlpha + (i / steps) * (maxAlpha - minAlpha))
+
+  const xOfA = (a: number) => padL + ((a - minAlpha) / Math.max(0.1, maxAlpha - minAlpha)) * innerW
+  const yOfPct = (pct: number) => padT + innerH - (Math.min(100, Math.max(0, pct)) / 100) * innerH
+
+  const hwmKnots = alphas.map((a) => ({
+    a,
+    pct: (data.filter((r) => r.hwm_if <= a).length / data.length) * 100,
+  }))
+  const meanKnots = alphas.map((a) => ({
+    a,
+    pct: (data.filter((r) => r.if_trim <= a).length / data.length) * 100,
+  }))
+
+  const hwmPath = hwmKnots.map((k, i) => `${i === 0 ? 'M' : 'L'}${xOfA(k.a).toFixed(1)},${yOfPct(k.pct).toFixed(1)}`).join(' ')
+  const meanPath = meanKnots.map((k, i) => `${i === 0 ? 'M' : 'L'}${xOfA(k.a).toFixed(1)},${yOfPct(k.pct).toFixed(1)}`).join(' ')
+  const blindBandPolygon = [
+    ...meanKnots.map((k) => `${xOfA(k.a).toFixed(1)},${yOfPct(k.pct).toFixed(1)}`),
+    ...[...hwmKnots].reverse().map((k) => `${xOfA(k.a).toFixed(1)},${yOfPct(k.pct).toFixed(1)}`),
+  ].join(' ')
+
+  const sortedHwms = data.map((r) => r.hwm_if).sort((a, b) => a - b)
+  const alpha95 = Number(quantile(sortedHwms, 0.95).toFixed(2))
+  const alpha100 = Number(sortedHwms[sortedHwms.length - 1].toFixed(2))
+
+  // 分组子曲线
+  const grpMap = new Map<string, DataLedgerRow[]>()
+  for (const r of data) {
+    const k = dimValOf(r, groupDim.value)
+    const arr = grpMap.get(k) || []
+    arr.push(r)
+    grpMap.set(k, arr)
+  }
+  const groupCurves = Array.from(grpMap.entries())
+    .slice(0, 5)
+    .map(([k, list], idx) => ({
+      key: k,
+      color: PALETTE[idx % PALETTE.length],
+      path: alphas
+        .map((a, i) => {
+          const pct = (list.filter((r) => r.hwm_if <= a).length / list.length) * 100
+          return `${i === 0 ? 'M' : 'L'}${xOfA(a).toFixed(1)},${yOfPct(pct).toFixed(1)}`
+        })
+        .join(' '),
+    }))
+
+  const passXTicks = [0, 0.25, 0.5, 0.75, 1.0].map((t) => {
+    const a = minAlpha + t * (maxAlpha - minAlpha)
+    return { x: xOfA(a), label: `${a.toFixed(2)}×` }
+  })
+  const passYTicks = [0, 25, 50, 75, 95, 100].map((p) => ({
+    y: yOfPct(p),
+    label: `${p}%`,
+    major: p === 95 || p === 100,
+  }))
+
+  let passCrosshair: null | {
+    cx: number
+    alphaFmt: string
+    hwmPctFmt: string
+    meanPctFmt: string
+    gapPctFmt: string
+    boxX: number
+    boxY: number
+  } = null
+
+  if (mcgHover.value?.chart === 'sched_pass') {
+    const { vx } = mcgHover.value
+    if (vx >= padL && vx <= W - padR) {
+      const a = minAlpha + ((vx - padL) / innerW) * (maxAlpha - minAlpha)
+      const hp = (data.filter((r) => r.hwm_if <= a).length / data.length) * 100
+      const mp = (data.filter((r) => r.if_trim <= a).length / data.length) * 100
+      const boxW = 190
+      const boxX = vx + 12 + boxW > W - padR ? Math.max(padL + 4, vx - boxW - 12) : vx + 12
+      passCrosshair = {
+        cx: vx,
+        alphaFmt: `${a.toFixed(2)}× T_solo`,
+        hwmPctFmt: `${hp.toFixed(1)}%`,
+        meanPctFmt: `${mp.toFixed(1)}%`,
+        gapPctFmt: `${Math.max(0, mp - hp).toFixed(1)}%`,
+        boxX,
+        boxY: padT + 14,
+      }
+    }
+  }
+
+  // 子模式 B: 周期实时任务 CPU 利用率膨胀图 (RM 69.3% & EDF 100% 边界)
+  const uBase = baseUtilPct.value
+  const utilGroups = Array.from(grpMap.entries())
+    .slice(0, 8)
+    .map(([k, list]) => {
+      const meanIf = list.reduce((s, r) => s + r.if_trim, 0) / list.length
+      const maxHwm = Math.max(...list.map((r) => r.hwm_if))
+      const uSteady = Math.max(uBase, meanIf * uBase)
+      const uWcet = Math.max(uSteady, maxHwm * uBase)
+      return {
+        key: k,
+        count: list.length,
+        uBase,
+        uSteadyDelta: Number((uSteady - uBase).toFixed(1)),
+        uTailDelta: Number((uWcet - uSteady).toFixed(1)),
+        uWcet: Number(uWcet.toFixed(1)),
+        status: uWcet <= 69.3 ? 'RM安全' : uWcet <= 100 ? 'EDF可调' : '超载失步',
+      }
+    })
+    .sort((a, b) => b.uWcet - a.uWcet)
+
+  const uPadL = 136
+  const uPadR = 112
+  const uInnerW = W - uPadL - uPadR
+  const uMaxAxis = Math.max(118, ...utilGroups.map((g) => g.uWcet * 1.1))
+  const xOfU = (u: number) => uPadL + (Math.min(uMaxAxis, Math.max(0, u)) / uMaxAxis) * uInnerW
+  const uRowH = Math.min(28, Math.max(20, Math.floor(innerH / Math.max(1, utilGroups.length))))
+  const utilH = padT + padB + utilGroups.length * uRowH
+
+  const utilBars = utilGroups.map((g, idx) => {
+    const y = padT + idx * uRowH + 3
+    return {
+      ...g,
+      y,
+      h: uRowH - 6,
+      wBase: xOfU(g.uBase) - uPadL,
+      wSteady: xOfU(g.uBase + g.uSteadyDelta) - xOfU(g.uBase),
+      wTail: xOfU(g.uWcet) - xOfU(g.uBase + g.uSteadyDelta),
+    }
+  })
+
+  const utilXTicks = [0, 30, 69.3, 100, Math.round(uMaxAxis)]
+    .filter((v, i, arr) => v <= uMaxAxis && arr.indexOf(v) === i)
+    .map((v) => ({ x: xOfU(v), label: `${v}%` }))
+
+  return {
+    W,
+    H,
+    padL,
+    padR,
+    padT,
+    padB,
+    innerW,
+    innerH,
+    hwmPath,
+    meanPath,
+    blindBandPolygon,
+    groupCurves,
+    alpha95,
+    alpha100,
+    xAlpha95: xOfA(Math.min(maxAlpha, alpha95)),
+    xAlpha100: xOfA(Math.min(maxAlpha, alpha100)),
+    passXTicks,
+    passYTicks,
+    passCrosshair,
+    utilChart: {
+      W,
+      H: utilH,
+      padL: uPadL,
+      padR: uPadR,
+      padT,
+      padB,
+      innerW: uInnerW,
+      rmX: xOfU(69.3),
+      edfX: xOfU(100),
+      bars: utilBars,
+      xTicks: utilXTicks,
+    },
+  }
+})
+
+// ================================================================
+//  14. 云雨小提琴密度图 (Raincloud Plot: Half-Violin KDE + Box + Raindrops)
+// ================================================================
+const violinRaincloudData = computed(() => {
+  const data = effectiveRows.value
+  if (!data.length) return null
+  const buckets = new Map<string, number[]>()
+  for (const r of data) {
+    const gk = dimValOf(r, groupDim.value)
+    const arr = buckets.get(gk) || []
+    arr.push(metricValOf(r))
+    buckets.set(gk, arr)
+  }
+
+  const keys = Array.from(buckets.keys()).slice(0, 8)
+  const laneH = 40
+  const W = 730
+  const padL = 136
+  const padR = 92
+  const padT = 24
+  const padB = 30
+  const H = padT + padB + keys.length * laneH
+  const innerW = W - padL - padR
+
+  const allVals = data.map((r) => metricValOf(r))
+  const loX = yZeroBase.value ? 0 : Math.max(0, Math.min(...allVals) * 0.9)
+  const hiX = Math.max(loX + 0.35, Math.max(...allVals) * 1.08)
+  const spanX = Math.max(0.2, hiX - loX)
+  const xOf = (v: number) => padL + ((Math.min(hiX, Math.max(loX, v)) - loX) / spanX) * innerW
+
+  const kdeSteps = 32
+  const gridXs = Array.from({ length: kdeSteps + 1 }, (_, i) => loX + (i / kdeSteps) * spanX)
+
+  const lanes = keys.map((k, ki) => {
+    const vals = (buckets.get(k) || []).slice().sort((a, b) => a - b)
+    const n = vals.length
+    const baseY = padT + ki * laneH + 22
+    const minV = vals[0]
+    const q1 = quantile(vals, 0.25)
+    const med = quantile(vals, 0.5)
+    const q3 = quantile(vals, 0.75)
+    const maxV = vals[n - 1]
+    const meanV = vals.reduce((s, v) => s + v, 0) / n
+    const variance = vals.reduce((s, v) => s + (v - meanV) ** 2, 0) / Math.max(1, n)
+    const std = Math.max(spanX * 0.035, Math.sqrt(variance))
+    const bw = Math.max(spanX * 0.04, 1.06 * std * Math.pow(Math.max(2, n), -0.2))
+
+    const densities = gridXs.map((gx) => {
+      let sum = 0
+      for (const v of vals) {
+        const u = (gx - v) / bw
+        sum += Math.exp(-0.5 * u * u)
+      }
+      return sum / (n * bw)
+    })
+    const peakD = Math.max(1e-9, ...densities)
+    const maxCloudH = 16.5
+
+    const cloudTopPts = gridXs.map((gx, gi) => {
+      const h = (densities[gi] / peakD) * maxCloudH
+      return `${xOf(gx).toFixed(1)},${(baseY - 2 - h).toFixed(1)}`
+    })
+    const cloudPolygon = [
+      `${xOf(gridXs[0]).toFixed(1)},${(baseY - 2).toFixed(1)}`,
+      ...cloudTopPts,
+      `${xOf(gridXs[gridXs.length - 1]).toFixed(1)},${(baseY - 2).toFixed(1)}`,
+    ].join(' ')
+    const cloudStroke = `M${cloudTopPts.join(' L')}`
+
+    const drops = vals.map((v, vi) => {
+      const jy = ((vi * 29 + ki * 11) % 11) * 0.72
+      return { cx: xOf(v), cy: baseY + 9 + jy, val: v }
+    })
+
+    return {
+      key: k,
+      color: PALETTE[ki % PALETTE.length],
+      n,
+      baseY,
+      minV,
+      q1,
+      med,
+      q3,
+      maxV,
+      meanV,
+      xMin: xOf(minV),
+      xQ1: xOf(q1),
+      xMed: xOf(med),
+      xQ3: xOf(q3),
+      xMax: xOf(maxV),
+      cloudPolygon,
+      cloudStroke,
+      drops,
+      summary: `P50 ${fmtMetric(med)} · Max ${fmtMetric(maxV)}`,
+    }
+  })
+
+  const xTicks = [0, 0.25, 0.5, 0.75, 1.0].map((t) => {
+    const v = loX + t * spanX
+    return { x: xOf(v), label: fmtMetric(v) }
+  })
+
+  return {
+    W,
+    H,
+    padL,
+    padR,
+    padT,
+    padB,
+    innerW,
+    lanes,
+    xTicks,
+    meanX: xOf(globalMeanValue.value),
+    meanLabel: fmtMetric(globalMeanValue.value),
+  }
+})
+
+// ================================================================
+//  15. Top 致慢实验棒棒糖排序图 (Sorted Lollipop & Baseline Deviation)
+// ================================================================
+const lollipopRankData = computed(() => {
+  const data = effectiveRows.value
+  if (!data.length) return null
+
+  const sorted = [...data].sort((a, b) =>
+    lollipopOrder.value === 'worst' ? metricValOf(b) - metricValOf(a) : metricValOf(a) - metricValOf(b),
+  )
+  const items = sorted.slice(0, 15)
+
+  const W = 740
+  const rowH = 22
+  const padL = 228
+  const padR = 82
+  const padT = 24
+  const padB = 28
+  const H = padT + padB + items.length * rowH
+  const innerW = W - padL - padR
+
+  const dimKeys = Array.from(new Set(data.map((r) => dimValOf(r, groupDim.value))))
+  const colorMap = new Map(dimKeys.map((k, i) => [k, PALETTE[i % PALETTE.length]]))
+
+  const unit = metricMeta[metricKey.value].unit
+  const vals = items.map((r) => metricValOf(r))
+  const companionPeaks = items.map((r) =>
+    metricKey.value === 'if_trim' ? r.hwm_if : metricKey.value === 'mean_ms' ? r.hwm_ms : metricValOf(r),
+  )
+  const baseVal = unit === '×' && !yZeroBase.value ? Math.min(1.0, Math.min(...vals) * 0.94) : 0
+  const maxVal = Math.max(baseVal + 0.4, Math.max(...vals, ...companionPeaks) * 1.09)
+
+  const xOf = (v: number) => padL + ((Math.min(maxVal, Math.max(baseVal, v)) - baseVal) / Math.max(1e-6, maxVal - baseVal)) * innerW
+
+  const rows = items.map((r, idx) => {
+    const v = metricValOf(r)
+    const pk = companionPeaks[idx]
+    const cy = padT + idx * rowH + rowH / 2
+    const grp = dimValOf(r, groupDim.value)
+    return {
+      uid: r.uid,
+      rank: idx + 1,
+      label: `#${idx + 1} ${r.program_name.slice(0, 11)} · ${r.config_label.slice(0, 14)}`,
+      color: colorMap.get(grp) || '#2b4c7e',
+      cy,
+      val: v,
+      peakVal: pk,
+      xBase: xOf(unit === '×' ? 1.0 : baseVal),
+      xVal: xOf(v),
+      xPeak: xOf(pk),
+      hasCompanionPeak: pk > v + 0.01,
+      valText: fmtMetric(v),
+      tip: `${r.program_name} × ${r.config_label} (${r.active_cores}C): 当前指标=${fmtMetric(v)} | HWM=${r.hwm_if.toFixed(2)}× (${r.hwm_ms.toFixed(2)}ms)`,
+    }
+  })
+
+  const xTicks = [0, 0.25, 0.5, 0.75, 1.0].map((t) => {
+    const v = baseVal + t * (maxVal - baseVal)
+    return { x: xOf(v), label: fmtMetric(v) }
+  })
+
+  return { W, H, padL, padR, padT, padB, innerW, rows, xTicks, baseLineX: xOf(unit === '×' ? 1.0 : baseVal) }
+})
+
+// ================================================================
+//  16. 双因子参数交互响应热力面 (2-Factor Parameter Coupling Surface)
+// ================================================================
+const contourSurfaceData = computed(() => {
+  const data = effectiveRows.value
+  if (!data.length) return null
+
+  const factorMeta: Record<
+    ContourFactorKey,
+    {
+      name: string
+      getKey: (p: ExtractedRowParams) => string | number
+      sortFn: (a: string | number, b: string | number) => number
+      fmt: (k: string | number) => string
+    }
+  > = {
+    stride: {
+      name: '访问步长 Stride',
+      getKey: (p) => p.strideBytes,
+      sortFn: (a, b) => Number(a) - Number(b),
+      fmt: (k) => (Number(k) >= 1024 ? `${Number(k) / 1024}KiB` : `${k}B`),
+    },
+    ws: {
+      name: '单核工作集 WS',
+      getKey: (p) => p.perCoreWsKb,
+      sortFn: (a, b) => Number(a) - Number(b),
+      fmt: (k) => (Number(k) >= 1024 ? `${(Number(k) / 1024).toFixed(Number(k) % 1024 === 0 ? 0 : 1)}MiB` : `${k}KiB`),
+    },
+    cores: {
+      name: '并发干扰核数',
+      getKey: (p) => p.activeCores,
+      sortFn: (a, b) => Number(a) - Number(b),
+      fmt: (k) => `${k}C (${k}核)`,
+    },
+    duty: {
+      name: '注入占空比 Duty',
+      getKey: (p) => p.dutyPct,
+      sortFn: (a, b) => Number(a) - Number(b),
+      fmt: (k) => `${k}%`,
+    },
+    mode: {
+      name: '访存读写模式',
+      getKey: (p) => p.accessMode,
+      sortFn: (a, b) => ['read', 'random', 'read_write', 'write'].indexOf(String(a)) - ['read', 'random', 'read_write', 'write'].indexOf(String(b)),
+      fmt: (k) => (k === 'read_write' ? 'RMW' : String(k).toUpperCase()),
+    },
+  }
+
+  const xKey = contourXFactor.value
+  const yKey: ContourFactorKey =
+    contourYFactor.value === xKey ? (xKey === 'ws' ? 'stride' : 'ws') : contourYFactor.value
+
+  const fx = factorMeta[xKey]
+  const fy = factorMeta[yKey]
+
+  const enriched = data.map((r) => ({ row: r, p: extractRowParams(r), v: metricValOf(r) }))
+  const xVals = Array.from(new Set(enriched.map((e) => fx.getKey(e.p)))).sort(fx.sortFn).slice(0, 9)
+  // Y 轴从上到下按高值到低值排布，符合笛卡尔平面第一象限习惯
+  const yVals = Array.from(new Set(enriched.map((e) => fy.getKey(e.p)))).sort(fy.sortFn).slice(0, 8).reverse()
+
+  const padL = 112
+  const padR = 64
+  const padT = 36
+  const padB = 42
+  const cellW = Math.max(54, Math.min(86, Math.floor(510 / Math.max(1, xVals.length))))
+  const cellH = 32
+  const W = padL + xVals.length * cellW + padR
+  const H = padT + yVals.length * cellH + padB
+
+  let minV = Infinity
+  let maxV = -Infinity
+  let bestCellKey = ''
+
+  const rawCells = yVals.flatMap((yv, yi) =>
+    xVals.map((xv, xi) => {
+      const sub = enriched.filter((e) => fx.getKey(e.p) === xv && fy.getKey(e.p) === yv)
+      if (!sub.length) {
+        return {
+          key: `${yi}_${xi}`,
+          yi,
+          xi,
+          xLabel: fx.fmt(xv),
+          yLabel: fy.fmt(yv),
+          val: null as number | null,
+          count: 0,
+        }
+      }
+      const val =
+        contourAgg.value === 'peak'
+          ? Math.max(...sub.map((s) => s.v))
+          : sub.reduce((acc, s) => acc + s.v, 0) / sub.length
+      if (val < minV) minV = val
+      if (val > maxV) {
+        maxV = val
+        bestCellKey = `${yi}_${xi}`
+      }
+      return {
+        key: `${yi}_${xi}`,
+        yi,
+        xi,
+        xLabel: fx.fmt(xv),
+        yLabel: fy.fmt(yv),
+        val,
+        count: sub.length,
+      }
+    }),
+  )
+
+  if (!isFinite(minV)) {
+    minV = 1
+    maxV = 2
+  }
+  const span = Math.max(0.1, maxV - minV)
+
+  const colorOf = (v: number | null) => {
+    if (v === null) return { fill: '#f4f6f9', fg: '#94a3b8' }
+    const t = Math.min(1, Math.max(0, (v - minV) / span))
+    // 青灰白 -> 墨绿石板 -> 深赭红高危极值色阶
+    const r = t < 0.55 ? Math.round(238 - (t / 0.55) * 176) : Math.round(62 + ((t - 0.55) / 0.45) * 86)
+    const g = t < 0.55 ? Math.round(245 - (t / 0.55) * 138) : Math.round(107 - ((t - 0.55) / 0.45) * 48)
+    const b = t < 0.55 ? Math.round(242 - (t / 0.55) * 140) : Math.round(102 - ((t - 0.55) / 0.45) * 46)
+    return {
+      fill: `rgb(${r},${g},${b})`,
+      fg: t > 0.42 ? '#ffffff' : '#1e293b',
+    }
+  }
+
+  const cells = rawCells.map((c) => {
+    const st = colorOf(c.val)
+    const isBest = c.key === bestCellKey && c.val !== null
+    return {
+      ...c,
+      x: padL + c.xi * cellW,
+      y: padT + c.yi * cellH,
+      fill: st.fill,
+      fg: st.fg,
+      isBest,
+      text: c.val === null ? '·' : `${isBest ? '★' : ''}${fmtMetric(c.val)}`,
+      subText: c.val === null ? '' : `n=${c.count}`,
+    }
+  })
+
+  const legendH = yVals.length * cellH
+  const legendStops = Array.from({ length: 10 }, (_, i) => {
+    const t = i / 9
+    const v = minV + (1 - t) * span
+    return {
+      y: padT + (i / 10) * legendH,
+      h: legendH / 10 + 0.5,
+      fill: colorOf(v).fill,
+    }
+  })
+
+  return {
+    W,
+    H,
+    padL,
+    padT,
+    padB,
+    cellW,
+    cellH,
+    xAxisName: fx.name,
+    yAxisName: fy.name,
+    xLabels: xVals.map((v) => fx.fmt(v)),
+    yLabels: yVals.map((v) => fy.fmt(v)),
+    cells,
+    legendX: padL + xVals.length * cellW + 14,
+    legendH,
+    legendStops,
+    minLabel: fmtMetric(minV),
+    maxLabel: fmtMetric(maxV),
+  }
+})
+
+// ================================================================
+//  17. 多维参数→时序响应平行坐标图 (7-Axis Parallel Coordinates Plot)
+// ================================================================
+const parallelCoordsData = computed(() => {
+  const data = effectiveRows.value
+  if (!data.length) return null
+
+  const W = 740
+  const H = 282
+  const padL = 48
+  const padR = 48
+  const padT = 34
+  const padB = 30
+  const innerW = W - padL - padR
+  const innerH = H - padT - padB
+
+  const enriched = data.map((r) => {
+    const p = extractRowParams(r)
+    return {
+      row: r,
+      cores: p.activeCores,
+      wsLog: Math.log2(Math.max(4, p.perCoreWsKb)),
+      wsRaw: p.perCoreWsKb,
+      strideLog: Math.log2(Math.max(1, p.strideBytes)),
+      strideRaw: p.strideBytes,
+      duty: p.dutyPct,
+      meanIf: r.if_trim,
+      hwmIf: r.hwm_if,
+      cvPct: r.cv_pct,
+    }
+  })
+
+  interface AxisSpec {
+    key: string
+    title: string
+    getVal: (e: (typeof enriched)[number]) => number
+    fmt: (v: number) => string
+  }
+
+  const axesSpec: AxisSpec[] = [
+    { key: 'cores', title: '并发核数', getVal: (e) => e.cores, fmt: (v) => `${Math.round(v)}C` },
+    {
+      key: 'ws',
+      title: '单核工作集',
+      getVal: (e) => e.wsLog,
+      fmt: (v) => {
+        const kb = Math.round(Math.pow(2, v))
+        return kb >= 1024 ? `${(kb / 1024).toFixed(0)}M` : `${kb}K`
+      },
+    },
+    {
+      key: 'stride',
+      title: '访问步长',
+      getVal: (e) => e.strideLog,
+      fmt: (v) => {
+        const b = Math.round(Math.pow(2, v))
+        return b >= 1024 ? `${Math.round(b / 1024)}K` : `${b}B`
+      },
+    },
+    { key: 'duty', title: '占空比', getVal: (e) => e.duty, fmt: (v) => `${Math.round(v)}%` },
+    { key: 'meanIf', title: '平均减速', getVal: (e) => e.meanIf, fmt: (v) => `${v.toFixed(2)}×` },
+    { key: 'hwmIf', title: '最坏上界', getVal: (e) => e.hwmIf, fmt: (v) => `${v.toFixed(2)}×` },
+    { key: 'cv', title: '抖动 CV%', getVal: (e) => e.cvPct, fmt: (v) => `${v.toFixed(1)}%` },
+  ]
+
+  const axes = axesSpec.map((ax, ai) => {
+    const vals = enriched.map((e) => ax.getVal(e))
+    const lo = Math.min(...vals)
+    const hi = Math.max(...vals)
+    const x = padL + (ai / (axesSpec.length - 1)) * innerW
+    const yOf = (v: number) => {
+      if (Math.abs(hi - lo) < 1e-6) return padT + innerH * 0.5
+      return padT + innerH - ((v - lo) / (hi - lo)) * innerH
+    }
+    return {
+      ...ax,
+      x,
+      lo,
+      hi,
+      mid: (lo + hi) / 2,
+      topLabel: ax.fmt(hi),
+      midLabel: ax.fmt((lo + hi) / 2),
+      botLabel: ax.fmt(lo),
+      yOf,
+    }
+  })
+
+  const sortedHwm = enriched.map((e) => e.hwmIf).sort((a, b) => a - b)
+  const q75Hwm = quantile(sortedHwm, 0.75)
+
+  const dimKeys = Array.from(new Set(data.map((r) => dimValOf(r, groupDim.value))))
+  const colorMap = new Map(dimKeys.map((k, i) => [k, PALETTE[i % PALETTE.length]]))
+
+  const lines = enriched
+    .map((e) => {
+      const isHighlighted =
+        parCoordFocus.value === 'all'
+          ? true
+          : parCoordFocus.value === 'hwm2x'
+            ? e.hwmIf >= 2.0
+            : e.hwmIf >= q75Hwm
+      const coords = axes.map((ax) => ({ x: ax.x, y: ax.yOf(ax.getVal(e)) }))
+      const path = coords.map((c, ci) => `${ci === 0 ? 'M' : 'L'}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ')
+      const grp = dimValOf(e.row, groupDim.value)
+      return {
+        uid: e.row.uid,
+        isHighlighted,
+        hwmIf: e.hwmIf,
+        color: colorMap.get(grp) || '#2b4c7e',
+        path,
+        tip: `${e.row.program_name} × ${e.row.config_label} (${e.cores}C, WS=${e.wsRaw}KiB, Stride=${e.strideRaw}B, Duty=${e.duty}%): Mean=${e.meanIf.toFixed(2)}× → HWM=${e.hwmIf.toFixed(2)}× (CV=${e.cvPct.toFixed(2)}%)`,
+      }
+    })
+    // 先画淡化背景轨迹，再画高亮最坏轨迹，确保顶层清晰不被遮挡
+    .sort((a, b) => Number(a.isHighlighted) - Number(b.isHighlighted) || a.hwmIf - b.hwmIf)
+
+  const highlightedCount = lines.filter((l) => l.isHighlighted).length
+
+  return { W, H, padL, padR, padT, padB, innerW, innerH, axes, lines, highlightedCount, totalCount: lines.length }
+})
+
+// ================================================================
 //  一键导出当前图表为矢量 SVG 或高清 2× DPI PNG
 // ================================================================
 function exportCurrentChart(format: 'svg' | 'png') {
@@ -1638,6 +2803,103 @@ function exportCurrentChart(format: 'svg' | 'png') {
             <option value="program_name">按受测基准程序 (Program)</option>
           </select>
         </label>
+        <label v-if="activeChart === 'ccdf_tail' || activeChart === 'dumbbell_span'">
+          目标时限倍率：
+          <select v-model.number="deadlineMult">
+            <option :value="1.3">1.3× 严苛硬实时</option>
+            <option :value="1.5">1.5× 紧致周期预算</option>
+            <option :value="1.8">1.8× 常规控制时限</option>
+            <option :value="2.0">2.0× 标准双倍预算</option>
+            <option :value="2.5">2.5× 宽松分区时限</option>
+            <option :value="3.0">3.0× 三倍极限容忍</option>
+            <option :value="3.5">3.5× 极端降级上界</option>
+          </select>
+        </label>
+        <template v-if="activeChart === 'dumbbell_span'">
+          <label>
+            区间粒度：
+            <select v-model="dumbbellAgg">
+              <option value="rows">Top 14 单条实验明细</option>
+              <option value="grouped">按分组维度聚合</option>
+            </select>
+          </label>
+          <label>
+            横轴标尺：
+            <select v-model="dumbbellScale">
+              <option value="ratio">归一化减速倍数 (× T_solo)</option>
+              <option value="ms">绝对执行时间 (ms)</option>
+            </select>
+          </label>
+        </template>
+        <label v-if="activeChart === 'jitter_quadrant'">
+          纵轴抖动度量：
+          <select v-model="jitterYMode">
+            <option value="tail_pct">尾部突刺膨胀 (HWM-Mean)/Solo (%)</option>
+            <option value="cv_pct">多轮耗时变异系数 CV (%)</option>
+          </select>
+        </label>
+        <template v-if="activeChart === 'sched_headroom'">
+          <label>
+            实时调度视角：
+            <select v-model="schedSubMode">
+              <option value="pass_curve">时限容忍度达标率曲线 (1.0×→Max)</option>
+              <option value="util_bars">周期任务 CPU 利用率膨胀 (RM/EDF)</option>
+            </select>
+          </label>
+          <label v-if="schedSubMode === 'util_bars'">
+            单核基准利用率 U<sub>solo</sub>：
+            <select v-model.number="baseUtilPct">
+              <option :value="20">20% 轻载周期任务</option>
+              <option :value="30">30% 典型飞控/控制任务</option>
+              <option :value="40">40% 中高载高频任务</option>
+              <option :value="50">50% 重载核心任务</option>
+            </select>
+          </label>
+        </template>
+        <label v-if="activeChart === 'lollipop_rank'">
+          排行切片：
+          <select v-model="lollipopOrder">
+            <option value="worst">致慢最严重 Top 15</option>
+            <option value="mildest">受扰最轻微 Top 15</option>
+          </select>
+        </label>
+        <template v-if="activeChart === 'contour_surface'">
+          <label>
+            横轴因子 X：
+            <select v-model="contourXFactor">
+              <option value="stride">访问步长 Stride</option>
+              <option value="ws">单核工作集 WS</option>
+              <option value="cores">并发干扰核数</option>
+              <option value="duty">注入占空比 Duty%</option>
+              <option value="mode">访存读写模式</option>
+            </select>
+          </label>
+          <label>
+            纵轴因子 Y：
+            <select v-model="contourYFactor">
+              <option value="ws">单核工作集 WS</option>
+              <option value="cores">并发干扰核数</option>
+              <option value="stride">访问步长 Stride</option>
+              <option value="duty">注入占空比 Duty%</option>
+              <option value="mode">访存读写模式</option>
+            </select>
+          </label>
+          <label>
+            格内聚合：
+            <select v-model="contourAgg">
+              <option value="peak">最坏峰值上界 (Peak)</option>
+              <option value="mean">样本平均水平 (Mean)</option>
+            </select>
+          </label>
+        </template>
+        <label v-if="activeChart === 'parallel_coords'">
+          高压轨迹聚焦：
+          <select v-model="parCoordFocus">
+            <option value="top25">高亮 Top 25% 最坏争用轨迹</option>
+            <option value="hwm2x">高亮 HWM ≥ 2.0× 高危轨迹</option>
+            <option value="all">全量等权显示所有轨迹</option>
+          </select>
+        </label>
         <label v-if="activeChart === 'scaling_line'">
           横轴参数变量：
           <select v-model="lineXMode">
@@ -1778,8 +3040,131 @@ function exportCurrentChart(format: 'svg' | 'png') {
 
       <!-- 右栏：停靠式科研图形画布容器 -->
       <div ref="svgContainerRef" class="mcg-canvas-area">
-      <!-- ==================== A. 四宫格联排总览 (2×2 Dashboard) ==================== -->
-      <div v-if="activeChart === 'quad_overview'" class="quad-grid">
+      <!-- ==================== A. 四宫格联排总览 (2×2 Dashboard · 支持实时专家套组切换) ==================== -->
+      <div v-if="activeChart === 'quad_overview'">
+        <div class="emp-param-subbar" style="margin-bottom: 8px">
+          <span style="font-size: 11px; font-weight: 700; color: #334155">四图组合主题：</span>
+          <button
+            type="button"
+            class="ct-btn"
+            :class="{ active: quadPack === 'realtime' }"
+            @click="quadPack = 'realtime'"
+          >
+            实时确定性四联图 (专家推荐)
+          </button>
+          <button
+            type="button"
+            class="ct-btn"
+            :class="{ active: quadPack === 'classic' }"
+            @click="quadPack = 'classic'"
+          >
+            统计分布四联图 (经典科研)
+          </button>
+        </div>
+
+        <!-- 套组 1: 嵌入式实时性专家四联图 -->
+        <div v-if="quadPack === 'realtime'" class="quad-grid">
+          <!-- RT-Q1: 对数尾部超越概率 CCDF -->
+          <div class="quad-card" v-if="ccdfTailData">
+            <div class="qc-head">
+              <strong>[pWCET] 对数尾部超越概率 P(Y &gt; x) = 1 − F(x)</strong>
+              <button type="button" class="btn-zoom" @click="activeChart = 'ccdf_tail'">放大检视 →</button>
+            </div>
+            <div class="mini-legend">
+              <span v-for="cv in ccdfTailData.curves.slice(0, 4)" :key="cv.keyName">
+                <i :style="{ background: cv.color }"></i>{{ cv.keyName }}
+              </span>
+              <span class="whisker-hint">超限 {{ ccdfTailData.totalExceedPct }}%</span>
+            </div>
+            <svg :viewBox="`0 0 ${ccdfTailData.W} ${ccdfTailData.H}`" class="chart-svg">
+              <rect :x="ccdfTailData.padL" :y="ccdfTailData.padT" :width="ccdfTailData.innerW" :height="ccdfTailData.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+              <g v-for="(yt, yi) in ccdfTailData.yTicks" :key="yi">
+                <line :x1="ccdfTailData.padL" :y1="yt.y" :x2="ccdfTailData.W - ccdfTailData.padR" :y2="yt.y" stroke="#e2e8f0" :stroke-dasharray="yt.major ? '4 2' : undefined" />
+                <text :x="ccdfTailData.padL - 5" :y="yt.y + 3.5" text-anchor="end" font-size="9" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+              </g>
+              <g v-for="(xt, xi) in ccdfTailData.xTicks" :key="xi">
+                <text :x="xt.x" :y="ccdfTailData.H - 10" text-anchor="middle" font-size="9.2" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
+              </g>
+              <line :x1="ccdfTailData.thresholdSvgX" :y1="ccdfTailData.padT" :x2="ccdfTailData.thresholdSvgX" :y2="ccdfTailData.padT + ccdfTailData.innerH" stroke="#8c3f39" stroke-width="1.5" stroke-dasharray="4 2" />
+              <path v-for="cv in ccdfTailData.curves" :key="cv.keyName" :d="cv.path" fill="none" :stroke="cv.color" stroke-width="2" />
+            </svg>
+          </div>
+
+          <!-- RT-Q2: 单核→并发→最坏哑铃区间 -->
+          <div class="quad-card" v-if="dumbbellSpanData">
+            <div class="qc-head">
+              <strong>[SPAN] 单核基线 ● → 并发均值 ■ → P95 ▲ → 最坏 ◆ 区间</strong>
+              <button type="button" class="btn-zoom" @click="activeChart = 'dumbbell_span'">放大检视 →</button>
+            </div>
+            <div class="mini-legend">
+              <span><i style="background:#3d6b66"></i>Solo</span>
+              <span><i style="background:#2b4c7e"></i>稳态段</span>
+              <span><i style="background:#8c3f39"></i>尾部极值</span>
+              <span class="whisker-hint">达标 {{ dumbbellSpanData.passCount }}/{{ dumbbellSpanData.totalCount }}</span>
+            </div>
+            <svg :viewBox="`0 0 ${dumbbellSpanData.W} ${dumbbellSpanData.H}`" class="chart-svg">
+              <rect :x="dumbbellSpanData.padL" :y="dumbbellSpanData.padT" :width="dumbbellSpanData.innerW" :height="dumbbellSpanData.H - dumbbellSpanData.padT - dumbbellSpanData.padB" fill="#fbfdff" stroke="#cbd5e1" />
+              <line v-if="dumbbellSpanData.budgetLineX !== null" :x1="dumbbellSpanData.budgetLineX" :y1="dumbbellSpanData.padT" :x2="dumbbellSpanData.budgetLineX" :y2="dumbbellSpanData.H - dumbbellSpanData.padB" stroke="#8c3f39" stroke-width="1.4" stroke-dasharray="4 2" />
+              <g v-for="r in dumbbellSpanData.rows.slice(0, 10)" :key="r.id">
+                <text :x="dumbbellSpanData.padL - 6" :y="r.cy + 3.5" text-anchor="end" font-size="9" fill="#1e293b" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ r.label.slice(0, 22) }}</text>
+                <line :x1="r.xSolo" :y1="r.cy" :x2="r.xMean" :y2="r.cy" stroke="#2b4c7e" stroke-width="3.2" />
+                <line :x1="r.xMean" :y1="r.cy" :x2="r.xHwm" :y2="r.cy" stroke="#8c3f39" stroke-width="1.8" />
+                <circle :cx="r.xSolo" :cy="r.cy" r="3" fill="#3d6b66" />
+                <polygon :points="`${r.xHwm},${r.cy - 4} ${r.xHwm + 4},${r.cy} ${r.xHwm},${r.cy + 4} ${r.xHwm - 4},${r.cy}`" fill="#8c3f39" />
+              </g>
+            </svg>
+          </div>
+
+          <!-- RT-Q3: 减速-抖动确定性四象限 -->
+          <div class="quad-card" v-if="jitterQuadrantData">
+            <div class="qc-head">
+              <strong>[QUAD] 稳态平均减速 × 尾部抖动确定性四象限</strong>
+              <button type="button" class="btn-zoom" @click="activeChart = 'jitter_quadrant'">放大检视 →</button>
+            </div>
+            <div class="mini-legend">
+              <span>Ⅰ理想 {{ jitterQuadrantData.qCounts.q1 }}</span>
+              <span>Ⅱ稳态慢 {{ jitterQuadrantData.qCounts.q2 }}</span>
+              <span>Ⅲ偶发毛刺 {{ jitterQuadrantData.qCounts.q3 }}</span>
+              <span>Ⅳ失控争用 {{ jitterQuadrantData.qCounts.q4 }}</span>
+            </div>
+            <svg :viewBox="`0 0 ${jitterQuadrantData.W} ${jitterQuadrantData.H}`" class="chart-svg">
+              <rect :x="jitterQuadrantData.padL" :y="jitterQuadrantData.sy" :width="jitterQuadrantData.sx - jitterQuadrantData.padL" :height="jitterQuadrantData.padT + jitterQuadrantData.innerH - jitterQuadrantData.sy" fill="#f2f8f5" />
+              <rect :x="jitterQuadrantData.sx" :y="jitterQuadrantData.sy" :width="jitterQuadrantData.padL + jitterQuadrantData.innerW - jitterQuadrantData.sx" :height="jitterQuadrantData.padT + jitterQuadrantData.innerH - jitterQuadrantData.sy" fill="#f4f7fb" />
+              <rect :x="jitterQuadrantData.padL" :y="jitterQuadrantData.padT" :width="jitterQuadrantData.sx - jitterQuadrantData.padL" :height="jitterQuadrantData.sy - jitterQuadrantData.padT" fill="#fdf8f0" />
+              <rect :x="jitterQuadrantData.sx" :y="jitterQuadrantData.padT" :width="jitterQuadrantData.padL + jitterQuadrantData.innerW - jitterQuadrantData.sx" :height="jitterQuadrantData.sy - jitterQuadrantData.padT" fill="#fcf3f2" />
+              <rect :x="jitterQuadrantData.padL" :y="jitterQuadrantData.padT" :width="jitterQuadrantData.innerW" :height="jitterQuadrantData.innerH" fill="none" stroke="#cbd5e1" />
+              <line :x1="jitterQuadrantData.sx" :y1="jitterQuadrantData.padT" :x2="jitterQuadrantData.sx" :y2="jitterQuadrantData.padT + jitterQuadrantData.innerH" stroke="#64748b" stroke-dasharray="4 3" />
+              <line :x1="jitterQuadrantData.padL" :y1="jitterQuadrantData.sy" :x2="jitterQuadrantData.W - jitterQuadrantData.padR" :y2="jitterQuadrantData.sy" stroke="#64748b" stroke-dasharray="4 3" />
+              <circle v-for="(p, pi) in jitterQuadrantData.pts" :key="pi" :cx="p.cx" :cy="p.cy" :r="Math.max(3, p.rad * 0.78)" :fill="p.color" fill-opacity="0.76" stroke="#fff" stroke-width="0.9" />
+            </svg>
+          </div>
+
+          <!-- RT-Q4: 时限容忍度达标曲线 -->
+          <div class="quad-card" v-if="schedHeadroomData">
+            <div class="qc-head">
+              <strong>[SCHED] 时限预算倍率达标曲线（95%安全界 {{ schedHeadroomData.alpha95 }}×）</strong>
+              <button type="button" class="btn-zoom" @click="activeChart = 'sched_headroom'">放大检视 →</button>
+            </div>
+            <div class="mini-legend">
+              <span><i style="background:#3d6b66"></i>均值达标率</span>
+              <span><i style="background:#8c3f39"></i>HWM 上界达标率</span>
+              <span class="whisker-hint">全达标 ≥ {{ schedHeadroomData.alpha100 }}×</span>
+            </div>
+            <svg :viewBox="`0 0 ${schedHeadroomData.W} ${schedHeadroomData.H}`" class="chart-svg">
+              <rect :x="schedHeadroomData.padL" :y="schedHeadroomData.padT" :width="schedHeadroomData.innerW" :height="schedHeadroomData.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+              <polygon :points="schedHeadroomData.blindBandPolygon" fill="rgba(184, 98, 75, 0.14)" />
+              <path :d="schedHeadroomData.meanPath" fill="none" stroke="#3d6b66" stroke-width="1.9" stroke-dasharray="4 3" />
+              <path :d="schedHeadroomData.hwmPath" fill="none" stroke="#8c3f39" stroke-width="2.3" />
+              <line :x1="schedHeadroomData.xAlpha95" :y1="schedHeadroomData.padT" :x2="schedHeadroomData.xAlpha95" :y2="schedHeadroomData.padT + schedHeadroomData.innerH" stroke="#2b4c7e" stroke-dasharray="3 2" />
+              <g v-for="(xt, xi) in schedHeadroomData.passXTicks" :key="xi">
+                <text :x="xt.x" :y="schedHeadroomData.H - 10" text-anchor="middle" font-size="9.2" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <!-- 套组 2: 经典科研分布四联图 -->
+        <div v-else class="quad-grid">
         <!-- Q1: 簇状柱形 + HWM 须线 -->
         <div class="quad-card" v-if="groupedBarData">
           <div class="qc-head">
@@ -1899,6 +3284,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
               </g>
             </g>
           </svg>
+        </div>
         </div>
       </div>
 
@@ -2466,6 +3852,489 @@ function exportCurrentChart(format: 'svg' | 'png') {
             </g>
           </svg>
         </template>
+
+        <!-- 9. 对数尾部超越概率图 (Log10 CCDF / pWCET Exceedance) -->
+        <template v-else-if="activeChart === 'ccdf_tail' && ccdfTailData">
+          <div class="mini-legend">
+            <span v-for="cv in ccdfTailData.curves" :key="cv.keyName">
+              <i :style="{ background: cv.color }"></i>{{ cv.label }}
+            </span>
+            <span class="whisker-hint">
+              ┃ 红色虚线 = 时限阈值 {{ ccdfTailData.thresholdLabel }}（总超限 {{ ccdfTailData.totalExceed }}/{{ effectiveRows.length }} 条 · {{ ccdfTailData.totalExceedPct }}%）
+            </span>
+          </div>
+          <svg
+            :viewBox="`0 0 ${ccdfTailData.W} ${ccdfTailData.H}`"
+            class="chart-svg large"
+            style="cursor: crosshair"
+            @mousemove="onMcgSvgMove('ccdf_tail', $event, ccdfTailData.W, ccdfTailData.H)"
+            @mouseleave="onMcgSvgLeave('ccdf_tail')"
+          >
+            <rect :x="ccdfTailData.padL" :y="ccdfTailData.padT" :width="ccdfTailData.innerW" :height="ccdfTailData.innerH" fill="#f9fbfd" stroke="#c5ceda" />
+            <g v-for="(yt, yi) in ccdfTailData.yTicks" :key="yi">
+              <line v-if="showGridLines || yt.major" :x1="ccdfTailData.padL" :y1="yt.y" :x2="ccdfTailData.W - ccdfTailData.padR" :y2="yt.y" :stroke="yt.major ? '#cbd5e1' : '#e8eef5'" :stroke-dasharray="yt.major ? '4 2' : undefined" />
+              <text :x="ccdfTailData.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" :font-weight="yt.major ? '700' : '500'" :fill="yt.major ? '#1e293b' : '#475569'" font-family="Consolas, monospace">{{ yt.label }}</text>
+            </g>
+            <g v-for="(xt, xi) in ccdfTailData.xTicks" :key="xi">
+              <line v-if="showGridLines" :x1="xt.x" :y1="ccdfTailData.padT" :x2="xt.x" :y2="ccdfTailData.padT + ccdfTailData.innerH" stroke="#edf2f7" />
+              <text :x="xt.x" :y="ccdfTailData.H - 12" text-anchor="middle" font-size="10" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
+            </g>
+            <!-- 时限阈值竖向警戒标尺 -->
+            <line :x1="ccdfTailData.thresholdSvgX" :y1="ccdfTailData.padT" :x2="ccdfTailData.thresholdSvgX" :y2="ccdfTailData.padT + ccdfTailData.innerH" stroke="#8c3f39" stroke-width="1.7" stroke-dasharray="5 3" />
+            <text :x="Math.min(ccdfTailData.W - ccdfTailData.padR - 4, ccdfTailData.thresholdSvgX + 5)" :y="ccdfTailData.padT + 13" font-size="9.5" font-weight="700" fill="#8c3f39" font-family="Consolas, 'Microsoft YaHei', monospace">
+              时限 {{ ccdfTailData.thresholdLabel }} (超限 {{ ccdfTailData.totalExceedPct }}%)
+            </text>
+            <!-- 各序列对数互补累积生存阶梯曲线 -->
+            <g v-for="cv in ccdfTailData.curves" :key="cv.keyName" :opacity="focusedSeriesKey && focusedSeriesKey !== cv.keyName ? 0.25 : 1">
+              <path :d="cv.path" fill="none" :stroke="cv.color" :stroke-width="focusedSeriesKey === cv.keyName ? 3 : 2.2" />
+              <circle
+                v-for="(d, di) in cv.dots"
+                :key="di"
+                :cx="d.cx"
+                :cy="d.cy"
+                r="2.6"
+                :fill="cv.color"
+                opacity="0.82"
+                @mouseenter="hoveredTip = `[pWCET] ${cv.keyName}: 指标=${fmtMetric(d.val)} · 超越概率 P(Y>${fmtMetric(d.val)}) ≈ ${d.probPct}%`"
+              />
+            </g>
+            <g v-if="ccdfTailData.crosshair" style="pointer-events: none">
+              <line :x1="ccdfTailData.crosshair.cx" :y1="ccdfTailData.padT" :x2="ccdfTailData.crosshair.cx" :y2="ccdfTailData.padT + ccdfTailData.innerH" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
+              <line :x1="ccdfTailData.padL" :y1="ccdfTailData.crosshair.cy" :x2="ccdfTailData.W - ccdfTailData.padR" :y2="ccdfTailData.crosshair.cy" :stroke="ccdfTailData.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
+              <g v-for="pt in ccdfTailData.crosshair.points" :key="'cc-pt-' + pt.id">
+                <circle :cx="ccdfTailData.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 4 : 3" :fill="pt.color" stroke="#ffffff" stroke-width="1" />
+              </g>
+              <rect :x="ccdfTailData.crosshair.boxX" :y="ccdfTailData.crosshair.boxY" :width="ccdfTailData.crosshair.boxW" :height="ccdfTailData.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
+              <text :x="ccdfTailData.crosshair.boxX + 7" :y="ccdfTailData.crosshair.boxY + 13" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, monospace">{{ ccdfTailData.crosshair.xHeader }}</text>
+              <g v-for="(pt, pi) in ccdfTailData.crosshair.points" :key="'cc-r-' + pt.id">
+                <rect :x="ccdfTailData.crosshair.boxX + 7" :y="ccdfTailData.crosshair.boxY + 18.5 + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
+                <text :x="ccdfTailData.crosshair.boxX + 16" :y="ccdfTailData.crosshair.boxY + 24.5 + pi * 13.5" font-size="8.8" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} 超越率 = {{ pt.yFmt }}</text>
+              </g>
+            </g>
+          </svg>
+        </template>
+
+        <!-- 10. 单核→并发均值→P95→最坏上界哑铃区间与时限裕度图 -->
+        <template v-else-if="activeChart === 'dumbbell_span' && dumbbellSpanData">
+          <div class="mini-legend">
+            <span><i style="background:#3d6b66"></i>● 单核基线 Solo</span>
+            <span><i style="background:#2b4c7e"></i>■ 并发稳态均值 Mean</span>
+            <span><i style="background:#b07d3b"></i>▲ P95 高分位</span>
+            <span><i style="background:#8c3f39"></i>◆ 单轮最坏 HWM</span>
+            <span class="whisker-hint">
+              时限达标：<strong>{{ dumbbellSpanData.passCount }} / {{ dumbbellSpanData.totalCount }}</strong> 项（时限倍率 {{ deadlineMult.toFixed(1) }}× T<sub>solo</sub>）
+            </span>
+          </div>
+          <svg :viewBox="`0 0 ${dumbbellSpanData.W} ${dumbbellSpanData.H}`" class="chart-svg large">
+            <rect :x="dumbbellSpanData.padL" :y="dumbbellSpanData.padT" :width="dumbbellSpanData.innerW" :height="dumbbellSpanData.H - dumbbellSpanData.padT - dumbbellSpanData.padB" fill="#f9fbfd" stroke="#c5ceda" />
+            <g v-for="(xt, xi) in dumbbellSpanData.xTicks" :key="xi">
+              <line v-if="showGridLines" :x1="xt.x" :y1="dumbbellSpanData.padT" :x2="xt.x" :y2="dumbbellSpanData.H - dumbbellSpanData.padB" stroke="#e2e8f0" />
+              <text :x="xt.x" :y="dumbbellSpanData.H - 9" text-anchor="middle" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ xt.label }}</text>
+            </g>
+            <g v-if="dumbbellSpanData.budgetLineX !== null">
+              <line :x1="dumbbellSpanData.budgetLineX" :y1="dumbbellSpanData.padT" :x2="dumbbellSpanData.budgetLineX" :y2="dumbbellSpanData.H - dumbbellSpanData.padB" stroke="#8c3f39" stroke-width="1.6" stroke-dasharray="5 3" />
+              <text :x="dumbbellSpanData.budgetLineX + 4" :y="dumbbellSpanData.padT - 6" font-size="9.2" font-weight="700" fill="#8c3f39" font-family="Consolas, 'Microsoft YaHei', monospace">{{ dumbbellSpanData.budgetLineLabel }}</text>
+            </g>
+            <g
+              v-for="r in dumbbellSpanData.rows"
+              :key="r.id"
+              @mouseenter="hoveredTip = r.tip"
+            >
+              <line :x1="dumbbellSpanData.padL" :y1="r.cy" :x2="dumbbellSpanData.W - dumbbellSpanData.padR" :y2="r.cy" stroke="#eef2f7" />
+              <text :x="dumbbellSpanData.padL - 8" :y="r.cy + 3.5" text-anchor="end" font-size="9.6" font-weight="600" fill="#1e293b" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ r.label }}</text>
+              <!-- 若为绝对 ms 标尺，逐行标出该任务专属时限竖短刻度 -->
+              <line v-if="!dumbbellSpanData.isRatio" :x1="r.xBudget" :y1="r.cy - 6" :x2="r.xBudget" :y2="r.cy + 6" stroke="#8c3f39" stroke-width="1.6" />
+              <!-- 三段区间连杆：Solo→Mean 稳态段 / Mean→P95 分位段 / P95→HWM 长尾突刺段 -->
+              <line :x1="r.xSolo" :y1="r.cy" :x2="r.xMean" :y2="r.cy" stroke="#2b4c7e" stroke-width="3.6" stroke-linecap="round" />
+              <line :x1="r.xMean" :y1="r.cy" :x2="r.xP95" :y2="r.cy" stroke="#b07d3b" stroke-width="2.4" />
+              <line :x1="r.xP95" :y1="r.cy" :x2="r.xHwm" :y2="r.cy" stroke="#8c3f39" stroke-width="1.6" stroke-dasharray="3 2" />
+              <!-- 四大关键分位锚点 -->
+              <circle :cx="r.xSolo" :cy="r.cy" r="3.6" fill="#3d6b66" stroke="#ffffff" stroke-width="1" />
+              <rect :x="r.xMean - 3" :y="r.cy - 3" width="6" height="6" fill="#2b4c7e" stroke="#ffffff" stroke-width="0.9" />
+              <polygon :points="`${r.xP95},${r.cy - 3.8} ${r.xP95 + 3.5},${r.cy + 3} ${r.xP95 - 3.5},${r.cy + 3}`" fill="#b07d3b" />
+              <polygon :points="`${r.xHwm},${r.cy - 4.6} ${r.xHwm + 4.6},${r.cy} ${r.xHwm},${r.cy + 4.6} ${r.xHwm - 4.6},${r.cy}`" :fill="r.overrun ? '#b91c1c' : '#8c3f39'" stroke="#ffffff" stroke-width="0.9" />
+              <text
+                :x="dumbbellSpanData.W - dumbbellSpanData.padR + 7"
+                :y="r.cy + 3.5"
+                font-size="9.2"
+                font-weight="700"
+                :fill="r.overrun ? '#991b1b' : '#1f6f54'"
+                font-family="Consolas, 'Microsoft YaHei', monospace"
+              >
+                {{ r.marginText }}
+              </text>
+            </g>
+          </svg>
+        </template>
+
+        <!-- 11. 减速-抖动确定性四象限图 (Mean Slowdown × Tail Jitter 4-Quadrant) -->
+        <template v-else-if="activeChart === 'jitter_quadrant' && jitterQuadrantData">
+          <div class="mini-legend">
+            <span>横轴 X = 稳态平均减速比 IF (×)</span>
+            <span>纵轴 Y = {{ jitterQuadrantData.yAxisName }}</span>
+            <span class="whisker-hint">
+              分界线：IF={{ jitterQuadrantData.xSplit.toFixed(2) }}× · 抖动={{ jitterQuadrantData.ySplit.toFixed(1) }}%
+            </span>
+          </div>
+          <svg
+            :viewBox="`0 0 ${jitterQuadrantData.W} ${jitterQuadrantData.H}`"
+            class="chart-svg large"
+            style="cursor: crosshair"
+            @mousemove="onMcgSvgMove('jitter_quadrant', $event, jitterQuadrantData.W, jitterQuadrantData.H)"
+            @mouseleave="onMcgSvgLeave('jitter_quadrant')"
+          >
+            <!-- 四象限低眩光工程底色 -->
+            <rect :x="jitterQuadrantData.padL" :y="jitterQuadrantData.sy" :width="jitterQuadrantData.sx - jitterQuadrantData.padL" :height="jitterQuadrantData.padT + jitterQuadrantData.innerH - jitterQuadrantData.sy" fill="#f1f8f4" />
+            <rect :x="jitterQuadrantData.sx" :y="jitterQuadrantData.sy" :width="jitterQuadrantData.padL + jitterQuadrantData.innerW - jitterQuadrantData.sx" :height="jitterQuadrantData.padT + jitterQuadrantData.innerH - jitterQuadrantData.sy" fill="#f2f6fb" />
+            <rect :x="jitterQuadrantData.padL" :y="jitterQuadrantData.padT" :width="jitterQuadrantData.sx - jitterQuadrantData.padL" :height="jitterQuadrantData.sy - jitterQuadrantData.padT" fill="#fdf8ef" />
+            <rect :x="jitterQuadrantData.sx" :y="jitterQuadrantData.padT" :width="jitterQuadrantData.padL + jitterQuadrantData.innerW - jitterQuadrantData.sx" :height="jitterQuadrantData.sy - jitterQuadrantData.padT" fill="#fcf2f1" />
+            <rect :x="jitterQuadrantData.padL" :y="jitterQuadrantData.padT" :width="jitterQuadrantData.innerW" :height="jitterQuadrantData.innerH" fill="none" stroke="#c5ceda" />
+
+            <g v-for="(yt, i) in jitterQuadrantData.yTicks" :key="i">
+              <line v-if="showGridLines" :x1="jitterQuadrantData.padL" :y1="yt.y" :x2="jitterQuadrantData.W - jitterQuadrantData.padR" :y2="yt.y" stroke="rgba(148,163,184,0.25)" />
+              <text :x="jitterQuadrantData.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="9.6" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+            </g>
+            <g v-for="(xt, i) in jitterQuadrantData.xTicks" :key="i">
+              <line v-if="showGridLines" :x1="xt.x" :y1="jitterQuadrantData.padT" :x2="xt.x" :y2="jitterQuadrantData.padT + jitterQuadrantData.innerH" stroke="rgba(148,163,184,0.25)" />
+              <text :x="xt.x" :y="jitterQuadrantData.H - 11" text-anchor="middle" font-size="9.6" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
+            </g>
+
+            <!-- 象限分界十字线与工程诊断角标 -->
+            <line :x1="jitterQuadrantData.sx" :y1="jitterQuadrantData.padT" :x2="jitterQuadrantData.sx" :y2="jitterQuadrantData.padT + jitterQuadrantData.innerH" stroke="#475569" stroke-width="1.3" stroke-dasharray="5 3" />
+            <line :x1="jitterQuadrantData.padL" :y1="jitterQuadrantData.sy" :x2="jitterQuadrantData.W - jitterQuadrantData.padR" :y2="jitterQuadrantData.sy" stroke="#475569" stroke-width="1.3" stroke-dasharray="5 3" />
+
+            <text :x="jitterQuadrantData.padL + 8" :y="jitterQuadrantData.padT + jitterQuadrantData.innerH - 8" font-size="9.5" font-weight="700" fill="#1f6f54" font-family="Consolas, 'Microsoft YaHei', sans-serif">
+              Ⅰ 高确定性理想区 (低减速·低抖动, n={{ jitterQuadrantData.qCounts.q1 }})
+            </text>
+            <text :x="jitterQuadrantData.W - jitterQuadrantData.padR - 8" :y="jitterQuadrantData.padT + jitterQuadrantData.innerH - 8" text-anchor="end" font-size="9.5" font-weight="700" fill="#2b4c7e" font-family="Consolas, 'Microsoft YaHei', sans-serif">
+              Ⅱ 稳态慢速可预算区 (高减速·低抖动→静态放宽预算, n={{ jitterQuadrantData.qCounts.q2 }})
+            </text>
+            <text :x="jitterQuadrantData.padL + 8" :y="jitterQuadrantData.padT + 14" font-size="9.5" font-weight="700" fill="#9a6720" font-family="Consolas, 'Microsoft YaHei', sans-serif">
+              Ⅲ 偶发长尾毛刺区 (均值正常·尾部突刺易漏检, n={{ jitterQuadrantData.qCounts.q3 }})
+            </text>
+            <text :x="jitterQuadrantData.W - jitterQuadrantData.padR - 8" :y="jitterQuadrantData.padT + 14" text-anchor="end" font-size="9.5" font-weight="700" fill="#8c3f39" font-family="Consolas, 'Microsoft YaHei', sans-serif">
+              Ⅳ 失控争用禁区 (高减速·强抖动→需硬件/OS隔离, n={{ jitterQuadrantData.qCounts.q4 }})
+            </text>
+
+            <circle
+              v-for="(p, pi) in jitterQuadrantData.pts"
+              :key="pi"
+              :cx="p.cx"
+              :cy="p.cy"
+              :r="p.rad"
+              :fill="p.color"
+              fill-opacity="0.76"
+              stroke="#ffffff"
+              stroke-width="1.1"
+              @mouseenter="hoveredTip = `${p.row.program_name} × ${p.row.config_label} (${p.row.active_cores}C): 平均IF=${p.xv.toFixed(2)}× | 抖动=${p.yv.toFixed(1)}% | HWM=${p.row.hwm_if.toFixed(2)}×`"
+            />
+
+            <g v-if="jitterQuadrantData.crosshair" style="pointer-events: none">
+              <line :x1="jitterQuadrantData.crosshair.cx" :y1="jitterQuadrantData.padT" :x2="jitterQuadrantData.crosshair.cx" :y2="jitterQuadrantData.padT + jitterQuadrantData.innerH" stroke="#334155" stroke-width="1.1" stroke-dasharray="3 2" />
+              <line :x1="jitterQuadrantData.padL" :y1="jitterQuadrantData.crosshair.cy" :x2="jitterQuadrantData.W - jitterQuadrantData.padR" :y2="jitterQuadrantData.crosshair.cy" :stroke="jitterQuadrantData.crosshair.color" stroke-width="1.1" stroke-dasharray="3 2" />
+              <circle :cx="jitterQuadrantData.crosshair.cx" :cy="jitterQuadrantData.crosshair.cy" r="6" fill="none" :stroke="jitterQuadrantData.crosshair.color" stroke-width="2" />
+              <rect :x="jitterQuadrantData.crosshair.boxX" :y="jitterQuadrantData.crosshair.boxY" :width="jitterQuadrantData.crosshair.boxW" :height="jitterQuadrantData.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
+              <text :x="jitterQuadrantData.crosshair.boxX + 7" :y="jitterQuadrantData.crosshair.boxY + 13" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ jitterQuadrantData.crosshair.title }}</text>
+              <text :x="jitterQuadrantData.crosshair.boxX + 7" :y="jitterQuadrantData.crosshair.boxY + 26" font-size="8.8" fill="#334155" font-family="Consolas, 'Microsoft YaHei', monospace">{{ jitterQuadrantData.crosshair.line1 }}</text>
+              <text :x="jitterQuadrantData.crosshair.boxX + 7" :y="jitterQuadrantData.crosshair.boxY + 39" font-size="8.8" font-weight="700" :fill="jitterQuadrantData.crosshair.color" font-family="Consolas, 'Microsoft YaHei', monospace">{{ jitterQuadrantData.crosshair.line2 }}</text>
+            </g>
+          </svg>
+        </template>
+
+        <!-- 12. 时限达标率曲线与周期任务 CPU 利用率膨胀图 -->
+        <template v-else-if="activeChart === 'sched_headroom' && schedHeadroomData">
+          <template v-if="schedSubMode === 'pass_curve'">
+            <div class="mini-legend">
+              <span><i style="background:#8c3f39"></i><strong>全体 HWM 最坏上界达标率</strong></span>
+              <span><i style="background:#3d6b66"></i>全体稳态均值达标率 (虚线)</span>
+              <span><i style="background:rgba(184,98,75,0.28)"></i>阴影带 = 均值达标但长尾超时误判盲区</span>
+              <span class="whisker-hint">
+                95% 达标需 <strong>{{ schedHeadroomData.alpha95 }}×</strong> · 100% 零超时需 <strong>{{ schedHeadroomData.alpha100 }}×</strong> T<sub>solo</sub>
+              </span>
+            </div>
+            <svg
+              :viewBox="`0 0 ${schedHeadroomData.W} ${schedHeadroomData.H}`"
+              class="chart-svg large"
+              style="cursor: crosshair"
+              @mousemove="onMcgSvgMove('sched_pass', $event, schedHeadroomData.W, schedHeadroomData.H)"
+              @mouseleave="onMcgSvgLeave('sched_pass')"
+            >
+              <rect :x="schedHeadroomData.padL" :y="schedHeadroomData.padT" :width="schedHeadroomData.innerW" :height="schedHeadroomData.innerH" fill="#f9fbfd" stroke="#c5ceda" />
+              <g v-for="(yt, yi) in schedHeadroomData.passYTicks" :key="yi">
+                <line :x1="schedHeadroomData.padL" :y1="yt.y" :x2="schedHeadroomData.W - schedHeadroomData.padR" :y2="yt.y" :stroke="yt.major ? '#cbd5e1' : '#e8eef5'" :stroke-dasharray="yt.major ? '4 2' : undefined" />
+                <text :x="schedHeadroomData.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="9.5" :font-weight="yt.major ? '700' : '500'" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+              </g>
+              <g v-for="(xt, xi) in schedHeadroomData.passXTicks" :key="xi">
+                <line v-if="showGridLines" :x1="xt.x" :y1="schedHeadroomData.padT" :x2="xt.x" :y2="schedHeadroomData.padT + schedHeadroomData.innerH" stroke="#edf2f7" />
+                <text :x="xt.x" :y="schedHeadroomData.H - 11" text-anchor="middle" font-size="9.8" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
+              </g>
+              <polygon :points="schedHeadroomData.blindBandPolygon" fill="rgba(184, 98, 75, 0.14)" />
+              <!-- 各分组细线 -->
+              <path v-for="gc in schedHeadroomData.groupCurves" :key="gc.key" :d="gc.path" fill="none" :stroke="gc.color" stroke-width="1.3" opacity="0.48" />
+              <!-- 全体均值 vs HWM 主干双曲线 -->
+              <path :d="schedHeadroomData.meanPath" fill="none" stroke="#3d6b66" stroke-width="2.1" stroke-dasharray="5 3" />
+              <path :d="schedHeadroomData.hwmPath" fill="none" stroke="#8c3f39" stroke-width="2.7" />
+              <!-- α_95 与 α_100 安全预算标线 -->
+              <line :x1="schedHeadroomData.xAlpha95" :y1="schedHeadroomData.padT" :x2="schedHeadroomData.xAlpha95" :y2="schedHeadroomData.padT + schedHeadroomData.innerH" stroke="#2b4c7e" stroke-width="1.3" stroke-dasharray="3 2" />
+              <text :x="schedHeadroomData.xAlpha95 - 4" :y="schedHeadroomData.padT + 14" text-anchor="end" font-size="9.2" font-weight="700" fill="#2b4c7e" font-family="Consolas, 'Microsoft YaHei', monospace">P95界 {{ schedHeadroomData.alpha95 }}×</text>
+              <line :x1="schedHeadroomData.xAlpha100" :y1="schedHeadroomData.padT" :x2="schedHeadroomData.xAlpha100" :y2="schedHeadroomData.padT + schedHeadroomData.innerH" stroke="#8c3f39" stroke-width="1.4" stroke-dasharray="3 2" />
+              <text :x="Math.min(schedHeadroomData.W - schedHeadroomData.padR - 4, schedHeadroomData.xAlpha100 + 4)" :y="schedHeadroomData.padT + 27" font-size="9.2" font-weight="700" fill="#8c3f39" font-family="Consolas, 'Microsoft YaHei', monospace">100%界 {{ schedHeadroomData.alpha100 }}×</text>
+
+              <g v-if="schedHeadroomData.passCrosshair" style="pointer-events: none">
+                <line :x1="schedHeadroomData.passCrosshair.cx" :y1="schedHeadroomData.padT" :x2="schedHeadroomData.passCrosshair.cx" :y2="schedHeadroomData.padT + schedHeadroomData.innerH" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
+                <rect :x="schedHeadroomData.passCrosshair.boxX" :y="schedHeadroomData.passCrosshair.boxY" width="188" height="52" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
+                <text :x="schedHeadroomData.passCrosshair.boxX + 7" :y="schedHeadroomData.passCrosshair.boxY + 14" font-size="9.2" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">预算 = {{ schedHeadroomData.passCrosshair.alphaFmt }}</text>
+                <text :x="schedHeadroomData.passCrosshair.boxX + 7" :y="schedHeadroomData.passCrosshair.boxY + 28" font-size="8.9" font-weight="700" fill="#8c3f39" font-family="Consolas, 'Microsoft YaHei', monospace">HWM 上界达标率 = {{ schedHeadroomData.passCrosshair.hwmPctFmt }}</text>
+                <text :x="schedHeadroomData.passCrosshair.boxX + 7" :y="schedHeadroomData.passCrosshair.boxY + 42" font-size="8.8" fill="#3d6b66" font-family="Consolas, 'Microsoft YaHei', monospace">均值达标 {{ schedHeadroomData.passCrosshair.meanPctFmt }} (盲区 {{ schedHeadroomData.passCrosshair.gapPctFmt }})</text>
+              </g>
+            </svg>
+          </template>
+          <template v-else>
+            <div class="mini-legend">
+              <span><i style="background:#3d6b66"></i>单核基准利用率 U<sub>solo</sub>={{ baseUtilPct }}%</span>
+              <span><i style="background:#2b4c7e"></i>+稳态争用膨胀 ΔU<sub>steady</sub></span>
+              <span><i style="background:#8c3f39"></i>+最坏尾部膨胀 ΔU<sub>tail</sub></span>
+              <span class="whisker-hint">┃ RM 单核界 69.3% · EDF 满载失步界 100%</span>
+            </div>
+            <svg :viewBox="`0 0 ${schedHeadroomData.utilChart.W} ${schedHeadroomData.utilChart.H}`" class="chart-svg large">
+              <rect :x="schedHeadroomData.utilChart.padL" :y="schedHeadroomData.utilChart.padT" :width="schedHeadroomData.utilChart.innerW" :height="schedHeadroomData.utilChart.H - schedHeadroomData.utilChart.padT - schedHeadroomData.utilChart.padB" fill="#f9fbfd" stroke="#c5ceda" />
+              <g v-for="(xt, xi) in schedHeadroomData.utilChart.xTicks" :key="xi">
+                <line :x1="xt.x" :y1="schedHeadroomData.utilChart.padT" :x2="xt.x" :y2="schedHeadroomData.utilChart.H - schedHeadroomData.utilChart.padB" stroke="#e2e8f0" />
+                <text :x="xt.x" :y="schedHeadroomData.utilChart.H - 9" text-anchor="middle" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ xt.label }}</text>
+              </g>
+              <g v-for="b in schedHeadroomData.utilChart.bars" :key="b.key" @mouseenter="hoveredTip = `${b.key} (n=${b.count}): U_solo=${b.uBase}% → 稳态=${(b.uBase + b.uSteadyDelta).toFixed(1)}% → 最坏 U_WCET=${b.uWcet}% [${b.status}]`">
+                <text :x="schedHeadroomData.utilChart.padL - 8" :y="b.y + b.h * 0.72" text-anchor="end" font-size="9.8" font-weight="700" fill="#1e293b" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ b.key }} (n={{ b.count }})</text>
+                <rect :x="schedHeadroomData.utilChart.padL" :y="b.y" :width="b.wBase" :height="b.h" fill="#3d6b66" />
+                <rect :x="schedHeadroomData.utilChart.padL + b.wBase" :y="b.y" :width="b.wSteady" :height="b.h" fill="#2b4c7e" />
+                <rect :x="schedHeadroomData.utilChart.padL + b.wBase + b.wSteady" :y="b.y" :width="b.wTail" :height="b.h" fill="#8c3f39" />
+                <text
+                  :x="schedHeadroomData.utilChart.W - schedHeadroomData.utilChart.padR + 8"
+                  :y="b.y + b.h * 0.72"
+                  font-size="9.3"
+                  font-weight="700"
+                  :fill="b.uWcet > 100 ? '#991b1b' : b.uWcet > 69.3 ? '#9a6720' : '#1f6f54'"
+                  font-family="Consolas, 'Microsoft YaHei', monospace"
+                >
+                  {{ b.uWcet }}% · {{ b.status }}
+                </text>
+              </g>
+              <line :x1="schedHeadroomData.utilChart.rmX" :y1="schedHeadroomData.utilChart.padT" :x2="schedHeadroomData.utilChart.rmX" :y2="schedHeadroomData.utilChart.H - schedHeadroomData.utilChart.padB" stroke="#9a6720" stroke-width="1.5" stroke-dasharray="4 3" />
+              <text :x="schedHeadroomData.utilChart.rmX - 3" :y="schedHeadroomData.utilChart.padT - 6" text-anchor="end" font-size="9" font-weight="700" fill="#9a6720" font-family="Consolas, 'Microsoft YaHei', monospace">RM 69.3%</text>
+              <line :x1="schedHeadroomData.utilChart.edfX" :y1="schedHeadroomData.utilChart.padT" :x2="schedHeadroomData.utilChart.edfX" :y2="schedHeadroomData.utilChart.H - schedHeadroomData.utilChart.padB" stroke="#991b1b" stroke-width="1.7" stroke-dasharray="5 2" />
+              <text :x="schedHeadroomData.utilChart.edfX + 3" :y="schedHeadroomData.utilChart.padT - 6" font-size="9" font-weight="700" fill="#991b1b" font-family="Consolas, 'Microsoft YaHei', monospace">EDF 100% 失步界</text>
+            </svg>
+          </template>
+        </template>
+
+        <!-- 13. 云雨小提琴密度图 (Raincloud: Half-Violin KDE + Boxplot + Raindrop Jitter) -->
+        <template v-else-if="activeChart === 'violin_raincloud' && violinRaincloudData">
+          <div class="mini-legend">
+            <span>上半轨 = 高斯核密度半小提琴云 (识别单峰/双峰跳跃)</span>
+            <span>中轴 = 四分位箱线 [Q1, P50, Q3] + ◆ Max</span>
+            <span>下半轨 = 实测样本离散雨点</span>
+          </div>
+          <svg :viewBox="`0 0 ${violinRaincloudData.W} ${violinRaincloudData.H}`" class="chart-svg large">
+            <rect :x="violinRaincloudData.padL" :y="violinRaincloudData.padT" :width="violinRaincloudData.innerW" :height="violinRaincloudData.H - violinRaincloudData.padT - violinRaincloudData.padB" fill="#f9fbfd" stroke="#c5ceda" />
+            <g v-for="(xt, xi) in violinRaincloudData.xTicks" :key="xi">
+              <line v-if="showGridLines" :x1="xt.x" :y1="violinRaincloudData.padT" :x2="xt.x" :y2="violinRaincloudData.H - violinRaincloudData.padB" stroke="#e2e8f0" />
+              <text :x="xt.x" :y="violinRaincloudData.H - 9" text-anchor="middle" font-size="9.6" fill="#475569" font-family="Consolas, monospace">{{ xt.label }}</text>
+            </g>
+            <g v-if="showMeanRefLine">
+              <line :x1="violinRaincloudData.meanX" :y1="violinRaincloudData.padT" :x2="violinRaincloudData.meanX" :y2="violinRaincloudData.H - violinRaincloudData.padB" stroke="#526071" stroke-width="1.2" stroke-dasharray="4 3" />
+              <text :x="violinRaincloudData.meanX + 4" :y="violinRaincloudData.padT - 6" font-size="9" font-weight="700" fill="#334155" font-family="Consolas, monospace">Mean {{ violinRaincloudData.meanLabel }}</text>
+            </g>
+            <g
+              v-for="ln in violinRaincloudData.lanes"
+              :key="ln.key"
+              :opacity="focusedSeriesKey && focusedSeriesKey !== ln.key ? 0.28 : 1"
+              @mouseenter="hoveredTip = `[云雨分布] ${ln.key} (n=${ln.n}): Min=${fmtMetric(ln.minV)} | Q1=${fmtMetric(ln.q1)} | P50=${fmtMetric(ln.med)} | Q3=${fmtMetric(ln.q3)} | Max=${fmtMetric(ln.maxV)}`"
+            >
+              <text :x="violinRaincloudData.padL - 8" :y="ln.baseY + 2" text-anchor="end" font-size="9.8" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ ln.key }} (n={{ ln.n }})</text>
+              <!-- 半小提琴密度云 -->
+              <polygon :points="ln.cloudPolygon" :fill="ln.color" fill-opacity="0.22" />
+              <path :d="ln.cloudStroke" fill="none" :stroke="ln.color" stroke-width="1.7" />
+              <!-- 瘦长四分位箱与须线 -->
+              <line :x1="ln.xMin" :y1="ln.baseY + 2" :x2="ln.xMax" :y2="ln.baseY + 2" stroke="#475569" stroke-width="1.2" />
+              <rect :x="ln.xQ1" :y="ln.baseY - 1.5" :width="Math.max(3, ln.xQ3 - ln.xQ1)" height="7" rx="1.5" fill="#ffffff" :stroke="ln.color" stroke-width="1.5" />
+              <line :x1="ln.xMed" :y1="ln.baseY - 2" :x2="ln.xMed" :y2="ln.baseY + 6" stroke="#0f172a" stroke-width="2.2" />
+              <polygon :points="`${ln.xMax},${ln.baseY - 2} ${ln.xMax + 3.8},${ln.baseY + 2} ${ln.xMax},${ln.baseY + 6} ${ln.xMax - 3.8},${ln.baseY + 2}`" fill="#8c3f39" />
+              <!-- 雨点抖动散点 -->
+              <circle v-for="(d, di) in ln.drops" :key="di" :cx="d.cx" :cy="d.cy" r="2.2" :fill="ln.color" opacity="0.74" />
+              <text v-if="showValueLabels" :x="violinRaincloudData.W - violinRaincloudData.padR + 7" :y="ln.baseY + 4" font-size="9" font-weight="700" fill="#334155" font-family="Consolas, monospace">{{ ln.summary }}</text>
+            </g>
+          </svg>
+        </template>
+
+        <!-- 14. Top 实验致慢棒棒糖排序图 (Sorted Lollipop Ranking) -->
+        <template v-else-if="activeChart === 'lollipop_rank' && lollipopRankData">
+          <div class="mini-legend">
+            <span>● 实心圆 = 当前所选度量 ({{ metricMeta[metricKey].label }})</span>
+            <span>◆ 空心菱形 = 同配置单轮最坏高水位上界 (HWM)</span>
+          </div>
+          <svg :viewBox="`0 0 ${lollipopRankData.W} ${lollipopRankData.H}`" class="chart-svg large">
+            <rect :x="lollipopRankData.padL" :y="lollipopRankData.padT" :width="lollipopRankData.innerW" :height="lollipopRankData.H - lollipopRankData.padT - lollipopRankData.padB" fill="#f9fbfd" stroke="#c5ceda" />
+            <g v-for="(xt, xi) in lollipopRankData.xTicks" :key="xi">
+              <line v-if="showGridLines" :x1="xt.x" :y1="lollipopRankData.padT" :x2="xt.x" :y2="lollipopRankData.H - lollipopRankData.padB" stroke="#e2e8f0" />
+              <text :x="xt.x" :y="lollipopRankData.H - 9" text-anchor="middle" font-size="9.5" fill="#475569" font-family="Consolas, monospace">{{ xt.label }}</text>
+            </g>
+            <line :x1="lollipopRankData.baseLineX" :y1="lollipopRankData.padT" :x2="lollipopRankData.baseLineX" :y2="lollipopRankData.H - lollipopRankData.padB" stroke="#3d6b66" stroke-width="1.3" stroke-dasharray="3 2" />
+            <g v-for="r in lollipopRankData.rows" :key="r.uid" @mouseenter="hoveredTip = r.tip">
+              <text :x="lollipopRankData.padL - 8" :y="r.cy + 3.5" text-anchor="end" font-size="9.5" font-weight="600" fill="#1e293b" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ r.label }}</text>
+              <line :x1="r.xBase" :y1="r.cy" :x2="r.xVal" :y2="r.cy" :stroke="r.color" stroke-width="2.6" stroke-linecap="round" />
+              <line v-if="r.hasCompanionPeak" :x1="r.xVal" :y1="r.cy" :x2="r.xPeak" :y2="r.cy" stroke="#8c3f39" stroke-width="1.3" stroke-dasharray="3 2" />
+              <polygon
+                v-if="r.hasCompanionPeak"
+                :points="`${r.xPeak},${r.cy - 3.8} ${r.xPeak + 3.8},${r.cy} ${r.xPeak},${r.cy + 3.8} ${r.xPeak - 3.8},${r.cy}`"
+                fill="#ffffff"
+                stroke="#8c3f39"
+                stroke-width="1.3"
+              />
+              <circle :cx="r.xVal" :cy="r.cy" r="4.3" :fill="r.color" stroke="#ffffff" stroke-width="1.1" />
+              <text v-if="showValueLabels" :x="lollipopRankData.W - lollipopRankData.padR + 7" :y="r.cy + 3.5" font-size="9.3" font-weight="700" fill="#0f172a" font-family="Consolas, monospace">{{ r.valText }}</text>
+            </g>
+          </svg>
+        </template>
+
+        <!-- 15. 双参交互耦合热力面 (2-Factor Parameter Interaction Surface) -->
+        <template v-else-if="activeChart === 'contour_surface' && contourSurfaceData">
+          <div class="mini-legend">
+            <span>横轴 X = <strong>{{ contourSurfaceData.xAxisName }}</strong></span>
+            <span>纵轴 Y = <strong>{{ contourSurfaceData.yAxisName }}</strong></span>
+            <span class="whisker-hint">★ 标注格代表当前双因子空间内的最坏极值点（微架构容量/带宽悬崖）</span>
+          </div>
+          <svg :viewBox="`0 0 ${contourSurfaceData.W} ${contourSurfaceData.H}`" class="chart-svg large">
+            <text
+              v-for="(xl, xi) in contourSurfaceData.xLabels"
+              :key="'cxl-' + xi"
+              :x="contourSurfaceData.padL + xi * contourSurfaceData.cellW + contourSurfaceData.cellW / 2"
+              :y="contourSurfaceData.H - 12"
+              text-anchor="middle"
+              font-size="9.8"
+              font-weight="700"
+              fill="#1e293b"
+              font-family="Consolas, 'Microsoft YaHei', sans-serif"
+            >
+              {{ xl }}
+            </text>
+            <text
+              :x="contourSurfaceData.padL + (contourSurfaceData.xLabels.length * contourSurfaceData.cellW) / 2"
+              :y="contourSurfaceData.padT - 12"
+              text-anchor="middle"
+              font-size="10.2"
+              font-weight="700"
+              fill="#334155"
+              font-family="Consolas, 'Microsoft YaHei', sans-serif"
+            >
+              {{ contourSurfaceData.yAxisName }} × {{ contourSurfaceData.xAxisName }} 耦合热力响应 ({{ contourAgg === 'peak' ? '峰值上界' : '均值' }})
+            </text>
+            <text
+              v-for="(yl, yi) in contourSurfaceData.yLabels"
+              :key="'cyl-' + yi"
+              :x="contourSurfaceData.padL - 8"
+              :y="contourSurfaceData.padT + yi * contourSurfaceData.cellH + 20"
+              text-anchor="end"
+              font-size="9.8"
+              font-weight="700"
+              fill="#0f172a"
+              font-family="Consolas, 'Microsoft YaHei', sans-serif"
+            >
+              {{ yl }}
+            </text>
+
+            <g
+              v-for="c in contourSurfaceData.cells"
+              :key="c.key"
+              @mouseenter="hoveredTip = `${contourSurfaceData.yAxisName}=${c.yLabel} × ${contourSurfaceData.xAxisName}=${c.xLabel}: ${c.val === null ? '该参数交点尚未实测采样' : fmtMetric(c.val) + ' (样本 n=' + c.count + ')'}`"
+            >
+              <rect
+                :x="c.x"
+                :y="c.y"
+                :width="contourSurfaceData.cellW"
+                :height="contourSurfaceData.cellH"
+                :fill="c.fill"
+                :stroke="c.isBest ? '#fef08a' : '#ffffff'"
+                :stroke-width="c.isBest ? 2.2 : 1.2"
+              />
+              <text
+                :x="c.x + contourSurfaceData.cellW / 2"
+                :y="c.y + (c.subText && showValueLabels ? 14.5 : 19.5)"
+                text-anchor="middle"
+                font-size="9.6"
+                font-weight="700"
+                :fill="c.fg"
+                font-family="Consolas, monospace"
+              >
+                {{ c.text }}
+              </text>
+              <text
+                v-if="c.subText && showValueLabels"
+                :x="c.x + contourSurfaceData.cellW / 2"
+                :y="c.y + 26.5"
+                text-anchor="middle"
+                font-size="8.2"
+                :fill="c.fg"
+                opacity="0.86"
+                font-family="Consolas, monospace"
+              >
+                {{ c.subText }}
+              </text>
+            </g>
+
+            <rect
+              v-for="(st, si) in contourSurfaceData.legendStops"
+              :key="'csb-' + si"
+              :x="contourSurfaceData.legendX"
+              :y="st.y"
+              width="12"
+              :height="st.h"
+              :fill="st.fill"
+            />
+            <rect
+              :x="contourSurfaceData.legendX"
+              :y="contourSurfaceData.padT"
+              width="12"
+              :height="contourSurfaceData.legendH"
+              fill="none"
+              stroke="#64748b"
+            />
+            <text :x="contourSurfaceData.legendX + 16" :y="contourSurfaceData.padT + 9" font-size="9" fill="#0f172a" font-family="Consolas, monospace">{{ contourSurfaceData.maxLabel }}</text>
+            <text :x="contourSurfaceData.legendX + 16" :y="contourSurfaceData.padT + contourSurfaceData.legendH" font-size="9" fill="#475569" font-family="Consolas, monospace">{{ contourSurfaceData.minLabel }}</text>
+          </svg>
+        </template>
+
+        <!-- 16. 多维参数→时序结果平行坐标轨迹图 (7-Axis Parallel Coordinates Plot) -->
+        <template v-else-if="activeChart === 'parallel_coords' && parallelCoordsData">
+          <div class="mini-legend">
+            <span>每条折线 = 1 组完整「4维施压参数 → 3维实时响应」实验轨迹</span>
+            <span class="whisker-hint">
+              当前高亮 <strong>{{ parallelCoordsData.highlightedCount }} / {{ parallelCoordsData.totalCount }}</strong> 条高压轨迹（悬停任意轨迹查看完整七维参数）
+            </span>
+          </div>
+          <svg :viewBox="`0 0 ${parallelCoordsData.W} ${parallelCoordsData.H}`" class="chart-svg large">
+            <rect :x="parallelCoordsData.padL - 12" :y="parallelCoordsData.padT - 6" :width="parallelCoordsData.innerW + 24" :height="parallelCoordsData.innerH + 12" fill="#f9fbfd" stroke="#d5dee8" rx="2" />
+            <!-- 多维平行轨迹线 -->
+            <path
+              v-for="ln in parallelCoordsData.lines"
+              :key="ln.uid"
+              :d="ln.path"
+              fill="none"
+              :stroke="ln.isHighlighted ? ln.color : '#94a3b8'"
+              :stroke-width="ln.isHighlighted ? 2.1 : 1.0"
+              :opacity="ln.isHighlighted ? 0.84 : 0.16"
+              @mouseenter="hoveredTip = ln.tip"
+            />
+            <!-- 七条垂直归一化平行坐标轴 -->
+            <g v-for="ax in parallelCoordsData.axes" :key="ax.key">
+              <line :x1="ax.x" :y1="parallelCoordsData.padT" :x2="ax.x" :y2="parallelCoordsData.padT + parallelCoordsData.innerH" stroke="#334155" stroke-width="1.5" />
+              <text :x="ax.x" :y="parallelCoordsData.padT - 13" text-anchor="middle" font-size="9.8" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ ax.title }}</text>
+              <rect :x="ax.x - 22" :y="parallelCoordsData.padT - 2" width="44" height="12" rx="2" fill="rgba(255,255,255,0.88)" />
+              <text :x="ax.x" :y="parallelCoordsData.padT + 7.5" text-anchor="middle" font-size="8.6" font-weight="700" fill="#1e293b" font-family="Consolas, monospace">{{ ax.topLabel }}</text>
+              <rect :x="ax.x - 20" :y="parallelCoordsData.padT + parallelCoordsData.innerH / 2 - 6" width="40" height="11" rx="2" fill="rgba(255,255,255,0.78)" />
+              <text :x="ax.x" :y="parallelCoordsData.padT + parallelCoordsData.innerH / 2 + 2.5" text-anchor="middle" font-size="8.2" fill="#64748b" font-family="Consolas, monospace">{{ ax.midLabel }}</text>
+              <text :x="ax.x" :y="parallelCoordsData.H - 9" text-anchor="middle" font-size="8.6" font-weight="700" fill="#475569" font-family="Consolas, monospace">{{ ax.botLabel }}</text>
+            </g>
+          </svg>
+        </template>
       </div>
 
       <!-- 按需固定对照区：用户自选多张实测图表并排对照 -->
@@ -2533,6 +4402,78 @@ function exportCurrentChart(format: 'svg' | 'png') {
                 <rect :x="row.xQ1" :y="row.cy - 6" :width="Math.max(4, row.xQ3 - row.xQ1)" height="12" fill="#e6f0ec" stroke="#1f6f54" />
                 <line :x1="row.xMed" :y1="row.cy - 6" :x2="row.xMed" :y2="row.cy + 6" stroke="#0f172a" stroke-width="2" />
               </g>
+            </svg>
+            <svg v-else-if="pk === 'ccdf_tail' && ccdfTailData" :viewBox="`0 0 ${ccdfTailData.W} ${ccdfTailData.H}`" class="chart-svg">
+              <rect :x="ccdfTailData.padL" :y="ccdfTailData.padT" :width="ccdfTailData.innerW" :height="ccdfTailData.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+              <line :x1="ccdfTailData.thresholdSvgX" :y1="ccdfTailData.padT" :x2="ccdfTailData.thresholdSvgX" :y2="ccdfTailData.padT + ccdfTailData.innerH" stroke="#8c3f39" stroke-dasharray="4 2" />
+              <path v-for="cv in ccdfTailData.curves" :key="cv.keyName" :d="cv.path" fill="none" :stroke="cv.color" stroke-width="2" />
+            </svg>
+            <svg v-else-if="pk === 'dumbbell_span' && dumbbellSpanData" :viewBox="`0 0 ${dumbbellSpanData.W} ${dumbbellSpanData.H}`" class="chart-svg">
+              <rect :x="dumbbellSpanData.padL" :y="dumbbellSpanData.padT" :width="dumbbellSpanData.innerW" :height="dumbbellSpanData.H - dumbbellSpanData.padT - dumbbellSpanData.padB" fill="#fbfdff" stroke="#cbd5e1" />
+              <g v-for="r in dumbbellSpanData.rows.slice(0, 10)" :key="r.id">
+                <text :x="dumbbellSpanData.padL - 6" :y="r.cy + 3.5" text-anchor="end" font-size="9" fill="#1e293b">{{ r.label.slice(0, 20) }}</text>
+                <line :x1="r.xSolo" :y1="r.cy" :x2="r.xMean" :y2="r.cy" stroke="#2b4c7e" stroke-width="3" />
+                <line :x1="r.xMean" :y1="r.cy" :x2="r.xHwm" :y2="r.cy" stroke="#8c3f39" stroke-width="1.6" />
+                <circle :cx="r.xSolo" :cy="r.cy" r="2.8" fill="#3d6b66" />
+                <circle :cx="r.xHwm" :cy="r.cy" r="3" fill="#8c3f39" />
+              </g>
+            </svg>
+            <svg v-else-if="pk === 'jitter_quadrant' && jitterQuadrantData" :viewBox="`0 0 ${jitterQuadrantData.W} ${jitterQuadrantData.H}`" class="chart-svg">
+              <rect :x="jitterQuadrantData.padL" :y="jitterQuadrantData.padT" :width="jitterQuadrantData.innerW" :height="jitterQuadrantData.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+              <line :x1="jitterQuadrantData.sx" :y1="jitterQuadrantData.padT" :x2="jitterQuadrantData.sx" :y2="jitterQuadrantData.padT + jitterQuadrantData.innerH" stroke="#64748b" stroke-dasharray="4 2" />
+              <line :x1="jitterQuadrantData.padL" :y1="jitterQuadrantData.sy" :x2="jitterQuadrantData.W - jitterQuadrantData.padR" :y2="jitterQuadrantData.sy" stroke="#64748b" stroke-dasharray="4 2" />
+              <circle v-for="(p, pi) in jitterQuadrantData.pts" :key="pi" :cx="p.cx" :cy="p.cy" r="3.4" :fill="p.color" opacity="0.78" />
+            </svg>
+            <svg v-else-if="pk === 'sched_headroom' && schedHeadroomData" :viewBox="`0 0 ${schedHeadroomData.W} ${schedHeadroomData.H}`" class="chart-svg">
+              <rect :x="schedHeadroomData.padL" :y="schedHeadroomData.padT" :width="schedHeadroomData.innerW" :height="schedHeadroomData.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+              <polygon :points="schedHeadroomData.blindBandPolygon" fill="rgba(184, 98, 75, 0.14)" />
+              <path :d="schedHeadroomData.meanPath" fill="none" stroke="#3d6b66" stroke-width="1.8" stroke-dasharray="4 2" />
+              <path :d="schedHeadroomData.hwmPath" fill="none" stroke="#8c3f39" stroke-width="2.2" />
+            </svg>
+            <svg v-else-if="pk === 'violin_raincloud' && violinRaincloudData" :viewBox="`0 0 ${violinRaincloudData.W} ${violinRaincloudData.H}`" class="chart-svg">
+              <rect :x="violinRaincloudData.padL" :y="violinRaincloudData.padT" :width="violinRaincloudData.innerW" :height="violinRaincloudData.H - violinRaincloudData.padT - violinRaincloudData.padB" fill="#fbfdff" stroke="#cbd5e1" />
+              <g v-for="ln in violinRaincloudData.lanes" :key="ln.key">
+                <text :x="violinRaincloudData.padL - 6" :y="ln.baseY + 2" text-anchor="end" font-size="9" fill="#1e293b">{{ ln.key }}</text>
+                <polygon :points="ln.cloudPolygon" :fill="ln.color" fill-opacity="0.24" />
+                <path :d="ln.cloudStroke" fill="none" :stroke="ln.color" stroke-width="1.4" />
+                <line :x1="ln.xMin" :y1="ln.baseY + 2" :x2="ln.xMax" :y2="ln.baseY + 2" stroke="#475569" />
+              </g>
+            </svg>
+            <svg v-else-if="pk === 'lollipop_rank' && lollipopRankData" :viewBox="`0 0 ${lollipopRankData.W} ${lollipopRankData.H}`" class="chart-svg">
+              <rect :x="lollipopRankData.padL" :y="lollipopRankData.padT" :width="lollipopRankData.innerW" :height="lollipopRankData.H - lollipopRankData.padT - lollipopRankData.padB" fill="#fbfdff" stroke="#cbd5e1" />
+              <g v-for="r in lollipopRankData.rows.slice(0, 10)" :key="r.uid">
+                <text :x="lollipopRankData.padL - 6" :y="r.cy + 3.5" text-anchor="end" font-size="9" fill="#1e293b">{{ r.label.slice(0, 20) }}</text>
+                <line :x1="r.xBase" :y1="r.cy" :x2="r.xVal" :y2="r.cy" :stroke="r.color" stroke-width="2.2" />
+                <circle :cx="r.xVal" :cy="r.cy" r="3.2" :fill="r.color" />
+              </g>
+            </svg>
+            <svg v-else-if="pk === 'contour_surface' && contourSurfaceData" :viewBox="`0 0 ${contourSurfaceData.W} ${contourSurfaceData.H}`" class="chart-svg">
+              <g v-for="c in contourSurfaceData.cells" :key="c.key">
+                <rect :x="c.x" :y="c.y" :width="contourSurfaceData.cellW" :height="contourSurfaceData.cellH" :fill="c.fill" stroke="#fff" />
+                <text :x="c.x + contourSurfaceData.cellW / 2" :y="c.y + 19" text-anchor="middle" font-size="8.8" font-weight="700" :fill="c.fg">{{ c.text }}</text>
+              </g>
+            </svg>
+            <svg v-else-if="pk === 'parallel_coords' && parallelCoordsData" :viewBox="`0 0 ${parallelCoordsData.W} ${parallelCoordsData.H}`" class="chart-svg">
+              <path v-for="ln in parallelCoordsData.lines" :key="ln.uid" :d="ln.path" fill="none" :stroke="ln.isHighlighted ? ln.color : '#cbd5e1'" :stroke-width="ln.isHighlighted ? 1.8 : 0.9" :opacity="ln.isHighlighted ? 0.8 : 0.2" />
+              <line v-for="ax in parallelCoordsData.axes" :key="ax.key" :x1="ax.x" :y1="parallelCoordsData.padT" :x2="ax.x" :y2="parallelCoordsData.padT + parallelCoordsData.innerH" stroke="#334155" />
+            </svg>
+            <svg v-else-if="pk === 'heatmap_2d' && heatmapSvgData" :viewBox="`0 0 ${heatmapSvgData.W} ${heatmapSvgData.H}`" class="chart-svg">
+              <g v-for="c in heatmapSvgData.cells" :key="c.key">
+                <rect :x="c.x" :y="c.y" :width="heatmapSvgData.cellW" :height="heatmapSvgData.cellH" :fill="c.fill" stroke="#fff" />
+              </g>
+            </svg>
+            <svg v-else-if="pk === 'stacked_decomp' && stackedDecompData" :viewBox="`0 0 ${stackedDecompData.W} ${stackedDecompData.H}`" class="chart-svg">
+              <g v-for="b in stackedDecompData.bars.slice(0, 10)" :key="b.uid">
+                <rect :x="stackedDecompData.padL" :y="b.y" :width="b.wSolo" :height="b.h" fill="#3d6b66" />
+                <rect :x="stackedDecompData.padL + b.wSolo" :y="b.y" :width="b.wOvh" :height="b.h" fill="#7b8794" />
+                <rect :x="stackedDecompData.padL + b.wSolo + b.wOvh" :y="b.y" :width="b.wNet" :height="b.h" fill="#2b4c7e" />
+                <rect :x="stackedDecompData.padL + b.wSolo + b.wOvh + b.wNet" :y="b.y" :width="b.wTail" :height="b.h" fill="#7a4b47" />
+              </g>
+            </svg>
+            <svg v-else-if="pk === 'bubble_pareto' && bubbleParetoData" :viewBox="`0 0 ${bubbleParetoData.W} ${bubbleParetoData.H}`" class="chart-svg">
+              <rect :x="bubbleParetoData.padL" :y="bubbleParetoData.padT" :width="bubbleParetoData.innerW" :height="bubbleParetoData.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+              <path :d="bubbleParetoData.paretoPath" fill="none" stroke="#7a4b47" stroke-width="1.6" stroke-dasharray="4 2" />
+              <circle v-for="(p, pi) in bubbleParetoData.pts" :key="pi" :cx="p.cx" :cy="p.cy" :r="Math.max(2.5, p.rad * 0.7)" :fill="p.color" opacity="0.74" />
             </svg>
             <div v-else style="padding: 16px; text-align: center; font-size: 11.5px; color: #475569">
               已固定该视图，点击「设为主图」打开完整高清交互画布

@@ -397,6 +397,42 @@ export const CS_GLOSSARY: GlossaryEntry[] = [
     plainDef: '嵌入式实时与体系结构实测保留全部观测轮次（不做静默极值剔除），以算术均值（Mean）与中位数（P50）共同刻画典型耗时，以 `P95` 和实测最大值（`Max`）保留尾部上界；`CV = SD / Mean * 100%` 度量多轮计时离散度。',
     labNote: '避免小样本（如 6~8 轮）人为丢弃有效极值观测，同时通过中位数 `P50` 与分位数兼顾抗毛刺稳健性与最坏耗时包络完整性。',
   },
+  {
+    id: 'ccdf_pwcet',
+    term: '对数互补超越概率图（Log₁₀ CCDF / pWCET 尾部超越曲线）',
+    en: 'Log-Scale Complementary CDF & Probabilistic WCET Exceedance',
+    category: '实时度量与统计分析',
+    aliases: ['ccdf', '1-cdf', 'pwcet', '超越概率', '尾部超越', '尾部超越概率', '超越率'],
+    plainDef: '绘制耗时或减速比超过阈值 `x` 的经验生存概率 `P(T > x) = 1 - F(x)`，并对纵轴采用 `Log₁₀` 对数刻度（`100% → 10%(P90) → 5%(P95) → 1%(P99)`），将常规 CDF 顶部挤成一团的长尾极值区间清晰展开。',
+    labNote: '嵌入式实时性（RTSS / ECRTS / AC 20-193）评估概率最坏执行时间（pWCET）及时限违约风险的核心图形工具。',
+  },
+  {
+    id: 'raincloud_violin',
+    term: '云雨小提琴密度图（Raincloud Plot: KDE + Box + Jitter）',
+    en: 'Raincloud Kernel-Density, Quartile Box & Raw Sample Plot',
+    category: '实时度量与统计分析',
+    aliases: ['云雨小提琴图', '云雨图', '小提琴图', 'raincloud', 'violin', '核密度'],
+    plainDef: '将上半轨高斯核密度估计曲线（半小提琴云）、中轴四分位箱线（`[Q1, P50, Q3]` 与 `◆ Max`）及下半轨实测离散样本雨点三合一呈现的无损分布图。',
+    labNote: '相比传统箱线图，云雨图能一眼识别“缓存命中态 vs DRAM 行冲突态”引发的双峰（Bimodal）时序分裂现象。',
+  },
+  {
+    id: 'jitter_quadrant_rt',
+    term: '减速-抖动确定性四象限（Mean Slowdown × Tail Jitter Quadrant）',
+    en: 'Steady Slowdown vs. Tail Jitter Determinism Quadrant',
+    category: '实时度量与统计分析',
+    aliases: ['减速-抖动四象限', '确定性四象限', '四象限', '偶发毛刺', '失控争用禁区'],
+    plainDef: '以横轴度量稳态平均减速比（`Mean IF`），纵轴度量尾部突刺膨胀率（`(HWM - Mean)/Solo %` 或 `CV%`），将多核干扰响应划分为：Ⅰ高确定性理想区、Ⅱ稳态慢速可预算区、Ⅲ偶发长尾毛刺风险区、Ⅳ失控争用禁区。',
+    labNote: '帮助嵌入式实时工程师区分“仅需静态放宽 WCET 预算的确定性变慢（Ⅱ区）”与“均值看似正常但偶发致命超时的长尾突刺（Ⅲ/Ⅳ区）”。',
+  },
+  {
+    id: 'parallel_coords_rt',
+    term: '多维平行坐标轨迹图（Parallel Coordinates Plot）',
+    en: 'Multi-Axis Parameter-to-WCET Parallel Coordinates',
+    category: '实时度量与统计分析',
+    aliases: ['平行坐标', '平行坐标图', '多维平行坐标图', 'parallel coordinates', '高压轨迹'],
+    plainDef: '将并发核数、单核工作集、访问步长、占空比、平均减速、最坏上界 `HWM` 与波动率 `CV%` 并列为 7 条平行纵轴，每组实验绘制为一条贯穿七轴的折线轨迹。',
+    labNote: '开启“高亮 Top 25% 最坏争用轨迹”后，可直观追踪究竟是哪几类微架构参数组合收敛诱发了极端 WCET 退化。',
+  },
 
   // ==================== 5. 实验平台与设备调度 ====================
   {
