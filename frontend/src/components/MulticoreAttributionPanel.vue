@@ -23,8 +23,10 @@ type AttrLayerKey = 'waterfall_channel' | 'core_scaling' | 'vuln_matrix'
 const activeLayer = ref<AttrLayerKey>('waterfall_channel')
 const pinnedLayers = ref<AttrLayerKey[]>([])
 const focusProgram = ref<string>('ALL')
+const focusCores = ref<'ALL' | '1' | '2' | '3+'>('ALL')
+const rankSortBy = ref<'hwm' | 'geo'>('hwm')
 const selectedMultiRowUid = ref<string>('')
-const drillFilter = ref<{ label: string; channelFamily?: string; programName?: string } | null>(null)
+const drillFilter = ref<{ label: string; channelFamily?: string; programName?: string; activeCores?: string } | null>(null)
 
 function isPinned(k: AttrLayerKey): boolean {
   return pinnedLayers.value.includes(k)
@@ -45,69 +47,81 @@ const CHANNEL_FAMILIES: Array<{
   mitigation: string
 }> = [
   {
-    key: 'DRAM_ROW',
-    label: 'DRAM 存储体行缓冲冲突',
-    short: 'DRAM 行缓冲',
-    color: '#9e3b33',
-    hwUnit: 'DRAM Bank Sense-Amp 行缓冲器',
-    mitigation: '建议启用 OS 页着色 (DRAM Bank Coloring) 将关键核与干扰核隔离至不同物理 Bank，并配合 MemGuard 限制后台核带宽。',
-  },
-  {
-    key: 'MMU_TLB',
-    label: 'MMU / Shared TLB 页表遍历',
-    short: 'MMU/TLB 页表',
-    color: '#7a4b8c',
-    hwUnit: 'Shared L2 Unified TLB · 硬件 PTW',
-    mitigation: '建议为关键实时任务启用 2MB 静态大页 (Static HugePages) + mlockall 锁存，彻底消除跨页 TLB Miss 引发的多级页表访存。',
-  },
-  {
     key: 'LLC_CACHE',
-    label: '共享末级缓存驱逐与脏写回',
-    short: 'Shared LLC 缓存',
+    label: '缓存写入测试 (WS≤LLC 缓存内工作集)',
+    short: '缓存写入测试(≤LLC)',
     color: '#1e6f5c',
-    hwUnit: 'Shared L2/L3 Cache · MSHR & WBQ',
-    mitigation: '建议采用缓存路分区 / 页着色 (Cache Coloring) 隔离关键任务热工作集，或将高写回后台任务限制在独立簇核心。',
+    hwUnit: '施压配置名 · 总工作集位于板载 LLC 容量内（非硬件通道占用率实测）',
+    mitigation: '若经 perf cache-misses 证实为末级缓存替换导致，可考虑缓存路分区 / 页着色 (Cache Coloring) 隔离关键任务热数据。',
+  },
+  {
+    key: 'CACHE_SPILL',
+    label: '缓存溢出写入测试 (WS>LLC 超缓存工作集)',
+    short: '缓存溢出测试(>LLC)',
+    color: '#0f766e',
+    hwUnit: '施压配置名 · 总工作集超出板载 LLC 容量（同时触发缓存替换与主存读写）',
+    mitigation: '当前 cache 测试总工作集已超过板载 LLC 容量；若需单独观察缓存内争用，请将活跃核总工作集收窄至 ≤ 1×LLC 并勾选 perf 核实。',
   },
   {
     key: 'MEM_BW',
-    label: '主存控制器带宽队列饱和',
-    short: '主存带宽队列',
+    label: '主存连续流测试 (Memory-Stream 测试名)',
+    short: '主存连续流测试',
     color: '#2b547e',
-    hwUnit: 'Memory Controller 读写调度队列',
-    mitigation: '建议采用基于 PMU 缓存缺失计数的带宽节流机制 (MemGuard / QoS 权重) 限制非关键核突发写流占空比。',
+    hwUnit: '施压配置名 · 大工作集连续流读写负载（非主存控制器带宽占用率实测）',
+    mitigation: '建议勾选 perf 采集 cache-misses 与 bus-cycles 核实访存流量，必要时采用 MemGuard / QoS 节流非关键核突发写流。',
+  },
+  {
+    key: 'DRAM_ROW',
+    label: '跨行步长访存测试 (Row-Stride 测试名)',
+    short: '跨行步长测试',
+    color: '#9e3b33',
+    hwUnit: '施压配置名 · 大步长跨行访存负载（非 DRAM 行缓冲硬件占用率实测）',
+    mitigation: '建议在同程序、同核数下与 64B 连续流测试对照，若大步长显著更慢可评估 DRAM Bank 页着色隔离。',
+  },
+  {
+    key: 'MMU_TLB',
+    label: '跨页步长访存测试 (Page-Stride 测试名)',
+    short: '跨页步长测试',
+    color: '#7a4b8c',
+    hwUnit: '施压配置名 · 4KiB 跨页步长负载（需 perf dTLB-load-misses 核实页表缺失）',
+    mitigation: '建议勾选 perf 核实 dTLB-load-misses 增量；若受测程序页表敏感，可评估 2MB 静态大页 (HugePages) + mlockall。',
   },
   {
     key: 'BUS_COH',
-    label: '一致性嗅探互连与原子锁总线',
-    short: '一致性嗅探总线',
+    label: '原子锁争用测试 (Atomic-Lock 测试名)',
+    short: '原子锁争用测试',
     color: '#b06a27',
-    hwUnit: 'DSU / CCI 一致性互连与独占监视器',
-    mitigation: '建议按 64B 缓存行对齐核间状态变量消除伪共享 (False Sharing)，用无锁单写者环形队列替代跨核高频原子锁。',
+    hwUnit: '施压配置名 · 跨核共享行原子读改写负载（非一致性总线占用率实测）',
+    mitigation: '建议按 64B 缓存行对齐核间状态变量消除伪共享，用无锁单写者环形队列替代跨核高频原子锁。',
   },
   {
     key: 'HETERO_MULTI',
-    label: '多通道异构级联耦合组合',
-    short: '多通道异构耦合',
+    label: '多类型混合施压测试 (Hetero-Mix 测试名)',
+    short: '多类型混合测试',
     color: '#374151',
-    hwUnit: 'LLC 驱逐 → TLB PTW → DRAM 行冲突级联',
-    mitigation: '存在跨层超线性联动效应，需组合「2MB 大页 + 缓存/Bank 分区 + 后台核内存带宽预算门控」实施纵深隔离。',
+    hwUnit: '施压配置名 · 多核同时运行不同类型施压程序（组合耗时观测）',
+    mitigation: '建议与同核数单类型施压测试在相同受测程序下对照，观察组合负载是否高于单类型测试上界。',
   },
 ]
 
 function resolveRowFamily(r: DataLedgerRow): string {
-  if (r.channel_family && r.channel_family !== 'IDLE_BASE') return r.channel_family
+  const llc = Math.max(128, r.board_llc_kb || 1024)
+  if (r.channel_family && r.channel_family !== 'IDLE_BASE') {
+    if (r.channel_family === 'LLC_CACHE' && r.total_ws_kb > llc) return 'CACHE_SPILL'
+    return r.channel_family
+  }
   const p = (r.dominant_channel || '').toLowerCase()
   if (p === 'hetero') return 'HETERO_MULTI'
   if (p === 'row_buffer') return 'DRAM_ROW'
   if (p === 'tlb') return 'MMU_TLB'
   if (p === 'bus_coherency') return 'BUS_COH'
-  if (p === 'cache' || p === 'asm_micro') return 'LLC_CACHE'
+  if (p === 'cache' || p === 'asm_micro') return r.total_ws_kb > llc ? 'CACHE_SPILL' : 'LLC_CACHE'
   if (p === 'idle') return 'IDLE_BASE'
   return 'MEM_BW'
 }
 
 function familyMetaOf(fam: string) {
-  return CHANNEL_FAMILIES.find((f) => f.key === fam) || CHANNEL_FAMILIES[2]
+  return CHANNEL_FAMILIES.find((f) => f.key === fam) || CHANNEL_FAMILIES[0]
 }
 
 const programOptions = computed(() => {
@@ -122,13 +136,51 @@ watch(programOptions, (opts) => {
   }
 })
 
+function matchesCoreFilter(activeCores: number, filterVal: 'ALL' | '1' | '2' | '3+'): boolean {
+  if (filterVal === 'ALL') return true
+  if (filterVal === '1') return activeCores === 1
+  if (filterVal === '2') return activeCores === 2
+  return activeCores >= 3
+}
+
+const isControlledComparison = computed(
+  () => focusProgram.value !== 'ALL' && focusCores.value !== 'ALL',
+)
+
+// 一键对齐到覆盖测试类型最丰富的「同程序 + 同干扰核数」切片
+function alignControlledSlice() {
+  const valid = props.rows.filter((r) => !r.archived && r.active_cores >= 1)
+  if (!valid.length) return
+  const buckets = new Map<string, { prog: string; cores: '1' | '2' | '3+'; fams: Set<string>; cnt: number }>()
+  for (const r of valid) {
+    const ck: '1' | '2' | '3+' = r.active_cores === 1 ? '1' : r.active_cores === 2 ? '2' : '3+'
+    const key = `${r.program_name}||${ck}`
+    if (!buckets.has(key)) {
+      buckets.set(key, { prog: r.program_name, cores: ck, fams: new Set(), cnt: 0 })
+    }
+    const b = buckets.get(key)!
+    b.fams.add(resolveRowFamily(r))
+    b.cnt++
+  }
+  const best = Array.from(buckets.values()).sort(
+    (a, b) => b.fams.size - a.fams.size || b.cnt - a.cnt,
+  )[0]
+  if (best) {
+    focusProgram.value = best.prog
+    focusCores.value = best.cores
+  }
+}
+
 const scopedRows = computed(() => {
   const base = props.rows.filter((r) => !r.archived && r.active_cores >= 1)
-  if (focusProgram.value === 'ALL') return base
-  return base.filter((r) => r.program_name === focusProgram.value)
+  return base.filter(
+    (r) =>
+      (focusProgram.value === 'ALL' || r.program_name === focusProgram.value) &&
+      matchesCoreFilter(r.active_cores, focusCores.value),
+  )
 })
 
-// ==================== 1. 五大物理干扰通道定量归因排行 ====================
+// ==================== 1. 各类施压测试致慢对比（严格按测试名分组，零虚构硬件占用权重） ====================
 const channelAttributionStats = computed(() => {
   const byFam = new Map<string, DataLedgerRow[]>()
   for (const r of scopedRows.value) {
@@ -144,28 +196,29 @@ const channelAttributionStats = computed(() => {
       return {
         ...fm,
         count: 0,
+        pmuCount: 0,
         geoIf: 1.0,
         maxHwmIf: 1.0,
         meanNetMs: 0,
-        maxNetMs: 0,
+        worstNetMs: 0,
         meanNetPct: 0,
         maxNetPct: 0,
+        coresSetLabel: '',
         worstRow: null as DataLedgerRow | null,
-        pressureSharePct: 0,
       }
     }
     const n = list.length
+    const pmuCount = list.filter((x) => x.has_pmu).length
+    const coresSet = Array.from(new Set(list.map((x) => `${x.active_cores}C`))).sort()
     const geoIf = Math.exp(list.reduce((acc, x) => acc + Math.log(Math.max(0.2, x.if_trim)), 0) / n)
-    let maxHwmIf = 1.0
+    let maxHwmIf = -1
     let worstRow = list[0]
     let sumNetMs = 0
-    let maxNetMs = 0
     let sumNetPct = 0
     let maxNetPct = 0
     for (const x of list) {
       sumNetMs += x.net_delay_ms
       sumNetPct += x.net_pct
-      if (x.net_delay_ms > maxNetMs) maxNetMs = x.net_delay_ms
       if (x.net_pct > maxNetPct) maxNetPct = x.net_pct
       if (x.hwm_if > maxHwmIf) {
         maxHwmIf = x.hwm_if
@@ -175,27 +228,22 @@ const channelAttributionStats = computed(() => {
     return {
       ...fm,
       count: n,
+      pmuCount,
       geoIf: Number(geoIf.toFixed(3)),
       maxHwmIf: Number(maxHwmIf.toFixed(3)),
       meanNetMs: Number((sumNetMs / n).toFixed(3)),
-      maxNetMs: Number(maxNetMs.toFixed(3)),
+      // 严格绑定产生该峰值 HWM× 的同一条记录的净增耗时，杜绝跨记录混拼
+      worstNetMs: Number((worstRow?.net_delay_ms ?? 0).toFixed(3)),
       meanNetPct: Number((sumNetPct / n).toFixed(1)),
       maxNetPct: Number(maxNetPct.toFixed(1)),
+      coresSetLabel: coresSet.join('/'),
       worstRow,
-      pressureSharePct: 0,
     }
   }).filter((x) => x.count > 0)
 
-  // 按各单物理通道峰值净增幅占比计算物理归因权重（排除异构混合项重复计入分母）
-  const singlePhys = items.filter((x) => x.key !== 'HETERO_MULTI')
-  const denom = singlePhys.reduce((a, b) => a + Math.max(0, b.maxNetPct), 0) || 1
-  for (const it of items) {
-    if (it.key !== 'HETERO_MULTI') {
-      it.pressureSharePct = Number(((Math.max(0, it.maxNetPct) / denom) * 100).toFixed(1))
-    }
-  }
-
-  items.sort((a, b) => b.maxHwmIf - a.maxHwmIf)
+  items.sort((a, b) =>
+    rankSortBy.value === 'geo' ? b.geoIf - a.geoIf : b.maxHwmIf - a.maxHwmIf,
+  )
   return items
 })
 
@@ -298,8 +346,14 @@ const waterfallModel = computed(() => {
 
 // ==================== 3. 核数扩展标度 (1C -> 2C -> 3C) 与耦合协同分析 ====================
 const coreScalingModel = computed(() => {
+  const baseForScaling = props.rows.filter(
+    (r) =>
+      !r.archived &&
+      r.active_cores >= 1 &&
+      (focusProgram.value === 'ALL' || r.program_name === focusProgram.value),
+  )
   const buckets: Record<number, DataLedgerRow[]> = { 1: [], 2: [], 3: [] }
-  for (const r of scopedRows.value) {
+  for (const r of baseForScaling) {
     const c = r.active_cores >= 3 ? 3 : r.active_cores
     if (c >= 1 && c <= 3) buckets[c].push(r)
   }
@@ -399,7 +453,12 @@ const inspectedCoreShares = computed(() => {
   const eqMs = Number((r.net_delay_ms / active.length).toFixed(3))
   const llc = r.board_llc_kb || 1024
   return active.map((c) => {
-    const fam = resolveRowFamily({ ...r, dominant_channel: c.primitive, channel_family: undefined })
+    const fam = resolveRowFamily({
+      ...r,
+      dominant_channel: c.primitive,
+      total_ws_kb: c.working_set_kb,
+      channel_family: undefined,
+    })
     const fm = familyMetaOf(fam)
     return {
       core_id: c.core_id,
@@ -412,7 +471,10 @@ const inspectedCoreShares = computed(() => {
       stride_bytes: c.stride_bytes,
       access_mode: c.access_mode,
       duty_pct: c.duty_pct || 100,
-      mechanism_note: `${fm.short} · WS=${c.working_set_kb}KiB · 步长=${c.stride_bytes}B`,
+      mechanism_note: `施压参数: ${c.primitive} · WS=${c.working_set_kb}KiB · 步长=${c.stride_bytes}B`,
+      measured_1c_net_ms: null,
+      is_estimated: active.length > 1,
+      estimation_basis: active.length > 1 ? '等权参数估算（非硬件测量）' : '单干扰核实测 (1C)',
       share_pct: eqPct,
       est_delay_ms: eqMs,
     }
@@ -490,6 +552,12 @@ const drilledRows = computed(() => {
       if (r.archived) return false
       if (drillFilter.value?.channelFamily && resolveRowFamily(r) !== drillFilter.value.channelFamily) return false
       if (drillFilter.value?.programName && r.program_name !== drillFilter.value.programName) return false
+      if (
+        drillFilter.value?.activeCores &&
+        !matchesCoreFilter(r.active_cores, drillFilter.value.activeCores as '1' | '2' | '3+')
+      ) {
+        return false
+      }
       return true
     })
     .sort((a, b) => b.hwm_if - a.hwm_if)
@@ -497,10 +565,12 @@ const drilledRows = computed(() => {
 
 function triggerDrillByChannel(famKey: string, famLabel: string) {
   const pPart = focusProgram.value !== 'ALL' ? `${focusProgram.value} × ` : ''
+  const cPart = focusCores.value !== 'ALL' ? ` [${focusCores.value}C]` : ''
   drillFilter.value = {
-    label: `${pPart}${famLabel}`,
+    label: `${pPart}${famLabel}${cPart}`,
     channelFamily: famKey,
     programName: focusProgram.value !== 'ALL' ? focusProgram.value : undefined,
+    activeCores: focusCores.value !== 'ALL' ? focusCores.value : undefined,
   }
 }
 
@@ -560,9 +630,9 @@ function downloadDrilledCsv() {
         <div class="mrb-tabs">
           <div
             v-for="tab in [
-              { key: 'waterfall_channel' as AttrLayerKey, label: '瀑布与通道' },
-              { key: 'core_scaling' as AttrLayerKey, label: '逐核分摊' },
-              { key: 'vuln_matrix' as AttrLayerKey, label: '脆弱矩阵' },
+              { key: 'waterfall_channel' as AttrLayerKey, label: '瀑布与测试对比' },
+              { key: 'core_scaling' as AttrLayerKey, label: '核数与配置拆解' },
+              { key: 'vuln_matrix' as AttrLayerKey, label: '程序×测试矩阵' },
             ]"
             :key="tab.key"
             class="mlb-chip"
@@ -591,7 +661,7 @@ function downloadDrilledCsv() {
           </button>
         </div>
 
-        <label class="mrb-prog">
+        <label class="mrb-prog" title="控制变量 1：固定被测程序以进行公平横向对比">
           <span>程序</span>
           <select v-model="focusProgram">
             <option value="ALL">全部 ({{ programOptions.length }})</option>
@@ -599,22 +669,42 @@ function downloadDrilledCsv() {
           </select>
         </label>
 
+        <label class="mrb-prog" title="控制变量 2：对齐激活干扰核数 (避免 3C 与 1C 混排)">
+          <span>核数</span>
+          <select v-model="focusCores">
+            <option value="ALL">全部核数</option>
+            <option value="1">仅 1C 对照</option>
+            <option value="2">仅 2C 对照</option>
+            <option value="3+">仅 3C+ 对照</option>
+          </select>
+        </label>
+
+        <button
+          v-if="!isControlledComparison"
+          type="button"
+          class="mca-xs-btn warn-chip"
+          title="当前混合了不同受测程序或不同干扰核数；点击自动对齐到覆盖最全的『同程序 + 同核数』对照组"
+          @click="alignControlledSlice"
+        >
+          ⚠ 含混排 · 一键对齐变量
+        </button>
+        <span v-else class="mrb-pill ok-chip" title="已固定同一受测程序与相同干扰核数，可横向对比各施压测试">
+          ✓ 已对齐控制变量
+        </span>
+
         <div v-if="scopedRows.length > 0" class="mrb-telemetry">
           <span v-if="primaryChannel" class="mrb-pill">
-            主导 <b class="danger">{{ primaryChannel.short }} {{ primaryChannel.maxHwmIf }}×</b>
+            最慢测试 <b class="danger">{{ primaryChannel.short }} {{ primaryChannel.maxHwmIf }}×</b>
           </span>
           <span v-if="waterfallModel" class="mrb-pill">
-            构成 <b>Solo {{ waterfallModel.soloPct }}% / 争用 {{ waterfallModel.contentionTotalPct }}%</b>
-          </span>
-          <span class="mrb-pill">
-            扩展 <b :class="coreScalingModel.regimeTone">{{ coreScalingModel.regimeLabel }}</b>
+            构成 <b>Solo {{ waterfallModel.soloPct }}% / 并发增量 {{ waterfallModel.contentionTotalPct }}%</b>
           </span>
           <span
             v-if="primaryChannel"
             class="mrb-pill rx-tip"
-            :title="`硬件隔离建议：${primaryChannel.mitigation}${secondaryChannel ? `\n次要通道：${secondaryChannel.short}` : ''}`"
+            :title="`排查与隔离参考：${primaryChannel.mitigation}${secondaryChannel ? `\n次高测试类型：${secondaryChannel.short}` : ''}`"
           >
-            隔离建议 ⓘ
+            排查参考 ⓘ
           </span>
         </div>
 
@@ -628,7 +718,7 @@ function downloadDrilledCsv() {
       </div>
 
       <template v-else>
-        <!-- ==================== 视角 1：最坏耗时四段瀑布分解 + 五大物理通道致慢排行 ==================== -->
+        <!-- ==================== 视角 1：最坏耗时四段瀑布分解 + 各类施压测试致慢对比 ==================== -->
         <div
           v-if="activeLayer === 'waterfall_channel' || isPinned('waterfall_channel')"
           class="mca-split-two"
@@ -698,11 +788,17 @@ function downloadDrilledCsv() {
             </svg>
           </div>
 
-          <!-- 右：各共享硬件干扰通道致慢强度排行 -->
+          <!-- 右：各类施压测试致慢对比（严格标注为测试负载名称，绝不虚构物理通道占用率或跨测试压力百分比） -->
           <div class="mca-panel">
             <div class="mp-head">
-              <strong>物理通道致慢排行</strong>
-              <span class="mp-sub">点击下钻明细 · 按 HWM× 排序</span>
+              <strong>各类施压测试致慢对比</strong>
+              <div class="mp-head-right">
+                <span class="mp-sub">注：标签仅代表测试负载名，非物理通道实际占用率</span>
+                <select v-model="rankSortBy" class="mp-sel-xs" title="排序口径">
+                  <option value="hwm">按峰值 HWM×</option>
+                  <option value="geo">按几何均值×</option>
+                </select>
+              </div>
             </div>
             <div class="ch-rank-list">
               <div
@@ -716,11 +812,11 @@ function downloadDrilledCsv() {
                   <div class="chr-title">
                     <i class="chr-dot" :style="{ background: ch.color }" />
                     <strong>{{ ch.label }}</strong>
-                    <span class="chr-cnt">N={{ ch.count }}</span>
+                    <span class="chr-cnt">N={{ ch.count }} · {{ ch.coresSetLabel }}</span>
                   </div>
                   <div class="chr-metrics mono">
                     <span>几何均值 {{ ch.geoIf.toFixed(2) }}×</span>
-                    <strong class="danger">峰值 {{ ch.maxHwmIf.toFixed(2) }}× (+{{ ch.maxNetMs.toFixed(2) }}ms)</strong>
+                    <strong class="danger">峰值 {{ ch.maxHwmIf.toFixed(2) }}× (+{{ ch.worstNetMs.toFixed(2) }}ms)</strong>
                   </div>
                 </div>
                 <div class="chr-bar-track">
@@ -741,8 +837,12 @@ function downloadDrilledCsv() {
                   />
                 </div>
                 <div class="chr-hw">
-                  <span>受争用硬件部件：{{ ch.hwUnit }}</span>
-                  <span v-if="ch.pressureSharePct > 0" class="chr-share">单通道压力权重 {{ ch.pressureSharePct }}%</span>
+                  <span v-if="ch.worstRow">
+                    峰值来源：{{ ch.worstRow.program_name }} · {{ ch.worstRow.active_cores }}C · 总工作集 {{ ch.worstRow.total_ws_kb }}KiB ({{ (ch.worstRow.total_ws_kb / Math.max(128, ch.worstRow.board_llc_kb || 1024)).toFixed(1) }}×LLC)
+                  </span>
+                  <span class="chr-share" :class="{ pmu: ch.pmuCount > 0 }">
+                    {{ ch.pmuCount > 0 ? `✓ 含 ${ch.pmuCount} 条 perf 计数` : '仅耗时观测 (未测 PMU)' }}
+                  </span>
                 </div>
               </div>
             </div>
@@ -787,13 +887,13 @@ function downloadDrilledCsv() {
             </div>
           </div>
 
-          <!-- 右：具体实验记录的 CPU 1 / CPU 2 / CPU 3 逐核干扰贡献分摊检视器 -->
+          <!-- 右：具体实验记录的 CPU 1 / CPU 2 / CPU 3 施压配置与单核对照拆解检视器 -->
           <div class="mca-panel">
             <div class="mp-head">
-              <strong>逐核贡献解耦 (CPU 1..N)</strong>
+              <strong>多核施压配置拆解 (CPU 1..N)</strong>
               <select v-model="selectedMultiRowUid" class="mp-sel">
                 <option v-for="cand in multiCoreCandidates" :key="cand.uid" :value="cand.uid">
-                  [{{ cand.hwm_if.toFixed(2) }}×] {{ cand.program_name }} · {{ cand.config_label.slice(0, 26) }}
+                  [{{ cand.hwm_if.toFixed(2) }}× · {{ cand.active_cores }}C] {{ cand.program_name }} · {{ cand.config_label.slice(0, 24) }}
                 </option>
               </select>
             </div>
@@ -820,7 +920,7 @@ function downloadDrilledCsv() {
                 </div>
               </div>
 
-              <!-- 逐核贡献堆叠比例条 -->
+              <!-- 逐核参数权重估算比例条（明确标明非硬件直接测量） -->
               <div class="pcb-stack-bar" v-if="inspectedCoreShares.length">
                 <div
                   v-for="cs in inspectedCoreShares"
@@ -830,9 +930,9 @@ function downloadDrilledCsv() {
                     width: `${Math.max(8, cs.share_pct)}%`,
                     background: familyMetaOf(cs.channel_family).color,
                   }"
-                  :title="`CPU ${cs.core_id}: ${cs.channel_cn} 贡献约 ${cs.share_pct}% (+${cs.est_delay_ms}ms)`"
+                  :title="`CPU ${cs.core_id}: ${cs.channel_cn} · ${cs.is_estimated ? '参数估算份额' : '1C实测'} ${cs.share_pct}% (≈ +${cs.est_delay_ms}ms)`"
                 >
-                  C{{ cs.core_id }} {{ cs.share_pct }}%
+                  C{{ cs.core_id }} {{ cs.is_estimated ? '估算' : '1C' }} {{ cs.share_pct }}%
                 </div>
               </div>
 
@@ -842,9 +942,14 @@ function downloadDrilledCsv() {
                     <span class="pci-cid">CPU {{ cs.core_id }}</span>
                     <strong>{{ cs.channel_cn }}</strong>
                     <code class="mono">{{ cs.primitive }} · {{ cs.working_set_kb }}KiB ({{ cs.ws_vs_llc_ratio }}×LLC) · 步长 {{ cs.stride_bytes }}B · {{ cs.duty_pct }}%</code>
-                    <span class="pci-est mono">贡献 <b>{{ cs.share_pct }}%</b> (≈ +{{ cs.est_delay_ms }}ms)</span>
+                    <span v-if="cs.measured_1c_net_ms != null" class="pci-ctrl mono" title="同程序单干扰核 (1C) 实测平均净延迟">
+                      同程序1C实测 +{{ cs.measured_1c_net_ms.toFixed(2) }}ms
+                    </span>
+                    <span class="pci-est mono">
+                      {{ cs.is_estimated ? '参数估算' : '1C实测' }} <b>{{ cs.share_pct }}%</b> (≈ +{{ cs.est_delay_ms }}ms)
+                    </span>
                   </div>
-                  <div class="pci-note">微架构机理：{{ cs.mechanism_note }}</div>
+                  <div class="pci-note">{{ cs.mechanism_note }} · <em>{{ cs.estimation_basis || (cs.is_estimated ? '参数权重估算（非硬件测量）' : '1C直接观测') }}</em></div>
                 </div>
               </div>
 
@@ -865,21 +970,21 @@ function downloadDrilledCsv() {
           </div>
         </div>
 
-        <!-- ==================== 视角 3：受测程序 × 共享通道 脆弱性归因热力矩阵 ==================== -->
+        <!-- ==================== 视角 3：受测程序 × 施压测试类型 致慢热力矩阵 ==================== -->
         <div
           v-if="activeLayer === 'vuln_matrix' || isPinned('vuln_matrix')"
           class="mca-panel"
         >
           <div class="mp-head">
-            <strong>程序 × 干扰通道 脆弱矩阵</strong>
-            <span class="mp-sub">HWM× / ΔT% · 点击单元格下钻</span>
+            <strong>受测程序 × 施压测试类型 致慢矩阵</strong>
+            <span class="mp-sub">HWM× / ΔT% · 列名为施压测试类型（点击单元格下钻）</span>
           </div>
           <div class="vm-table-wrap">
             <table class="vm-tbl">
               <thead>
                 <tr>
                   <th>受测程序 (CPU 0)</th>
-                  <th>★ 首要敏感瓶颈通道</th>
+                  <th>★ 最慢单类施压测试</th>
                   <th v-for="col in vulnerabilityMatrix.columns" :key="col.key" class="num">
                     {{ col.short }}
                   </th>
@@ -914,17 +1019,17 @@ function downloadDrilledCsv() {
         <div v-if="drillFilter" class="mca-drill-card">
           <div class="mdc-head">
             <div>
-              <strong>🔍 归因下钻明细：{{ drillFilter.label }}</strong>
+              <strong>🔍 测试分组下钻明细：{{ drillFilter.label }}</strong>
               <span class="mdc-cnt">匹配 {{ drilledRows.length }} 条实测记录</span>
             </div>
             <div class="mdc-actions">
               <button type="button" class="mca-xs-btn primary" @click="downloadDrilledCsv">
-                📥 一键提取此归因子集 CSV ({{ drilledRows.length }}条)
+                📥 一键提取此子集 CSV ({{ drilledRows.length }}条)
               </button>
               <button
                 type="button"
                 class="mca-xs-btn"
-                @click="emit('filter-category', { channelFamily: drillFilter.channelFamily, programName: drillFilter.programName })"
+                @click="emit('filter-category', { channelFamily: drillFilter.channelFamily, programName: drillFilter.programName, activeCores: drillFilter.activeCores })"
               >
                 在完整记录表中筛选查看 →
               </button>
@@ -983,6 +1088,12 @@ function downloadDrilledCsv() {
 .mrb-pill b.sub { color: #1e3a8a; }
 .mrb-pill b.linear { color: #166534; }
 .mrb-pill.rx-tip { background: #edf7f3; border-color: #9bd0bc; color: #165645; font-weight: 700; cursor: help; }
+.mrb-pill.ok-chip { background: #ecfdf5; border-color: #86efac; color: #166534; font-weight: 700; }
+.warn-chip { background: #fffbeb; border-color: #f59e0b; color: #92400e; font-weight: 700; }
+.mp-head-right { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mp-sel-xs { padding: 1px 5px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 11px; font-weight: 600; background: #f8fafc; color: #0f172a; }
+.chr-share.pmu { color: #166534; background: #ecfdf5; padding: 0 5px; border-radius: 3px; border: 1px solid #bbf7d0; }
+.pci-ctrl { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; padding: 1px 5px; border-radius: 3px; font-size: 10.8px; font-weight: 600; }
 .mp-sel { padding: 3px 7px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 11.5px; font-weight: 600; background: #fff; color: #0f172a; }
 .mca-btn-outline { background: #eef6f2; border: 1px solid var(--rvs-accent, #1e6f5c); color: var(--rvs-accent, #1e6f5c); padding: 3px 9px; border-radius: 3px; font-size: 11.2px; font-weight: 700; cursor: pointer; }
 .mca-btn-outline:hover { background: var(--rvs-accent, #1e6f5c); color: #fff; }

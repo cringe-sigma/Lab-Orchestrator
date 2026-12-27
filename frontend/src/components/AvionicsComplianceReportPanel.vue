@@ -103,13 +103,17 @@ const REQUIRED_5_CHANNELS: Array<{
 ]
 
 function resolveFamily(r: DataLedgerRow): string {
-  if (r.channel_family && r.channel_family !== 'IDLE_BASE') return r.channel_family
+  const llc = Math.max(128, r.board_llc_kb || 1024)
+  if (r.channel_family && r.channel_family !== 'IDLE_BASE') {
+    if (r.channel_family === 'LLC_CACHE' && r.total_ws_kb > llc) return 'CACHE_SPILL'
+    return r.channel_family
+  }
   const p = (r.dominant_channel || '').toLowerCase()
   if (p === 'hetero') return 'HETERO_MULTI'
   if (p === 'row_buffer') return 'DRAM_ROW'
   if (p === 'tlb') return 'MMU_TLB'
   if (p === 'bus_coherency') return 'BUS_COH'
-  if (p === 'cache' || p === 'asm_micro') return 'LLC_CACHE'
+  if (p === 'cache' || p === 'asm_micro') return r.total_ws_kb > llc ? 'CACHE_SPILL' : 'LLC_CACHE'
   if (p === 'idle') return 'IDLE_BASE'
   return 'MEM_BW'
 }
@@ -128,28 +132,43 @@ const targetBoardsHsi = computed<DataLedgerBoardCatalogItem[]>(() => {
 
 const primaryBoardHsi = computed<DataLedgerBoardCatalogItem | null>(() => targetBoardsHsi.value[0] || null)
 
-// ==================== 表 1：AC 20-193 干扰通道表征与缓解汇总 ====================
+// ==================== 表 1：AC 20-193 关联施压测试结果与硬件通道取证状态汇总 ====================
 const channelEvidenceTable = computed(() => {
   const rows = evidenceRows.value
   const list = REQUIRED_5_CHANNELS.map((ch) => {
-    // 统计直接主测该通道 + 异构组合中包含该通道核心的所有证据记录
-    const direct = rows.filter((r) => resolveFamily(r) === ch.key)
+    // 严格区分：施压测试名称仅提供关联耗时观测，需检查 has_pmu 判断是否有 Linux perf 硬件计数器直接佐证
+    const direct = rows.filter((r) => {
+      const fam = resolveFamily(r)
+      if (ch.key === 'LLC_CACHE') return fam === 'LLC_CACHE'
+      if (ch.key === 'MEM_BW') return fam === 'MEM_BW' || fam === 'CACHE_SPILL'
+      return fam === ch.key
+    })
+    const spillRelated =
+      ch.key === 'LLC_CACHE' ? rows.filter((r) => resolveFamily(r) === 'CACHE_SPILL') : []
     const viaHetero = rows.filter(
       (r) =>
         resolveFamily(r) === 'HETERO_MULTI' &&
-        (r.per_core_shares || []).some((cs) => cs.channel_family === ch.key),
+        (r.per_core_shares || []).some(
+          (cs) =>
+            cs.channel_family === ch.key ||
+            (ch.key === 'MEM_BW' && cs.channel_family === 'CACHE_SPILL'),
+        ),
     )
-    const combined = [...direct, ...viaHetero]
+    const combined = [...direct, ...spillRelated, ...viaHetero]
+    const pmuCount = combined.filter((r) => r.has_pmu).length
     if (!combined.length) {
       return {
         ...ch,
         covered: false,
+        pmuVerified: false,
+        pmuCount: 0,
         directCount: 0,
         totalCount: 0,
         meanIf: 1.0,
         p95If: 1.0,
         maxHwmIf: 1.0,
         maxNetMs: 0,
+        hwProofLabel: '✗ 尚未执行关联施压测试',
         severityClass: 'UNTESTED' as 'LOW' | 'MODERATE' | 'SEVERE' | 'UNTESTED',
         severityLabel: '⚠ 尚未覆盖实测',
       }
@@ -157,21 +176,36 @@ const channelEvidenceTable = computed(() => {
     const basePool = direct.length > 0 ? direct : combined
     const meanIf = basePool.reduce((a, b) => a + b.if_trim, 0) / basePool.length
     const p95If = Math.max(...basePool.map((x) => x.p95_if))
-    const maxHwmIf = Math.max(...combined.map((x) => x.hwm_if))
-    const maxNetMs = Math.max(...combined.map((x) => x.net_delay_ms))
+    let worstRow = combined[0]
+    for (const x of combined) {
+      if (x.hwm_if > worstRow.hwm_if) worstRow = x
+    }
+    const maxHwmIf = worstRow.hwm_if
+    const maxNetMs = worstRow.net_delay_ms
     const sev: 'LOW' | 'MODERATE' | 'SEVERE' =
       maxHwmIf >= 2.0 ? 'SEVERE' : maxHwmIf >= 1.35 ? 'MODERATE' : 'LOW'
     const sevLbl =
-      sev === 'SEVERE' ? '高敏强干扰 (强制硬件/OS隔离)' : sev === 'MODERATE' ? '中度耦合 (需配额或安全裕度覆盖)' : '低度影响 (裕度内可控)'
+      sev === 'SEVERE'
+        ? '关联施压致慢显著 (建议隔离或核实 PMU)'
+        : sev === 'MODERATE'
+          ? '中度耗时增长 (需配额或裕度覆盖)'
+          : '低度耗时影响 (裕度内可控)'
+    const hwProofLabel =
+      pmuCount > 0
+        ? `✓ 含 ${pmuCount} 条 perf 硬件计数佐证`
+        : '⚠ 仅施压测试名耗时观测 (无 perf 硬件通道证据)'
     return {
       ...ch,
       covered: true,
+      pmuVerified: pmuCount > 0,
+      pmuCount,
       directCount: direct.length,
       totalCount: combined.length,
       meanIf: Number(meanIf.toFixed(3)),
       p95If: Number(p95If.toFixed(3)),
       maxHwmIf: Number(maxHwmIf.toFixed(3)),
       maxNetMs: Number(maxNetMs.toFixed(3)),
+      hwProofLabel,
       severityClass: sev,
       severityLabel: sevLbl,
     }
@@ -238,6 +272,7 @@ const complianceObjectives = computed(() => {
   const b = primaryBoardHsi.value
   const chs = channelEvidenceTable.value.channels
   const coveredChCnt = chs.filter((c) => c.covered).length
+  const pmuCoveredChCnt = chs.filter((c) => c.pmuVerified).length
   const hetCnt = channelEvidenceTable.value.heteroSummary.count
   const wcetRows = softwareWcetTable.value
   const failedBudgetCnt = wcetRows.filter((w) => !w.compliant).length
@@ -298,23 +333,24 @@ const complianceObjectives = computed(() => {
     {
       id: 'OBJ-04',
       stdRef: 'AC 20-193 MCP_Resource_2',
-      title: '五大物理共享存储干扰通道实验覆盖完备性核查',
-      status: coveredChCnt === 5 ? 'PASS' : coveredChCnt >= 3 ? 'CONDITIONAL' : 'ACTION_REQ',
-      statusLabel:
-        coveredChCnt === 5
-          ? '✓ 5/5 全通道覆盖'
+      title: '五大共享硬件通道关联施压测试与 PMU 硬件计数器取证核查',
+      status:
+        coveredChCnt === 5 && pmuCoveredChCnt === 5
+          ? 'PASS'
           : coveredChCnt >= 3
-            ? `⚠ 已覆盖 ${coveredChCnt}/5 通道`
-            : `✗ 仅覆盖 ${coveredChCnt}/5 通道`,
-      evidenceSummary: `五大物理干扰通道已实测覆盖 ${coveredChCnt}/5 项；跨通道异构组合测试记录 ${hetCnt} 条。${
-        coveredChCnt < 5
-          ? '未覆盖通道：' + chs.filter((c) => !c.covered).map((c) => c.acId + ' ' + c.name.split(' ')[0]).join('、')
-          : '全部片上与片外共享存储通道均具备定量压测数据。'
-      }`,
+            ? 'CONDITIONAL'
+            : 'ACTION_REQ',
+      statusLabel:
+        coveredChCnt === 5 && pmuCoveredChCnt === 5
+          ? '✓ 5/5 施压+PMU 完备'
+          : coveredChCnt >= 3
+            ? `⚠ 施压 ${coveredChCnt}/5 · PMU ${pmuCoveredChCnt}/5`
+            : `✗ 仅施压 ${coveredChCnt}/5`,
+      evidenceSummary: `关联施压测试已覆盖 ${coveredChCnt}/5 类，其中具备 Linux perf 硬件计数器直接佐证的通道为 ${pmuCoveredChCnt}/5 类；混合施压记录 ${hetCnt} 条。注意：施压测试名称（如主存带宽、共享缓存）仅代表测试负载配置，不等同于硬件物理通道实际占用率。`,
       closingAction:
-        coveredChCnt === 5
-          ? '通道覆盖满足 AC 20-193 §6.3 识别要求。'
-          : '建议前往「批量干扰测试」运行一次正交通道套件补齐未覆盖通道证据。',
+        coveredChCnt === 5 && pmuCoveredChCnt === 5
+          ? '施压测试与硬件事件计数器佐证均完备。'
+          : '建议在「多核干扰实验台」勾选「☑ PMU」补充 perf 硬件事件采样，验证各施压测试对应的实际硬件缺失事件增量。',
     },
     {
       id: 'OBJ-05',
@@ -445,13 +481,15 @@ function buildMarkdownReport(): string {
       (o) => `| **${o.id}** | ${o.stdRef} | ${o.title} | **${o.statusLabel}** | ${o.evidenceSummary} | ${o.closingAction} |`,
     ),
     ``,
-    `## 2. 多核干扰通道识别、定量限界与架构缓解矩阵 (AC 20-193 MCP_Resource_2 & MCP_Interference_1/2)`,
+    `## 2. 候选共享硬件通道、关联施压测试耗时与 PMU 硬件取证状态 (AC 20-193 MCP_Resource_2 & MCP_Interference_1/2)`,
     ``,
-    `| 通道编号 | 干扰通道名称 | DO-254 共享硬件部件 | 证据条数 | 平均 IF | P95 IF | 实测最坏 HWM IF | 最大净延迟 +ΔT | 严重度与适航缓解要求 |`,
-    `| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |`,
+    `> **取证口径说明**：\`cache\`、\`memory\`、\`row_buffer\`、\`tlb\` 等标签仅代表**施压测试程序名称**，不直接代表物理硬件通道占用率；物理通道核实状态以实板 \`Linux perf\` 硬件性能计数器列为准。`,
+    ``,
+    `| 通道编号 | AC 20-193 候选硬件通道 | DO-254 共享硬件部件 | 关联测试数 (硬件取证状态) | 平均 IF | P95 IF | 最坏 HWM IF | 对应 +ΔT | 评估结论与架构隔离参考 |`,
+    `| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |`,
     ...channelEvidenceTable.value.channels.map(
       (c) =>
-        `| **${c.acId}** | ${c.name} | ${c.do254Unit} | ${c.totalCount} | ${c.covered ? c.meanIf + '×' : '—'} | ${c.covered ? c.p95If + '×' : '—'} | **${c.covered ? c.maxHwmIf + '×' : '未测'}** | ${c.covered ? '+' + c.maxNetMs + ' ms' : '—'} | ${c.severityLabel}：${c.mitigationRule} |`,
+        `| **${c.acId}** | ${c.name} | ${c.do254Unit} | ${c.totalCount} (${c.hwProofLabel}) | ${c.covered ? c.meanIf + '×' : '—'} | ${c.covered ? c.p95If + '×' : '—'} | **${c.covered ? c.maxHwmIf + '×' : '未测'}** | ${c.covered ? '+' + c.maxNetMs + ' ms' : '—'} | ${c.severityLabel}：${c.mitigationRule} |`,
     ),
     ``,
     `## 3. 机载软件功能多核 WCET 审定包络与分区时间窗裕度核算表 (DO-178C §6.3.4.f)`,
@@ -625,9 +663,9 @@ function openPrintableHtmlReport() {
     </tbody>
   </table>
 
-  <h2>2. 多核共享硬件干扰通道表征与缓解要求 (AC 20-193 MCP_Resource_2 & MCP_Interference_1/2)</h2>
+  <h2>2. 候选共享硬件通道、关联施压测试结果与硬件取证状态 (AC 20-193)</h2>
   <table>
-    <thead><tr><th>通道ID</th><th>干扰通道</th><th>DO-254 硬件单元</th><th class="num">样本数</th><th class="num">平均 IF</th><th class="num">最坏 HWM IF</th><th class="num">最大 +ΔT</th><th>严重度与架构隔离要求</th></tr></thead>
+    <thead><tr><th>通道ID</th><th>候选硬件通道</th><th>DO-254 硬件单元</th><th>关联测试与硬件取证状态</th><th class="num">平均 IF</th><th class="num">最坏 HWM IF</th><th class="num">对应 +ΔT</th><th>评估结论与架构隔离参考</th></tr></thead>
     <tbody>
       ${channelEvidenceTable.value.channels
         .map(
@@ -635,7 +673,7 @@ function openPrintableHtmlReport() {
         <td><b>${escHtml(c.acId)}</b></td>
         <td>${escHtml(c.name)}</td>
         <td>${escHtml(c.do254Unit)}</td>
-        <td class="num">${c.totalCount}</td>
+        <td>${c.totalCount} 条 · ${escHtml(c.hwProofLabel)}</td>
         <td class="num">${c.covered ? c.meanIf + '×' : '—'}</td>
         <td class="num ${c.severityClass === 'SEVERE' ? 'fail' : ''}">${c.covered ? c.maxHwmIf + '×' : '未测'}</td>
         <td class="num">${c.covered ? '+' + c.maxNetMs + 'ms' : '—'}</td>
@@ -854,21 +892,21 @@ async function copyMarkdownToClipboard() {
       </div>
     </div>
 
-    <!-- Section 2: AC 20-193 五大干扰通道表征与缓解 -->
+    <!-- Section 2: AC 20-193 候选硬件通道与关联施压测试/PMU取证状态 -->
     <div v-else-if="activeSecTab === 'channels'" class="avn-panel">
       <div class="avn-tbl-wrap">
         <table class="avn-tbl">
           <thead>
             <tr>
               <th>通道 ID</th>
-              <th>AC 20-193 干扰通道名称</th>
-              <th>DO-254 受争用共享硬件结构</th>
-              <th class="num">证据条数</th>
+              <th>AC 20-193 候选硬件通道</th>
+              <th>DO-254 硬件结构</th>
+              <th>关联施压测试与硬件取证状态</th>
               <th class="num">平均 IF</th>
               <th class="num">P95 IF</th>
               <th class="num">最坏 HWM IF</th>
-              <th class="num">最大 +ΔT</th>
-              <th>干扰严重度与架构隔离处方</th>
+              <th class="num">对应 +ΔT</th>
+              <th>评估结论与架构隔离参考</th>
             </tr>
           </thead>
           <tbody>
@@ -876,7 +914,10 @@ async function copyMarkdownToClipboard() {
               <td class="mono"><strong>{{ ch.acId }}</strong></td>
               <td><strong>{{ ch.name }}</strong></td>
               <td>{{ ch.do254Unit }}</td>
-              <td class="num mono">{{ ch.totalCount }} (直测 {{ ch.directCount }})</td>
+              <td>
+                <div class="mono">关联 {{ ch.totalCount }} 条 (同构 {{ ch.directCount }})</div>
+                <small :class="ch.pmuVerified ? 'txt-ok' : 'muted'">{{ ch.hwProofLabel }}</small>
+              </td>
               <td class="num mono">{{ ch.covered ? `${ch.meanIf}×` : '—' }}</td>
               <td class="num mono">{{ ch.covered ? `${ch.p95If}×` : '—' }}</td>
               <td class="num mono" :class="{ 'txt-err': ch.severityClass === 'SEVERE' }">

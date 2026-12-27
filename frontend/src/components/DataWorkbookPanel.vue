@@ -145,17 +145,17 @@ const exportScope = ref<'filtered' | 'starred' | 'selected' | 'pivot'>('filtered
 const exportFormat = ref<'csv' | 'latex' | 'markdown' | 'python' | 'json'>('latex')
 
 const channelLabels: Record<string, string> = {
-  hetero: '多核异构组合',
-  cache: '共享缓存写入干扰',
-  memory: '主存连续带宽干扰',
-  row_buffer: 'DRAM 跨行访问冲突',
-  tlb: 'TLB 跨页表访问',
-  ss_ptr_chase: '随机链表指针访存',
-  bus_coherency: '多核原子锁总线争用',
-  tim_duty_mixer: '占空比可调混合访存',
-  asm_micro: '缓存行强制刷回 (ARM64)',
-  custom_c: '自定义 C 干扰程序',
-  idle: '无后台干扰',
+  hetero: '多类型混合施压测试',
+  cache: '共享缓存写入测试',
+  memory: '主存连续流测试',
+  row_buffer: '跨行步长访存测试',
+  tlb: '跨页步长访存测试',
+  ss_ptr_chase: '随机指针链测试',
+  bus_coherency: '原子锁争用测试',
+  tim_duty_mixer: '占空比混合访存测试',
+  asm_micro: '缓存行刷回测试 (ARM64)',
+  custom_c: '自定义 C 施压程序',
+  idle: '无后台干扰基线',
 }
 
 function sourceKindLabel(kind: string): string {
@@ -226,25 +226,30 @@ onMounted(() => {
 const allRows = computed<DataLedgerRow[]>(() => [...importedRows.value, ...serverRows.value])
 
 function resolveRowChannelFamily(r: DataLedgerRow): string {
-  if (r.channel_family && r.channel_family !== 'IDLE_BASE') return r.channel_family
+  const llc = Math.max(128, r.board_llc_kb || 1024)
+  if (r.channel_family && r.channel_family !== 'IDLE_BASE') {
+    if (r.channel_family === 'LLC_CACHE' && r.total_ws_kb > llc) return 'CACHE_SPILL'
+    return r.channel_family
+  }
   const p = (r.dominant_channel || '').toLowerCase()
   if (p === 'hetero') return 'HETERO_MULTI'
   if (p === 'row_buffer') return 'DRAM_ROW'
   if (p === 'tlb') return 'MMU_TLB'
   if (p === 'bus_coherency') return 'BUS_COH'
-  if (p === 'cache' || p === 'asm_micro') return 'LLC_CACHE'
+  if (p === 'cache' || p === 'asm_micro') return r.total_ws_kb > llc ? 'CACHE_SPILL' : 'LLC_CACHE'
   if (p === 'idle') return 'IDLE_BASE'
   return 'MEM_BW'
 }
 
 const CHANNEL_FAMILY_PILLS: Array<{ key: string; label: string }> = [
-  { key: 'ALL', label: '全部干扰通道' },
-  { key: 'DRAM_ROW', label: 'DRAM 行缓冲' },
-  { key: 'MMU_TLB', label: 'MMU/TLB 页表' },
-  { key: 'LLC_CACHE', label: 'Shared LLC 缓存' },
-  { key: 'MEM_BW', label: '主存带宽队列' },
-  { key: 'BUS_COH', label: '一致性总线' },
-  { key: 'HETERO_MULTI', label: '多核异构组合' },
+  { key: 'ALL', label: '全部施压测试类型' },
+  { key: 'LLC_CACHE', label: '缓存写入测试(≤LLC)' },
+  { key: 'CACHE_SPILL', label: '缓存溢出测试(>LLC)' },
+  { key: 'MEM_BW', label: '主存连续流测试' },
+  { key: 'DRAM_ROW', label: '跨行步长测试' },
+  { key: 'MMU_TLB', label: '跨页步长测试' },
+  { key: 'BUS_COH', label: '原子锁争用测试' },
+  { key: 'HETERO_MULTI', label: '多类型混合测试' },
 ]
 
 const channelFamilyCounts = computed(() => {
@@ -1165,7 +1170,7 @@ function downloadExportFile() {
           图表<small v-if="chartBasketUids.length" class="rwr-badge">{{ chartBasketUids.length }}</small>
         </button>
         <button type="button" :class="{ active: wbView === 'attribution' }" @click="switchWbView('attribution')">
-          归因
+          测试对比
         </button>
         <button type="button" :class="{ active: wbView === 'grid' }" @click="switchWbView('grid')">
           数据表<small class="rwr-cnt">{{ filteredRows.length }}</small>
@@ -2167,9 +2172,9 @@ function downloadExportFile() {
           </div>
 
           <div v-if="detailRow.per_core_shares?.length" class="insp-core-shares">
-            <strong>逐核干扰归因分摊：</strong>
+            <strong>多核施压参数拆解（注：多核百分比为参数权重估算，非硬件通道测量）：</strong>
             <div v-for="cs in detailRow.per_core_shares" :key="cs.core_id" class="ics-line">
-              <code>CPU {{ cs.core_id }}</code> {{ cs.channel_cn }} ({{ cs.working_set_kb }}KiB / {{ cs.stride_bytes }}B) → 贡献 <b>{{ cs.share_pct }}%</b> (≈ +{{ cs.est_delay_ms }}ms) · {{ cs.mechanism_note }}
+              <code>CPU {{ cs.core_id }}</code> {{ cs.channel_cn }} ({{ cs.working_set_kb }}KiB / {{ cs.stride_bytes }}B) → {{ cs.is_estimated ? '参数估算' : '1C实测' }} <b>{{ cs.share_pct }}%</b> (≈ +{{ cs.est_delay_ms }}ms) · {{ cs.mechanism_note }}
             </div>
           </div>
         </div>

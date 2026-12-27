@@ -27,57 +27,65 @@ class BatchCurateRequest(BaseModel):
 
 CHANNEL_FAMILY_META: dict[str, dict[str, str]] = {
     "LLC_CACHE": {
-        "label": "共享缓存驱逐与写回 (Shared LLC)",
-        "short": "Shared LLC 缓存",
-        "hw_unit": "Shared L2/L3 Cache · MSHR & 写回队列 (WBQ)",
-        "ac20193_id": "CH-LLC",
+        "label": "缓存写入测试 (WS≤LLC 缓存内工作集)",
+        "short": "缓存写入测试(≤LLC)",
+        "hw_unit": "测试配置名 · 预设目标: 共享缓存内工作集（非硬件通道占用率实测）",
+        "ac20193_id": "TEST-CACHE-IN",
+    },
+    "CACHE_SPILL": {
+        "label": "缓存溢出写入测试 (WS>LLC 超缓存工作集)",
+        "short": "缓存溢出测试(>LLC)",
+        "hw_unit": "测试配置名 · 总工作集超出板载 LLC 容量（同时触发缓存替换与主存访存）",
+        "ac20193_id": "TEST-CACHE-SPILL",
     },
     "DRAM_ROW": {
-        "label": "DRAM 存储体行缓冲冲突 (Row-Buffer)",
-        "short": "DRAM 行缓冲",
-        "hw_unit": "DRAM Bank Sense-Amp 行缓冲器 (ACT/PRE 冲突)",
-        "ac20193_id": "CH-DRAM-RB",
+        "label": "跨行步长访存测试 (Row-Stride 测试名)",
+        "short": "跨行步长测试",
+        "hw_unit": "测试配置名 · 大步长跨行访存负载（非 DRAM 行缓冲硬件占用率实测）",
+        "ac20193_id": "TEST-ROW-STRIDE",
     },
     "MMU_TLB": {
-        "label": "共享 TLB 与硬件页表遍历 (MMU/PTW)",
-        "short": "MMU/TLB 页表",
-        "hw_unit": "Shared L2 Unified TLB · 硬件页表遍历器 (PTW)",
-        "ac20193_id": "CH-MMU-TLB",
+        "label": "跨页步长访存测试 (Page-Stride 测试名)",
+        "short": "跨页步长测试",
+        "hw_unit": "测试配置名 · 4KiB 跨页步长负载（需勾选 perf dTLB 计数核实页表缺失）",
+        "ac20193_id": "TEST-PAGE-STRIDE",
     },
     "MEM_BW": {
-        "label": "主存控制器带宽队列饱和 (MC Bandwidth)",
-        "short": "主存带宽队列",
-        "hw_unit": "Memory Controller 读写调度队列 & 数据总线",
-        "ac20193_id": "CH-MC-BW",
+        "label": "主存连续流测试 (Memory-Stream 测试名)",
+        "short": "主存连续流测试",
+        "hw_unit": "测试配置名 · 大工作集连续流读写负载（非主存控制器带宽占用率实测）",
+        "ac20193_id": "TEST-MEM-STREAM",
     },
     "BUS_COH": {
-        "label": "片上一致性嗅探与原子总线 (Coherency Bus)",
-        "short": "一致性嗅探总线",
-        "hw_unit": "DSU / CCI / ACE 缓存一致性互连与独占监视器",
-        "ac20193_id": "CH-COH-BUS",
+        "label": "原子锁争用测试 (Atomic-Lock 测试名)",
+        "short": "原子锁争用测试",
+        "hw_unit": "测试配置名 · 跨核共享缓存行原子读改写负载（非互连总线占用率实测）",
+        "ac20193_id": "TEST-ATOMIC-LOCK",
     },
     "HETERO_MULTI": {
-        "label": "多通道异构耦合组合 (Cross-Channel)",
-        "short": "多通道异构耦合",
-        "hw_unit": "LLC + TLB + DRAM 跨层级联耦合路径",
-        "ac20193_id": "CH-HETERO",
+        "label": "多类型混合施压测试 (Hetero-Mix 测试名)",
+        "short": "多类型混合测试",
+        "hw_unit": "测试配置名 · 多核并发运行不同施压测试程序（组合耗时观测）",
+        "ac20193_id": "TEST-HETERO-MIX",
     },
     "IDLE_BASE": {
-        "label": "无后台干扰基线 (Isolated)",
+        "label": "无后台干扰基线 (0 干扰核对照)",
         "short": "无干扰基线",
-        "hw_unit": "核心隔离运行",
-        "ac20193_id": "CH-NONE",
+        "hw_unit": "0 后台干扰核对照运行",
+        "ac20193_id": "TEST-IDLE",
     },
 }
 
 
-def classify_primitive_channel_family(prim: str) -> str:
+def classify_primitive_channel_family(prim: str, ws_kb: int = 0, llc_kb: int = 0) -> str:
     p = (prim or "").strip().lower()
     if p in ("idle", ""):
         return "IDLE_BASE"
     if p == "hetero":
         return "HETERO_MULTI"
     if p in ("cache", "asm_micro"):
+        if llc_kb > 0 and ws_kb > llc_kb:
+            return "CACHE_SPILL"
         return "LLC_CACHE"
     if p == "row_buffer":
         return "DRAM_ROW"
@@ -100,15 +108,23 @@ def _dominant_channel(interferers: list[dict[str, Any]]) -> str:
     return next(iter(prims))
 
 
-def _dominant_channel_family(interferers: list[dict[str, Any]], dom_channel: str) -> str:
+def _dominant_channel_family(
+    interferers: list[dict[str, Any]],
+    dom_channel: str,
+    llc_kb: int = 1024,
+) -> str:
     active = [c for c in (interferers or []) if c.get("enabled")]
     if not active:
         return "IDLE_BASE"
-    fams = {classify_primitive_channel_family(str(c.get("primitive", "cache"))) for c in active}
-    fams.discard("IDLE_BASE")
-    if len(fams) >= 2 or dom_channel == "hetero":
+    base_fams = {classify_primitive_channel_family(str(c.get("primitive", "cache"))) for c in active}
+    base_fams.discard("IDLE_BASE")
+    if len(base_fams) >= 2 or dom_channel == "hetero":
         return "HETERO_MULTI"
-    return next(iter(fams)) if fams else classify_primitive_channel_family(dom_channel)
+    fam = next(iter(base_fams)) if base_fams else classify_primitive_channel_family(dom_channel)
+    eff_llc = max(128, int(llc_kb or 1024))
+    if fam == "LLC_CACHE" and _total_ws_kb(active) > eff_llc:
+        return "CACHE_SPILL"
+    return fam
 
 
 def _total_ws_kb(interferers: list[dict[str, Any]]) -> int:
@@ -121,20 +137,16 @@ def _total_ws_kb(interferers: list[dict[str, Any]]) -> int:
 
 def _core_mechanism_note(prim: str, ws_kb: int, llc_kb: int, stride_b: int, mode: str) -> str:
     ratio = ws_kb / max(64.0, float(llc_kb or 1024))
-    fam = classify_primitive_channel_family(prim)
-    wr_txt = "脏行写回 (Write/RMW)" if mode in ("write", "rmw", "read_write") else "读请求争用"
-    if fam == "DRAM_ROW":
-        return f"跨步 {stride_b}B 击穿同 Bank 行缓冲 ({wr_txt}，WS={ratio:.1f}×LLC)"
-    if fam == "MMU_TLB":
-        pages = max(1, (ws_kb * 1024) // max(4096, stride_b))
-        return f"跨步 {stride_b}B 覆盖约 {pages} 页触发 L2 TLB 缺失与硬件 PTW"
-    if fam == "BUS_COH":
-        return "跨核缓存行所有权乒乓迁移 (RFO / DSU Snoop 阻塞)"
-    if fam == "MEM_BW":
-        return f"工作集 {ws_kb}KiB ({ratio:.1f}×LLC) 穿透末级缓存压满 MC 队列 ({wr_txt})"
-    if ratio >= 1.5:
-        return f"工作集 {ws_kb}KiB ({ratio:.1f}×LLC) 溢出末级缓存并伴随 {wr_txt}"
-    return f"工作集 {ws_kb}KiB ({ratio:.2f}×LLC) 驻留争用共享缓存组相联路 ({wr_txt})"
+    mode_cn_map = {
+        "write": "连续写",
+        "rmw": "读改写",
+        "read_write": "读写混合",
+        "read": "只读",
+        "random": "随机访存",
+    }
+    mode_cn = mode_cn_map.get(mode, mode)
+    ws_tag = f"{ws_kb}KiB ({ratio:.2f}×LLC{', 超出LLC' if ratio > 1.0 else ', LLC内'})"
+    return f"施压参数: {prim} · 工作集 {ws_tag} · 步长 {stride_b}B · {mode_cn}"
 
 
 def _compute_per_core_shares(
@@ -144,8 +156,9 @@ def _compute_per_core_shares(
     board_id: int,
     program_name: str,
     single_anchors: dict[tuple[int, str, str], float],
+    exact_1c_controls: dict[tuple[int, str, str], float] | None = None,
 ) -> list[dict[str, Any]]:
-    """结合实测单通道锚点与体系结构参数（WS/LLC、步长、读写脏行权重、占空比）解耦逐核干扰贡献度"""
+    """对多核施压配置做逐核参数整理；多核下的分摊比例严格标注为『参数权重估算（非硬件通道直接测量）』，并附带同程序 1C 实测对照值"""
     active = [c for c in (interferers or []) if c.get("enabled")]
     if not active:
         return []
@@ -167,6 +180,7 @@ def _compute_per_core_shares(
     raw_weights: list[float] = []
     parsed_items: list[dict[str, Any]] = []
     eff_llc = max(128, int(llc_kb or 1024))
+    is_multi = len(active) > 1
 
     for idx, c in enumerate(active):
         cid = int(c.get("core_id") if c.get("core_id") is not None else (idx + 1))
@@ -175,12 +189,14 @@ def _compute_per_core_shares(
         stride_b = max(1, int(c.get("stride_bytes") or 64))
         mode = str(c.get("access_mode") or "write")
         duty = max(5, min(100, int(c.get("duty_pct") or 100)))
-        fam = classify_primitive_channel_family(prim)
+        fam = classify_primitive_channel_family(prim, ws_kb=ws_kb, llc_kb=eff_llc)
         ws_ratio = round(ws_kb / float(eff_llc), 2)
 
-        # 若当前板卡+程序存在同原语实测净延迟锚点，优先以此校准通道基础敏感度
+        ctrl_1c = (exact_1c_controls or {}).get((board_id, program_name, prim))
         anchor_net = single_anchors.get((board_id, program_name, prim))
-        if anchor_net is not None and anchor_net > 0.02:
+        if ctrl_1c is not None and ctrl_1c > 0.02:
+            w = ctrl_1c
+        elif anchor_net is not None and anchor_net > 0.02:
             w = anchor_net
         else:
             w = base_prim_w.get(prim, 1.0)
@@ -193,6 +209,13 @@ def _compute_per_core_shares(
         score = max(0.05, w * ws_factor * mode_factor * stride_factor * duty_factor)
         raw_weights.append(score)
         fmeta = CHANNEL_FAMILY_META.get(fam, CHANNEL_FAMILY_META["LLC_CACHE"])
+        if not is_multi:
+            basis = "单干扰核实测净增量 (1C 直接观测)"
+        elif ctrl_1c is not None:
+            basis = "同程序1C实测对照 + 参数权重估算（非硬件测量）"
+        else:
+            basis = "配置参数权重估算（非硬件通道直接测量）"
+
         parsed_items.append(
             {
                 "core_id": cid,
@@ -206,6 +229,9 @@ def _compute_per_core_shares(
                 "access_mode": mode,
                 "duty_pct": duty,
                 "mechanism_note": _core_mechanism_note(prim, ws_kb, eff_llc, stride_b, mode),
+                "measured_1c_net_ms": round(ctrl_1c, 3) if ctrl_1c is not None else None,
+                "is_estimated": is_multi,
+                "estimation_basis": basis,
             }
         )
 
@@ -314,7 +340,7 @@ def _build_reference_ledger_rows(board_id: int = 1, board_name: str = "Pi4-Corte
                     "compile_flags": "-O2",
                     "config_label": clabel,
                     "dominant_channel": dom_ch,
-                    "channel_family": _dominant_channel_family(cores, dom_ch),
+                    "channel_family": _dominant_channel_family(cores, dom_ch, 1024),
                     "active_cores": sum(1 for c in cores if c.get("enabled")),
                     "total_ws_kb": _total_ws_kb(cores),
                     "core_summary": summarize_batch_config_cores(cores),
@@ -702,7 +728,7 @@ async def query_unified_data_ledger(
                     "compile_flags": str(victim.get("compile_flags") or "-O2"),
                     "config_label": r.name,
                     "dominant_channel": dom_ch,
-                    "channel_family": _dominant_channel_family(cores, dom_ch),
+                    "channel_family": _dominant_channel_family(cores, dom_ch, b_llc),
                     "active_cores": sum(1 for c in cores if c.get("enabled")),
                     "total_ws_kb": _total_ws_kb(cores),
                     "core_summary": summarize_batch_config_cores(cores),
@@ -788,7 +814,7 @@ async def query_unified_data_ledger(
                         "compile_flags": str(cell.get("compile_flags") or "-O2"),
                         "config_label": str(cell.get("cfg_label") or f"配置 #{cidx + 1}"),
                         "dominant_channel": dom_ch,
-                        "channel_family": _dominant_channel_family(cores, dom_ch),
+                        "channel_family": _dominant_channel_family(cores, dom_ch, b_llc),
                         "active_cores": int(cell.get("active_cores") or sum(1 for c in cores if c.get("enabled"))),
                         "total_ws_kb": _total_ws_kb(cores),
                         "core_summary": cm.get("summary") or summarize_batch_config_cores(cores),
@@ -875,7 +901,7 @@ async def query_unified_data_ledger(
                         "compile_flags": "-O2",
                         "config_label": f"Top#{s_idx + 1} {sc.get('label', '')}".strip(),
                         "dominant_channel": dom_ch,
-                        "channel_family": _dominant_channel_family(cores, dom_ch),
+                        "channel_family": _dominant_channel_family(cores, dom_ch, b_llc),
                         "active_cores": int(sc.get("active_cores") or sum(1 for c in cores if c.get("enabled"))),
                         "total_ws_kb": _total_ws_kb(cores),
                         "core_summary": summarize_batch_config_cores(cores),
@@ -914,23 +940,32 @@ async def query_unified_data_ledger(
     if include_reference:
         raw_rows.extend(_build_reference_ledger_rows(default_bid, default_bname))
 
-    # 收集单通道实测锚点 (board_id, program_name, primitive) -> 单核平均净延迟贡献，用于异构多核归因校准
+    # 收集同程序单施压类型实测锚点与精确 1C 单核对照实测值
     single_prim_buckets: dict[tuple[int, str, str], list[float]] = {}
+    exact_1c_buckets: dict[tuple[int, str, str], list[float]] = {}
     for rr in raw_rows:
         dom = str(rr.get("dominant_channel") or "")
         ac = int(rr.get("active_cores") or 0)
         if dom not in ("", "idle", "hetero") and ac >= 1:
-            per_core_net = float(rr.get("net_delay_ms") or 0.0) / max(1, ac)
+            raw_net = float(rr.get("net_delay_ms") or 0.0)
+            per_core_net = raw_net / max(1, ac)
+            key = (int(rr.get("board_id") or 1), str(rr.get("program_name") or ""), dom)
             if per_core_net > 0:
-                key = (int(rr.get("board_id") or 1), str(rr.get("program_name") or ""), dom)
                 single_prim_buckets.setdefault(key, []).append(per_core_net)
+            if ac == 1 and raw_net >= 0:
+                exact_1c_buckets.setdefault(key, []).append(raw_net)
     single_prim_anchors = {
         k: sum(vals) / len(vals)
         for k, vals in single_prim_buckets.items()
         if vals
     }
+    exact_1c_controls = {
+        k: sum(vals) / len(vals)
+        for k, vals in exact_1c_buckets.items()
+        if vals
+    }
 
-    # 合并持久化整理标签、批注与逐核归因分摊
+    # 合并持久化整理标签、批注与逐核参数拆解
     groups_set: set[str] = set()
     programs_set: set[str] = set()
     channels_set: set[str] = set()
@@ -949,6 +984,7 @@ async def query_unified_data_ledger(
             board_id=int(row.get("board_id") or 1),
             program_name=str(row.get("program_name") or ""),
             single_anchors=single_prim_anchors,
+            exact_1c_controls=exact_1c_controls,
         )
         row_out = {
             **row,

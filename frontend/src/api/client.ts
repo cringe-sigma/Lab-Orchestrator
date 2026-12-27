@@ -1473,6 +1473,9 @@ export interface DataLedgerPerCoreShare {
   access_mode: string
   duty_pct: number
   mechanism_note: string
+  measured_1c_net_ms?: number | null
+  is_estimated?: boolean
+  estimation_basis?: string
   share_pct: number
   est_delay_ms: number
 }
@@ -1559,7 +1562,7 @@ export interface DataLedgerRow {
   compile_flags?: string
   config_label: string
   dominant_channel: string
-  channel_family?: 'LLC_CACHE' | 'DRAM_ROW' | 'MMU_TLB' | 'MEM_BW' | 'BUS_COH' | 'HETERO_MULTI' | 'IDLE_BASE' | string
+  channel_family?: 'LLC_CACHE' | 'CACHE_SPILL' | 'DRAM_ROW' | 'MMU_TLB' | 'MEM_BW' | 'BUS_COH' | 'HETERO_MULTI' | 'IDLE_BASE' | string
   active_cores: number
   total_ws_kb: number
   core_summary: string
@@ -1966,6 +1969,7 @@ export interface MulticoreTimingProfile {
         label: string
       }>
     }>
+    active_bg_cores?: number
     bus_load_trace: Array<{
       t_ms: number
       load_pct: number

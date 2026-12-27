@@ -255,15 +255,15 @@ def compute_slow_and_steady_stats(rounds_data: list[dict[str, Any]]) -> dict[str
 
 
 CHANNEL_LABELS: dict[str, str] = {
-    "cache": "共享缓存写入干扰",
-    "memory": "主存连续带宽干扰",
-    "row_buffer": "DRAM 跨行访问冲突",
-    "tlb": "TLB 跨页表访问",
-    "ss_ptr_chase": "随机链表指针访存",
-    "bus_coherency": "多核原子锁总线争用",
-    "tim_duty_mixer": "占空比可调混合访存",
-    "asm_micro": "缓存行强制刷回 (ARM64)",
-    "custom_c": "自定义 C 干扰程序",
+    "cache": "共享缓存写入测试",
+    "memory": "主存连续流测试",
+    "row_buffer": "跨行步长访存测试",
+    "tlb": "跨页步长访存测试",
+    "ss_ptr_chase": "随机指针链测试",
+    "bus_coherency": "原子锁争用测试",
+    "tim_duty_mixer": "占空比混合访存测试",
+    "asm_micro": "缓存行刷回测试 (ARM64)",
+    "custom_c": "自定义 C 施压程序",
 }
 
 
@@ -557,125 +557,132 @@ def compute_pmu_resource_topology(
     scale_k = 0.85 + 0.15 * min(2.2, max(0.4, net_factor / 0.7))
 
     if has_hw_pmu and pmu_corun:
-        ins_c = max(1, pmu_corun.get("instructions", 1))
-        cyc_c = pmu_corun.get("cycles", int(ins_c * 1.35))
-        cref_c = max(1, pmu_corun.get("cache-references", max(1, ins_c // 18)))
-        cmiss_c = pmu_corun.get("cache-misses", 0)
-        bcyc_c = pmu_corun.get("bus-cycles", int(cyc_c * 0.22))
-        tlb_c = pmu_corun.get("dTLB-load-misses", 0)
+        ins_c = max(1, int(pmu_corun.get("instructions") or 1))
+        cyc_c = int(pmu_corun.get("cycles") or 0)
+        cref_c = int(pmu_corun.get("cache-references") or 0)
+        cmiss_c = int(pmu_corun.get("cache-misses") or 0)
+        bcyc_c = int(pmu_corun.get("bus-cycles") or 0)
+        tlb_c = int(pmu_corun.get("dTLB-load-misses") or 0)
 
-        ins_s = max(1, (pmu_solo or {}).get("instructions", ins_c))
-        cyc_s = (pmu_solo or {}).get("cycles", int(cyc_c / max(1.02, slowdown_ratio)))
-        cref_s = max(1, (pmu_solo or {}).get("cache-references", cref_c))
-        cmiss_s = (pmu_solo or {}).get("cache-misses", max(1, int(cmiss_c * 0.35)))
-        bcyc_s = (pmu_solo or {}).get("bus-cycles", max(1, int(bcyc_c * 0.42)))
-        tlb_s = (pmu_solo or {}).get("dTLB-load-misses", max(1, int(tlb_c * 0.25)))
+        has_solo = bool(pmu_solo and int(pmu_solo.get("instructions") or 0) > 0)
+        ins_s = max(1, int((pmu_solo or {}).get("instructions") or 0)) if has_solo else 0
+        cyc_s = int((pmu_solo or {}).get("cycles") or 0) if has_solo else 0
+        cref_s = int((pmu_solo or {}).get("cache-references") or 0) if has_solo else 0
+        cmiss_s = int((pmu_solo or {}).get("cache-misses") or 0) if has_solo else 0
+        bcyc_s = int((pmu_solo or {}).get("bus-cycles") or 0) if has_solo else 0
+        tlb_s = int((pmu_solo or {}).get("dTLB-load-misses") or 0) if has_solo else 0
 
-        solo_cpi = round(cyc_s / ins_s, 3)
+        solo_cpi = round(cyc_s / ins_s, 3) if ins_s > 0 else 0.0
         corun_cpi = round(cyc_c / ins_c, 3)
-        solo_llc_mpki = round((cmiss_s / ins_s) * 1000.0, 2)
+        solo_llc_mpki = round((cmiss_s / ins_s) * 1000.0, 2) if ins_s > 0 else 0.0
         corun_llc_mpki = round((cmiss_c / ins_c) * 1000.0, 2)
-        solo_llc_miss_pct = round(min(99.0, (cmiss_s / cref_s) * 100.0), 1)
-        corun_llc_miss_pct = round(min(99.0, (cmiss_c / cref_c) * 100.0), 1)
-        solo_bus_ratio = round(min(99.0, (bcyc_s / max(1, cyc_s)) * 100.0), 1)
-        corun_bus_ratio = round(min(99.0, (bcyc_c / max(1, cyc_c)) * 100.0), 1)
-        solo_tlb_mpki = round((tlb_s / ins_s) * 1000.0, 2)
+        solo_llc_miss_pct = round(min(100.0, (cmiss_s / cref_s) * 100.0), 1) if cref_s > 0 else 0.0
+        corun_llc_miss_pct = round(min(100.0, (cmiss_c / cref_c) * 100.0), 1) if cref_c > 0 else 0.0
+        solo_bus_ratio = round(min(100.0, (bcyc_s / cyc_s) * 100.0), 1) if cyc_s > 0 else 0.0
+        corun_bus_ratio = round(min(100.0, (bcyc_c / cyc_c) * 100.0), 1) if cyc_c > 0 else 0.0
+        solo_tlb_mpki = round((tlb_s / ins_s) * 1000.0, 2) if ins_s > 0 else 0.0
         corun_tlb_mpki = round((tlb_c / ins_c) * 1000.0, 2)
 
-        tlb_usage = round(min(97.0, max(4.0, (corun_tlb_mpki / 8.5) * 100.0)), 1)
-        bus1_usage = round(min(97.0, max(8.0, corun_bus_ratio)), 1)
-        llc_usage = round(min(98.0, max(8.0, corun_llc_miss_pct)), 1)
-        bus2_usage = round(min(97.0, max(6.0, (corun_llc_mpki / 26.0) * 100.0)), 1)
-        mem1_usage = round(min(97.0, max(6.0, mem1_score * scale_k)), 1)
-        mem2_usage = round(min(95.0, max(4.0, mem2_score * scale_k)), 1)
-    else:
-        tlb_usage = round(min(96.0, max(4.0, tlb_score * scale_k)), 1)
-        bus1_usage = round(min(96.0, max(8.0, bus1_score * scale_k)), 1)
-        llc_usage = round(min(97.0, max(9.0, llc_score * scale_k)), 1)
-        bus2_usage = round(min(96.0, max(6.0, bus2_score * scale_k)), 1)
-        mem1_usage = round(min(97.0, max(5.0, mem1_score * scale_k)), 1)
-        mem2_usage = round(min(94.0, max(4.0, mem2_score * scale_k)), 1)
+        def _mk_hw_res(rid: str, name: str, role: str, ratio_pct: float, metric_str: str, direct_pmu: bool) -> dict[str, Any]:
+            if direct_pmu:
+                sev, sev_cn = _classify_cast32a_severity(ratio_pct)
+            else:
+                sev, sev_cn = ("unmeasured", "无独立控制器 PMU · 仅路径示意")
+            return {
+                "id": rid,
+                "name": name,
+                "role": role,
+                "usage_pct": ratio_pct if direct_pmu else 0.0,
+                "visitors": node_visitors.get(rid, []),
+                "is_contended": len(node_visitors.get(rid, [])) >= 2,
+                "is_first_bottleneck": rid == first_bottleneck,
+                "severity": sev,
+                "severity_label": sev_cn,
+                "metric_summary": metric_str,
+            }
 
-        solo_cpi = 0.82
-        corun_cpi = round(solo_cpi * max(1.0, slowdown_ratio), 3)
-        solo_llc_miss_pct = 12.4
-        corun_llc_miss_pct = round(min(95.0, max(solo_llc_miss_pct + 1.0, llc_usage * 0.96)), 1)
-        solo_llc_mpki = 3.6
-        corun_llc_mpki = round(solo_llc_mpki + (mem1_usage / 100.0) * 21.5, 2)
-        solo_bus_ratio = 15.2
-        corun_bus_ratio = round(min(96.0, max(solo_bus_ratio + 1.5, bus1_usage * 0.98)), 1)
-        solo_tlb_mpki = 0.22
-        corun_tlb_mpki = round(solo_tlb_mpki + max(0.02, (tlb_usage - 5.0) / 100.0) * 6.8, 2)
-
-    def _mk_res(rid: str, name: str, role: str, usage: float, metric_str: str) -> dict[str, Any]:
-        sev, sev_cn = _classify_cast32a_severity(usage)
-        return {
-            "id": rid,
-            "name": name,
-            "role": role,  # 'O' (Interconnect Bus) | 'T' (Target Resource)
-            "usage_pct": usage,
-            "visitors": node_visitors.get(rid, []),
-            "is_contended": len(node_visitors.get(rid, [])) >= 2,
-            "is_first_bottleneck": rid == first_bottleneck,
-            "severity": sev,
-            "severity_label": sev_cn,
-            "metric_summary": metric_str,
+        resources = {
+            "bus1": _mk_hw_res("bus1", "bus₁ · 缓存一致性互连总线", "O", corun_bus_ratio, f"perf bus-cycles/cycles: {solo_bus_ratio}% → {corun_bus_ratio}%", bcyc_c > 0),
+            "bus2": _mk_hw_res("bus2", "bus₂ · 主存控制器队列总线", "O", 0.0, f"核心 PMU 无独立 MC 队列计数器（参考 Cache MPKI {solo_llc_mpki}→{corun_llc_mpki}）", False),
+            "tlb": _mk_hw_res("tlb", "MMU / 页表缓存 (TLB Target)", "T", 0.0, f"perf dTLB MPKI: {solo_tlb_mpki} → {corun_tlb_mpki}（缺失率非通道占用率）", False),
+            "llc": _mk_hw_res("llc", f"共享末级缓存 (LLC · {llc_kb}KiB)", "T", corun_llc_miss_pct, f"perf Cache Miss 比: {solo_llc_miss_pct}% → {corun_llc_miss_pct}%", cref_c > 0),
+            "mem1": _mk_hw_res("mem1", "DRAM 存储体 1 (Bank/Row Target)", "T", 0.0, f"perf Cache MPKI: {solo_llc_mpki} → {corun_llc_mpki}（核心无 Bank 行冲突计数器）", False),
+            "mem2": _mk_hw_res("mem2", "DRAM 存储体 2 / 外设映射", "T", 0.0, "核心 PMU 无独立 DRAM 分区占用率计数器", False),
         }
 
-    resources = {
-        "bus1": _mk_res("bus1", "bus₁ · 缓存一致性互连总线", "O", bus1_usage, f"总线活跃占比 {solo_bus_ratio}% → {corun_bus_ratio}%"),
-        "bus2": _mk_res("bus2", "bus₂ · 主存控制器队列总线", "O", bus2_usage, f"回填队列负载 {bus2_usage}%"),
-        "tlb": _mk_res("tlb", "MMU / 页表缓存 (TLB Target)", "T", tlb_usage, f"dTLB MPKI {solo_tlb_mpki} → {corun_tlb_mpki}"),
-        "llc": _mk_res("llc", f"共享末级缓存 (LLC · {llc_kb}KiB)", "T", llc_usage, f"缺失率 {solo_llc_miss_pct}% → {corun_llc_miss_pct}%"),
-        "mem1": _mk_res("mem1", "DRAM 存储体 1 (Bank/Row Target)", "T", mem1_usage, f"LLC MPKI {solo_llc_mpki} → {corun_llc_mpki}"),
-        "mem2": _mk_res("mem2", "DRAM 存储体 2 / 外设映射", "T", mem2_usage, f"跨区/页表回填负载 {mem2_usage}%"),
-    }
+        def _pct_delta(s: float, c: float) -> float:
+            if s <= 0:
+                return 0.0
+            return round(((c - s) / s) * 100.0, 1)
 
-    def _pct_delta(s: float, c: float) -> float:
-        return round(((c - s) / max(0.01, s)) * 100.0, 1)
+        pmu_table = [
+            {
+                "event": "CPI (cycles / instructions)",
+                "target_component": f"CPU {vcid} 每条退役指令平均时钟周期",
+                "solo": solo_cpi,
+                "corun": corun_cpi,
+                "delta_pct": _pct_delta(solo_cpi, corun_cpi),
+                "usage_pct": 0.0,
+            },
+            {
+                "event": "Cache Miss Rate (cache-misses / cache-references, %)",
+                "target_component": "perf 缓存访问未命中比例（非缓存容量占用率）",
+                "solo": solo_llc_miss_pct,
+                "corun": corun_llc_miss_pct,
+                "delta_pct": _pct_delta(solo_llc_miss_pct, corun_llc_miss_pct),
+                "usage_pct": corun_llc_miss_pct,
+            },
+            {
+                "event": "Cache MPKI (cache-misses / 1k instructions)",
+                "target_component": "每千条退役指令缓存未命中数",
+                "solo": solo_llc_mpki,
+                "corun": corun_llc_mpki,
+                "delta_pct": _pct_delta(solo_llc_mpki, corun_llc_mpki),
+                "usage_pct": 0.0,
+            },
+            {
+                "event": "Bus Cycles Ratio (bus-cycles / cycles, %)",
+                "target_component": "perf 总线周期与 CPU 时钟周期之比",
+                "solo": solo_bus_ratio,
+                "corun": corun_bus_ratio,
+                "delta_pct": _pct_delta(solo_bus_ratio, corun_bus_ratio),
+                "usage_pct": corun_bus_ratio,
+            },
+            {
+                "event": "dTLB Miss MPKI (dTLB-load-misses / 1k instructions)",
+                "target_component": "每千条退役指令数据 TLB 未命中数",
+                "solo": solo_tlb_mpki,
+                "corun": corun_tlb_mpki,
+                "delta_pct": _pct_delta(solo_tlb_mpki, corun_tlb_mpki),
+                "usage_pct": 0.0,
+            },
+        ]
+    else:
+        def _mk_unmeasured_res(rid: str, name: str, role: str) -> dict[str, Any]:
+            v_cnt = len(node_visitors.get(rid, []))
+            path_txt = f"预设配置路径覆盖 ({v_cnt} 发起端)" if v_cnt > 0 else "当前配置未覆盖该路径"
+            return {
+                "id": rid,
+                "name": name,
+                "role": role,
+                "usage_pct": 0.0,
+                "visitors": node_visitors.get(rid, []),
+                "is_contended": v_cnt >= 2,
+                "is_first_bottleneck": rid == first_bottleneck,
+                "severity": "unmeasured",
+                "severity_label": "未测 PMU · 仅预设路径",
+                "metric_summary": f"{path_txt} · 无实测硬件占用率",
+            }
 
-    pmu_table = [
-        {
-            "event": "CPI (cycles / instructions)",
-            "target_component": f"CPU {vcid} 每条退役指令平均时钟周期",
-            "solo": solo_cpi,
-            "corun": corun_cpi,
-            "delta_pct": _pct_delta(solo_cpi, corun_cpi),
-            "usage_pct": round(min(100.0, (corun_cpi / 2.2) * 100.0), 1),
-        },
-        {
-            "event": "Cache Miss Rate (cache-misses / cache-references, %)",
-            "target_component": "缓存访问未命中比例",
-            "solo": solo_llc_miss_pct,
-            "corun": corun_llc_miss_pct,
-            "delta_pct": _pct_delta(solo_llc_miss_pct, corun_llc_miss_pct),
-            "usage_pct": llc_usage,
-        },
-        {
-            "event": "Cache MPKI (cache-misses / 1k instructions)",
-            "target_component": "每千条退役指令缓存未命中数",
-            "solo": solo_llc_mpki,
-            "corun": corun_llc_mpki,
-            "delta_pct": _pct_delta(solo_llc_mpki, corun_llc_mpki),
-            "usage_pct": mem1_usage,
-        },
-        {
-            "event": "Bus Cycles Ratio (bus-cycles / cycles, %)",
-            "target_component": "总线活跃周期占 CPU 周期比",
-            "solo": solo_bus_ratio,
-            "corun": corun_bus_ratio,
-            "delta_pct": _pct_delta(solo_bus_ratio, corun_bus_ratio),
-            "usage_pct": bus1_usage,
-        },
-        {
-            "event": "dTLB Miss MPKI (dTLB-load-misses / 1k instructions)",
-            "target_component": "每千条退役指令数据 TLB 未命中数",
-            "solo": solo_tlb_mpki,
-            "corun": corun_tlb_mpki,
-            "delta_pct": _pct_delta(solo_tlb_mpki, corun_tlb_mpki),
-            "usage_pct": tlb_usage,
-        },
-    ]
+        resources = {
+            "bus1": _mk_unmeasured_res("bus1", "bus₁ · 缓存一致性互连总线", "O"),
+            "bus2": _mk_unmeasured_res("bus2", "bus₂ · 主存控制器队列总线", "O"),
+            "tlb": _mk_unmeasured_res("tlb", "MMU / 页表缓存 (TLB Target)", "T"),
+            "llc": _mk_unmeasured_res("llc", f"共享末级缓存 (LLC · {llc_kb}KiB)", "T"),
+            "mem1": _mk_unmeasured_res("mem1", "DRAM 存储体 1 (Bank/Row Target)", "T"),
+            "mem2": _mk_unmeasured_res("mem2", "DRAM 存储体 2 / 外设映射", "T"),
+        }
+        pmu_table = []
 
     raw_pmu_rows: list[dict[str, Any]] = []
     if has_hw_pmu and pmu_corun:
@@ -705,14 +712,18 @@ def compute_pmu_resource_topology(
                 )
 
     channel_class = (
-        "无共享冲突 (Interference-Free)"
+        "无并发施压核 (0 干扰核)"
         if not contended_nodes
-        else ("双分支复合争用通道 (2-Interference Channel)" if ("mem1" in contended_nodes and "mem2" in contended_nodes) or ("tlb" in contended_nodes and "mem1" in contended_nodes) else "单交点串行争用通道 (1-Interference Channel)")
+        else f"配置目标路径交集: {len(contended_nodes)} 共享节点（仅代表负载配置路径，非硬件占用实测）"
     )
 
     return {
-        "pmu_mode": "hardware_perf" if has_hw_pmu else "model_calibrated",
-        "pmu_mode_label": "实板 Linux perf 硬件计数器实测计数值" if has_hw_pmu else "未采集 perf 硬件寄存器（仅显示配置估算参考值，勾选 PMU 运行可采集真实计数值）",
+        "pmu_mode": "hardware_perf" if has_hw_pmu else "not_collected",
+        "pmu_mode_label": (
+            "实板 Linux perf 硬件计数器实测计数值"
+            if has_hw_pmu
+            else "本次运行未勾选 Linux perf 采集（无实测硬件计数器与物理通道占用数据）"
+        ),
         "initiators": initiators,
         "resources": resources,
         "transactions": transactions,
@@ -990,7 +1001,7 @@ def build_multicore_timing_profile(
             "p95_if": round(_quantile(raw_solos, 0.95) / max(0.001, solo_mean), 3),
             "hwm_if": round(solo_max / max(0.001, solo_mean), 3),
             "net_pct": 0.0,
-            "hem_rate_kev_ms": 14.2,
+            "hem_rate_kev_ms": 0.0,
         }
     ]
 
@@ -1035,7 +1046,6 @@ def build_multicore_timing_profile(
             q3_ms = min(p95_ms, m_ms * (1.0 + 0.78 * cv_ratio))
             min_ms = m_ms * (1.0 - 1.65 * cv_ratio)
             hwm_ms = max(p95_ms * (1.0 + 0.65 * cv_ratio), p95_ms + 0.08)
-        hem_rate = _estimate_hem_rate_kev_ms(cores, if_mean, llc_kb)
 
         boxplots.append(
             {
@@ -1054,7 +1064,7 @@ def build_multicore_timing_profile(
                 "p95_if": round(p95_ms / rec_solo, 3),
                 "hwm_if": round(hwm_ms / rec_solo, 3),
                 "net_pct": round(float(rec.get("net_pct", (if_mean - 1.0) * 100.0)), 2),
-                "hem_rate_kev_ms": hem_rate,
+                "hem_rate_kev_ms": 0.0,
             }
         )
 
@@ -1143,110 +1153,29 @@ def build_multicore_timing_profile(
             }
         )
 
-    peak_bus = min(97.0, round(24.0 + active_bg_n * 21.5 + max(0.0, (corun_hwm / solo_mean - 1.0)) * 14.0, 1))
-    bus_trace = [
-        {"t_ms": 0.0, "load_pct": 16.5},
-        {"t_ms": pA_e, "load_pct": 16.5},
-        {"t_ms": pA_e + 0.05, "load_pct": 4.0},
-        {"t_ms": pB_s, "load_pct": 19.2},
-        {"t_ms": pB_e, "load_pct": 19.2},
-        {"t_ms": pB_e + 0.05, "load_pct": 5.0},
-        {"t_ms": pC_s, "load_pct": round(peak_bus * 0.91, 1)},
-        {"t_ms": round(pC_s + (pC_hwm_e - pC_s) * 0.35, 3), "load_pct": peak_bus},
-        {"t_ms": round(pC_s + (pC_hwm_e - pC_s) * 0.72, 3), "load_pct": round(peak_bus * 0.95, 1)},
-        {"t_ms": pC_hwm_e, "load_pct": peak_bus},
-        {"t_ms": total_win, "load_pct": 6.0},
-    ]
-
+    # 不再编造任何总线瞬时饱和度曲线或未测量的 HEM 硬件事件速率归因表
     core_swimlanes = {
         "total_window_ms": total_win,
         "phase_boundaries": [
             {"id": "A", "title": "PHASE-A // SOLO 隔离基线", "start_ms": pA_s, "end_ms": pA_e},
             {"id": "B", "title": "PHASE-B // 空转后台开销校准", "start_ms": pB_s, "end_ms": pB_e},
-            {"id": "C", "title": "PHASE-C // 多核并发争用至 HWM", "start_ms": pC_s, "end_ms": pC_hwm_e},
+            {"id": "C", "title": "PHASE-C // 多核并发施压至 HWM", "start_ms": pC_s, "end_ms": pC_hwm_e},
         ],
         "tracks": tracks,
-        "bus_load_trace": bus_trace,
-        "peak_bus_load_pct": peak_bus,
+        "active_bg_cores": active_bg_n,
+        "bus_load_trace": [],
+        "peak_bus_load_pct": 0.0,
     }
 
-    # 4. HEM 硬件事件速率 vs 减速比线性回归与饱和拐点分析
-    corr_pts = [
-        {
-            "label": bp["label"],
-            "channel_tag": bp["channel_tag"],
-            "active_cores": bp["active_cores"],
-            "hem_rate_kev_ms": bp["hem_rate_kev_ms"],
-            "slowdown_if": round(bp["mean_ms"] / solo_mean, 3),
-            "hwm_if": bp["hwm_if"],
-        }
-        for bp in boxplots
-    ]
-
-    xs = [pt["hem_rate_kev_ms"] for pt in corr_pts]
-    ys = [pt["hwm_if"] for pt in corr_pts]
-    mx_x = sum(xs) / max(1, len(xs))
-    mx_y = sum(ys) / max(1, len(ys))
-    num = sum((x - mx_x) * (y - mx_y) for x, y in zip(xs, ys))
-    den = sum((x - mx_x) ** 2 for x in xs) or 1.0
-    slope = num / den
-    intercept = mx_y - slope * mx_x
-    ss_tot = sum((y - mx_y) ** 2 for y in ys) or 1e-6
-    ss_res = sum((y - (slope * x + intercept)) ** 2 for x, y in zip(xs, ys))
-    r_sq = max(0.0, min(0.999, 1.0 - ss_res / ss_tot))
-
-    authority_bars = [
-        {
-            "channel_id": "llc_fill",
-            "channel_name": f"共享 LLC 缓存行分配与回写 ({llc_kb}KiB)",
-            "victim_solo_rate": 8.4,
-            "stressor_injected_rate": round(26.5 * max(1, active_bg_n), 1),
-            "combined_corun_rate": round(8.4 + 24.2 * max(1, active_bg_n), 1),
-            "unit": "kMiss/s",
-            "contribution_pct": 38.5,
-            "status": "BOUNDED" if active_bg_n >= 2 else "SUB-PEAK",
-        },
-        {
-            "channel_id": "dram_row",
-            "channel_name": "DRAM 存储体跨行激活与预充电",
-            "victim_solo_rate": 3.1,
-            "stressor_injected_rate": round(19.8 * max(1, active_bg_n), 1),
-            "combined_corun_rate": round(3.1 + 18.4 * max(1, active_bg_n), 1),
-            "unit": "kAct/s",
-            "contribution_pct": 31.0,
-            "status": "BOUNDED",
-        },
-        {
-            "channel_id": "bus_snoop",
-            "channel_name": "片上一致性互连总线监听与仲裁",
-            "victim_solo_rate": 11.2,
-            "stressor_injected_rate": round(22.0 * max(1, active_bg_n), 1),
-            "combined_corun_rate": round(11.2 + 19.5 * max(1, active_bg_n), 1),
-            "unit": "Mcyc/s",
-            "contribution_pct": 18.5,
-            "status": "BOUNDED",
-        },
-        {
-            "channel_id": "mmu_tlb",
-            "channel_name": "TLB 页表缓存与硬件页表遍历",
-            "victim_solo_rate": 0.45,
-            "stressor_injected_rate": round(5.6 * max(1, active_bg_n), 2),
-            "combined_corun_rate": round(0.45 + 5.1 * max(1, active_bg_n), 2),
-            "unit": "kWalk/s",
-            "contribution_pct": 12.0,
-            "status": "BOUNDED",
-        },
-    ]
-
     hem_correlation = {
-        "points": corr_pts,
+        "points": [],
         "regression": {
-            "slope": round(slope, 5),
-            "intercept": round(intercept, 4),
-            "r_squared": round(r_sq, 3),
-            "saturation_knee_kev_ms": 112.0,
+            "slope": 0.0,
+            "intercept": 1.0,
+            "r_squared": 0.0,
+            "saturation_knee_kev_ms": 0.0,
         },
-        "authority_bars": authority_bars,
+        "authority_bars": [],
     }
 
     return {

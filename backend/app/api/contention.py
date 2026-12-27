@@ -1303,8 +1303,7 @@ async def get_multi_paper_analysis(
     if latest_ss_stats:
         base_payload["slow_and_steady"] = latest_ss_stats
         base_payload["slow_and_steady_run_name"] = latest_run_name
-    if latest_pmu_topo:
-        base_payload["pmu_topology"] = latest_pmu_topo
+    base_payload["pmu_topology"] = latest_pmu_topo
     base_payload["pmu_runs_history"] = pmu_runs_history
     base_payload["multicore_timing_profile"] = build_multicore_timing_profile(
         solo_base_ms=latest_solo_ms,

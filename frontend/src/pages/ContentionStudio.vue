@@ -3498,8 +3498,8 @@ function getCoreChannelTraits(cid: number) {
       label: HW_CHANNEL_BADGE_NAME[ly],
       contended,
       tip: contended
-        ? `活跃干扰通道 (${visitors.join(' + ')} 并发争用该共享硬件部件) · 点击在拓扑图中查看`
-        : `单核访问该硬件部件 (当前无跨核争用) · 点击在拓扑图中查看`,
+        ? `配置目标路径交集 (${visitors.join(' + ')} 预设访存路径均经过该存储层级；实际硬件事件需勾选 ☑ PMU 实测核实)`
+        : `单核预设目标路径涉及该存储层级 · 点击可在拓扑图中查看`,
     }
   })
 }
@@ -3850,127 +3850,42 @@ const activePmuTopology = computed<PmuResourceTopology>(() => {
   const allCommon = order.filter((k) => visitors[k].length === txs.length && txs.length >= 2)
   const firstBn = allCommon[0] || contended[0] || 'none'
 
-  const tlbU = Number(Math.min(96.5, Math.max(4.5, tlbScore)).toFixed(1))
-  const bus1U = Number(Math.min(96.5, Math.max(7.5, bus1Score)).toFixed(1))
-  const llcU = Number(Math.min(97.0, Math.max(8.5, llcScore)).toFixed(1))
-  const bus2U = Number(Math.min(96.5, Math.max(5.5, bus2Score)).toFixed(1))
-  const mem1U = Number(Math.min(96.5, Math.max(5.0, mem1Score)).toFixed(1))
-  const mem2U = Number(Math.min(94.5, Math.max(4.5, mem2Score)).toFixed(1))
-
-  const estSlow = Number(
-    (
-      1.0 +
-      Math.max(0.05, (llcU * 0.28 + bus1U * 0.22 + mem1U * 0.26 + tlbU * 0.24 - 11.0) / 52.0)
-    ).toFixed(2),
-  )
-
-  const soloMiss = 12.4
-  const corunMiss = Number(Math.min(95.5, Math.max(soloMiss + 0.8, llcU * 0.96)).toFixed(1))
-  const soloMpk = 3.6
-  const corunMpk = Number((soloMpk + (mem1U / 100.0) * 21.5).toFixed(2))
-  const soloBus = 15.2
-  const corunBus = Number(Math.min(96.5, Math.max(soloBus + 1.0, bus1U * 0.98)).toFixed(1))
-  const soloTlb = 0.22
-  const corunTlb = Number((soloTlb + Math.max(0.02, (tlbU - 4.5) / 100.0) * 6.8).toFixed(2))
-
-  const mkNode = (id: string, name: string, role: 'O' | 'T', usage: number, m: string) => {
-    const sev =
-      usage >= 80
-        ? 'critical'
-        : usage >= 60
-          ? 'unacceptable'
-          : usage >= 35
-            ? 'moderate'
-            : usage >= 15
-              ? 'tolerable'
-              : 'acceptable'
-    const sevLabel =
-      usage >= 80
-        ? '重度饱和'
-        : usage >= 60
-          ? '高度争用'
-          : usage >= 35
-            ? '中度使用'
-            : usage >= 15
-              ? '轻度使用'
-              : '微弱空闲'
+  const mkNode = (id: string, name: string, role: 'O' | 'T') => {
+    const vList = visitors[id] || []
     return {
       id,
       name,
       role,
-      usage_pct: usage,
-      visitors: visitors[id] || [],
-      is_contended: (visitors[id] || []).length >= 2,
+      usage_pct: 0,
+      visitors: vList,
+      is_contended: vList.length >= 2,
       is_first_bottleneck: id === firstBn,
-      severity: sev,
-      severity_label: sevLabel,
-      metric_summary: m,
+      severity: 'unmeasured',
+      severity_label: '未测 PMU · 仅预设路径',
+      metric_summary: vList.length > 0 ? `预设配置路径覆盖 (${vList.length} 源) · 无实测硬件占用率` : '当前配置未覆盖该路径',
     }
   }
 
   return {
-    pmu_mode: 'model_calibrated',
-    pmu_mode_label: '当前逐核负载实时物理标定 (随工作集/步长/原语即时联动；实测勾选 perf PMU 后可对比快照)',
+    pmu_mode: 'not_collected',
+    pmu_mode_label: '配置预览仅展示施压负载预设目标路径，不估算虚构硬件占用率；勾选 ☑ PMU 运行可采集真实 perf 计数',
     initiators: inits,
     resources: {
-      bus1: mkNode('bus1', 'bus₁ · 缓存一致性互连总线', 'O', bus1U, `总线活跃比 ${soloBus}% → ${corunBus}%`),
-      bus2: mkNode('bus2', 'bus₂ · 主存控制器队列总线', 'O', bus2U, `MC 队列占用 ${Math.round(bus2U)}%`),
-      tlb: mkNode('tlb', 'MMU / 页表缓存', 'T', tlbU, `dTLB MPKI ${soloTlb} → ${corunTlb}`),
-      llc: mkNode('llc', `共享末级缓存 (LLC · ${llc}KiB)`, 'T', llcU, `缺失率 ${soloMiss}% → ${corunMiss}%`),
-      mem1: mkNode('mem1', 'DRAM 存储体 1', 'T', mem1U, `LLC MPKI ${soloMpk} → ${corunMpk}`),
-      mem2: mkNode('mem2', 'DRAM 存储体 2 / 页表与外设', 'T', mem2U, `页表回填/DMA 负载 ${Math.round(mem2U)}%`),
+      bus1: mkNode('bus1', 'bus₁ · 缓存一致性互连总线', 'O'),
+      bus2: mkNode('bus2', 'bus₂ · 主存控制器队列总线', 'O'),
+      tlb: mkNode('tlb', 'MMU / 页表缓存', 'T'),
+      llc: mkNode('llc', `共享末级缓存 (LLC · ${llc}KiB)`, 'T'),
+      mem1: mkNode('mem1', 'DRAM 存储体 1', 'T'),
+      mem2: mkNode('mem2', 'DRAM 存储体 2 / 页表与外设', 'T'),
     },
     transactions: txs,
     contended_components: contended,
     first_bottleneck: firstBn,
     channel_classification:
       contended.length === 0
-        ? '无共享冲突'
-        : contended.includes('mem1') && contended.includes('mem2')
-          ? '双分支复合争用通道 (2-Interference Channel)'
-          : '单交点串行争用通道 (1-Interference Channel)',
-    pmu_table: [
-      {
-        event: 'CPI (每指令周期 cycles/insn)',
-        target_component: `CPU ${vcid} 流水线停顿总计`,
-        solo: 0.82,
-        corun: Number((0.82 * estSlow).toFixed(2)),
-        delta_pct: Number(((estSlow - 1) * 100).toFixed(1)),
-        usage_pct: Number(Math.min(97, ((0.82 * estSlow) / 2.2) * 100).toFixed(1)),
-      },
-      {
-        event: 'LLC Miss Rate (末级缓存缺失率 %)',
-        target_component: '共享末级缓存 (LLC Target)',
-        solo: soloMiss,
-        corun: corunMiss,
-        delta_pct: Number((((corunMiss - soloMiss) / soloMiss) * 100).toFixed(1)),
-        usage_pct: llcU,
-      },
-      {
-        event: 'LLC MPKI (每千指令 LLC 缺失)',
-        target_component: 'DRAM 存储体与行缓冲 (mem₁)',
-        solo: soloMpk,
-        corun: corunMpk,
-        delta_pct: Number((((corunMpk - soloMpk) / soloMpk) * 100).toFixed(1)),
-        usage_pct: mem1U,
-      },
-      {
-        event: 'Bus Cycles Ratio (总线活跃比 %)',
-        target_component: '一致性互连总线 (bus₁)',
-        solo: soloBus,
-        corun: corunBus,
-        delta_pct: Number((((corunBus - soloBus) / soloBus) * 100).toFixed(1)),
-        usage_pct: bus1U,
-      },
-      {
-        event: 'dTLB Walk MPKI (每千指令页表缺失)',
-        target_component: 'MMU 页表遍历单元 (TLB Target)',
-        solo: soloTlb,
-        corun: corunTlb,
-        delta_pct: Number((((corunTlb - soloTlb) / soloTlb) * 100).toFixed(1)),
-        usage_pct: tlbU,
-      },
-    ],
+        ? '无并发施压路径交集'
+        : `预设路径交集: ${contended.length} 共享节点（非硬件占用实测）`,
+    pmu_table: [],
   }
 })
 const allDisplayRuns = computed(() => {

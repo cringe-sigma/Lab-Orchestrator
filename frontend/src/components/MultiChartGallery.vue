@@ -181,13 +181,13 @@ watch(groupDim, () => {
 // 一级常用图示（Rapita RVS 极简 2~3 字图标按钮）
 const coreVisualCharts: Array<{ key: ChartKind; label: string; icon: string; tip: string }> = [
   { key: 'scaling_line', label: '折线', icon: 'line', tip: '折线图：按所选实验逐条对比或按参数梯度观察趋势' },
-  { key: 'pie_donut', label: '饼图', icon: 'pie', tip: '饼图/环形图：通道延迟贡献、样本分布、严重度或四段耗时占比' },
+  { key: 'pie_donut', label: '饼图', icon: 'pie', tip: '饼图/环形图：各施压测试类型累计 ΔT、样本分布、严重度或四段耗时占比（注：测试类型名非硬件通道占用率）' },
   { key: 'violin_raincloud', label: '小提琴', icon: 'violin', tip: '小提琴图：对称核密度分布与云雨图切换' },
   { key: 'heatmap_2d', label: '热力', icon: 'heatmap', tip: '二维热力图：任意双维度交叉色阶矩阵' },
   { key: 'hotspot_map', label: '热点', icon: 'hotspot', tip: '二维高斯核密度热点场与极值定位' },
   { key: 'grouped_bar', label: '柱状', icon: 'bar', tip: '分组簇状柱形图（含 HWM 上界须线）' },
   { key: 'boxplot_strip', label: '箱线', icon: 'box', tip: '四分位箱线与离散样本分布' },
-  { key: 'radar_spider', label: '雷达', icon: 'radar', tip: '跨通道敏感度雷达包络图' },
+  { key: 'radar_spider', label: '雷达', icon: 'radar', tip: '跨施压测试类型致慢包络雷达图' },
 ]
 
 // 二级专业实时与高维图示（悬浮菜单按需选择，不撑开第二排工具栏）
@@ -242,17 +242,17 @@ const metricMeta: Record<MetricKey, { label: string; short: string; unit: string
 }
 
 const channelShort: Record<string, string> = {
-  hetero: '多核异构',
-  cache: 'Cache缓存写',
-  memory: 'Memory带宽流',
-  row_buffer: 'DRAM行缓冲',
-  tlb: 'TLB跨页',
-  ss_ptr_chase: '指针追逐',
-  bus_coherency: '一致性原子锁',
-  tim_duty_mixer: '占空比混合',
-  asm_micro: 'ARM64汇编',
-  custom_c: '自定义C',
-  idle: '无干扰',
+  hetero: '多类型混合测试',
+  cache: '缓存写测试',
+  memory: '主存流测试',
+  row_buffer: '跨行步长测试',
+  tlb: '跨页步长测试',
+  ss_ptr_chase: '指针链测试',
+  bus_coherency: '原子锁测试',
+  tim_duty_mixer: '混合占空测试',
+  asm_micro: '缓存刷回测试',
+  custom_c: '自定义C测试',
+  idle: '无干扰基线',
 }
 
 // 低饱和工业科研配色板 (Muted Scientific Steel-Slate Palette)
@@ -4344,7 +4344,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
         >
           <span>组</span>
           <select v-model="groupDim">
-            <option value="dominant_channel">通道</option>
+            <option value="dominant_channel">测试类型</option>
             <option value="active_cores">核数</option>
             <option value="dataset_group">分组</option>
             <option value="program_name">程序</option>
@@ -4367,10 +4367,10 @@ function exportCurrentChart(format: 'svg' | 'png') {
         </label>
 
         <template v-else-if="activeChart === 'pie_donut'">
-          <label class="rcb-ax" title="饼图占比口径">
+          <label class="rcb-ax" title="饼图占比口径（测试类型仅代表施压负载名，非硬件通道占用率）">
             <span>口径</span>
             <select v-model="pieMode">
-              <option value="channel_delay">通道 ΣΔT</option>
+              <option value="channel_delay">测试类型 ΣΔT</option>
               <option value="channel_count">样本数 N</option>
               <option value="severity_band">减速四级</option>
               <option value="program_share">程序份额</option>
@@ -4401,13 +4401,13 @@ function exportCurrentChart(format: 'svg' | 'png') {
             <span>行×列</span>
             <select v-model="heatmapRowAxis">
               <option value="program_name">程序</option>
-              <option value="dominant_channel">通道</option>
+              <option value="dominant_channel">测试类型</option>
               <option value="ws_tier">工作集</option>
               <option value="active_cores">核数</option>
               <option value="dataset_group">分组</option>
             </select>
             <select v-model="heatmapColAxis">
-              <option value="dominant_channel">通道</option>
+              <option value="dominant_channel">测试类型</option>
               <option value="active_cores">核数</option>
               <option value="stride_tier">步长</option>
               <option value="ws_tier">工作集</option>

@@ -46,6 +46,12 @@ const hasRawCounts = computed(
   () => Boolean(activeTopo.value.raw_pmu_rows && activeTopo.value.raw_pmu_rows.length > 0),
 )
 
+const hasMeasuredPmu = computed(
+  () =>
+    activeTopo.value?.pmu_mode === 'hardware_perf' &&
+    (hasRawCounts.value || Boolean(activeTopo.value.pmu_table && activeTopo.value.pmu_table.length > 0)),
+)
+
 const activeMode = ref<PmuChartMode>('ratio_bar')
 const pinnedModes = ref<PmuChartMode[]>([])
 const ratioScope = ref<'raw' | 'derived'>('raw')
@@ -686,18 +692,18 @@ async function copyCsvTable() {
 
         <span
           class="pcp-src-badge"
-          :class="activeTopo.pmu_mode === 'hardware_perf' ? 'ok' : 'warn'"
+          :class="hasMeasuredPmu ? 'ok' : 'warn'"
           :title="activeTopo.pmu_mode_label"
         >
           {{
-            activeTopo.pmu_mode === 'hardware_perf'
+            hasMeasuredPmu
               ? '✓ 实板 perf 硬件计数'
-              : '未采集 perf 原值（参考值）'
+              : '未开启 perf 采集（无实测计数）'
           }}
         </span>
 
         <button
-          v-if="activeMode !== 'table'"
+          v-if="hasMeasuredPmu && activeMode !== 'table'"
           type="button"
           class="pcp-tool-btn"
           title="导出当前 PMU 性能计数矢量 SVG 图表"
@@ -708,8 +714,22 @@ async function copyCsvTable() {
       </div>
     </div>
 
+    <div
+      v-if="!hasMeasuredPmu"
+      class="pcp-stage-box"
+      style="padding: 18px 16px; text-align: center; color: #475569; font-size: 12.5px; background: #f8fafc; border: 1px dashed #cbd5e1"
+    >
+      <strong style="color: #0f172a; display: block; margin-bottom: 4px">
+        当前所选运行未开启 Linux perf 硬件计数器采集（无实测 PMU 数据）
+      </strong>
+      <span>
+        平台不展示未实测的估算计数值或虚构通道占用率。如需查看真实硬件事件（cycles / instructions / cache-misses / bus-cycles / dTLB-load-misses），请在「多核干扰实验台」右下角勾选 <b>☑ PMU</b> 执行实测。
+      </span>
+    </div>
+
     <!-- 主视图 + 用户按需固定的对照视图栈 -->
     <div
+      v-else
       v-for="viewKey in [activeMode, ...visiblePinnedModes]"
       :key="'pmu-v-' + viewKey"
       :ref="(el) => { if (viewKey === activeMode) mainChartWrapRef = el as HTMLElement }"

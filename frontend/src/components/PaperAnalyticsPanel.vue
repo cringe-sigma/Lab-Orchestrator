@@ -66,10 +66,10 @@ function selectPaLayer(k: PaLayerKey) {
 
 const panelHeaderTitle = computed(() => {
   if (paLayer.value === 'pmu_attribution') {
-    return 'PMU 硬件性能计数器（Linux perf 单核与多核并发事件计数值及算术派生比例）'
+    return 'PMU 硬件性能计数器（仅展示实板 Linux perf 采集的硬件事件计数与算术比率）'
   }
   if (paLayer.value === 'channel_coupling') {
-    return '多核干扰通道占空比步进响应与多通道耦合协同分析 (η)'
+    return '施压测试占空比响应与单类 vs 多类混合施压对比 (η)'
   }
   if (paLayer.value === 'steady_ecdf') {
     return '经验累积分布 (ECDF) 与 Bootstrap 95% 置信区间稳态检验'
@@ -83,18 +83,14 @@ const panelHeaderTitle = computed(() => {
 const availablePaLayers = computed<Array<{ key: PaLayerKey; label: string; tip: string }>>(() => {
   const list: Array<{ key: PaLayerKey; label: string; tip: string }> = [
     { key: 'wcet_timing', label: '耗时分布', tip: '单核 T_solo 与多核并发 T_corun 耗时直方图、分位箱线与极值对比' },
-  ]
-  if (payload.value?.pmu_topology) {
-    list.push({
+    {
       key: 'pmu_attribution',
       label: 'PMU 计数',
-      tip: 'Linux perf 硬件事件原始计数值及派生比例',
-    })
-  }
-  list.push(
-    { key: 'channel_coupling', label: '通道耦合', tip: '占空比响应曲线、单通道饱和增益与耦合协同 η' },
+      tip: 'Linux perf 硬件事件原始计数值及算术派生比率（未开启 perf 时如实提示未采集）',
+    },
+    { key: 'channel_coupling', label: '测试组合对比', tip: '占空比响应曲线、单类施压多核增益与混合施压对比 η' },
     { key: 'steady_ecdf', label: '稳态 ECDF', tip: 'Solo vs Co-Run 累积分布与 Bootstrap 95% 置信区间' },
-  )
+  ]
   if (payload.value && payload.value.source !== 'live_board') {
     list.push({
       key: 'mechanisms',
@@ -632,7 +628,7 @@ function onPaDutyLeave() {
               :class="{ active: couplingSubTab === 'single_ch' }"
               @click="couplingSubTab = 'single_ch'"
             >
-              单通道同构饱和增益 ({{ payload.tim_coupling.single_channels.length }})
+              单类施压 1C vs 多核对比 ({{ payload.tim_coupling.single_channels.length }})
             </button>
             <button
               type="button"
@@ -693,12 +689,12 @@ function onPaDutyLeave() {
           </svg>
         </div>
 
-        <!-- 子图 B: 单通道 1核 vs 多核同构饱和增益 -->
+        <!-- 子图 B: 单类施压测试 1核 vs 多核同构增益 -->
         <div v-else-if="couplingSubTab === 'single_ch'">
           <div class="sec-hd" style="margin-bottom: 8px">
             <div style="display: flex; align-items: center; gap: 8px">
-              <h4>单通道隔离强度与同构多核饱和增益</h4>
-              <span class="rvs-info-dot" data-hover-tip="对比单核单位施压与多核同构施压的净干扰增幅 ΔT%，识别各独立通道的饱和余量。">说明</span>
+              <h4>单类施压测试 (1C vs 多核同构) 实测耗时增幅对比</h4>
+              <span class="rvs-info-dot" data-hover-tip="按施压测试程序类型对比 1 干扰核与多干扰核同构运行时的净耗时增幅 ΔT%（注：名称代表施压负载类型，非物理通道占用率）。">说明</span>
             </div>
           </div>
           <div class="single-ch-list">
@@ -732,12 +728,12 @@ function onPaDutyLeave() {
           </div>
         </div>
 
-        <!-- 子图 C: 多通道混合耦合协同系数 η_synergy -->
+        <!-- 子图 C: 多类混合施压 vs 单类叠加对比 η_synergy -->
         <div v-else>
           <div class="sec-hd" style="margin-bottom: 8px">
             <div style="display: flex; align-items: center; gap: 8px">
-              <h4>多通道耦合协同系数 η<sub>synergy</sub></h4>
-              <span class="rvs-info-dot" data-hover-tip="η = ΔT_comb / ΣΔT_single。区分超线性跨层联动恶化 (η > 1.08) 与总线队列打满导致的亚线性饱和掩蔽 (η < 0.85)。">公式</span>
+              <h4>多类混合施压 vs 单类线性叠加比值 η<sub>synergy</sub></h4>
+              <span class="rvs-info-dot" data-hover-tip="η = ΔT_comb / ΣΔT_single。对比多核运行不同施压测试程序时的实测 ΔT% 与各单类测试线性之和（仅基于耗时观测）。">公式</span>
             </div>
           </div>
           <div v-if="payload.tim_coupling.combined_synergy.length === 0" class="empty-note">
@@ -876,9 +872,9 @@ function onPaDutyLeave() {
         </div>
       </div>
 
-      <!-- ===== 层级 4：纯粹 PMU 硬件性能计数（多类可切换图表 + 明细三线表） ===== -->
+      <!-- ===== 层级 4：纯粹 PMU 硬件性能计数（仅展示真实 perf 计数，未采集时如实提示） ===== -->
       <div
-        v-if="(paLayer === 'pmu_attribution' || visiblePinnedPaLayers.includes('pmu_attribution')) && payload.pmu_topology"
+        v-if="paLayer === 'pmu_attribution' || visiblePinnedPaLayers.includes('pmu_attribution')"
         class="card"
       >
         <div v-if="paLayer !== 'pmu_attribution'" class="pa-sub-bar">
@@ -893,9 +889,13 @@ function onPaDutyLeave() {
         </div>
 
         <PmuCounterChartsPanel
+          v-if="payload.pmu_topology"
           :topology="payload.pmu_topology"
           :runs-history="payload.pmu_runs_history"
         />
+        <div v-else class="empty-note">
+          当前开发板尚未采集携带 Linux perf 硬件性能计数器的实验记录（在「多核干扰实验台」右下角勾选「☑ PMU」执行实测后，此处将展示真实硬件事件计数值与比率）。
+        </div>
       </div>
 
       <!-- ===== 层级 5：仅参考集模式下展示的多类争用调参机制对比 ===== -->

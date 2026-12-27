@@ -643,9 +643,10 @@ async function handleCancelBooking(bk: BookingData) {
 }
 
 function topPmuResources(run: ContentionRunData) {
-  const resMap = run.metrics?.summary?.pmu_topology?.resources
-  if (!resMap) return []
-  return Object.values(resMap)
+  const topo = run.metrics?.summary?.pmu_topology
+  if (!topo || topo.pmu_mode !== 'hardware_perf' || !topo.resources) return []
+  return Object.values(topo.resources)
+    .filter((n) => n.severity !== 'unmeasured' && (n.usage_pct || 0) > 0)
     .sort((a, b) => (b.usage_pct || 0) - (a.usage_pct || 0))
     .slice(0, 4)
 }
@@ -1289,14 +1290,14 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- 点开展开：PMU 共享存储瓶颈进度条 + 逐轮耗时对比条 + 一键复测 -->
+            <!-- 点开展开：仅在实测开启 perf 时展示硬件事件比率 + 逐轮耗时对比条 -->
             <div v-if="expandedRunId === r.id" class="mrc-detail">
               <div
-                v-if="r.metrics?.summary?.pmu_topology?.first_bottleneck"
+                v-if="r.metrics?.summary?.max_temp_c"
                 class="mrc-bottleneck-tag"
               >
-                首要共享资源瓶颈：<strong>{{ r.metrics.summary.pmu_topology.first_bottleneck }}</strong>
-                <span v-if="r.metrics.summary.max_temp_c"> · 峰值 {{ r.metrics.summary.max_temp_c }}°C</span>
+                实测结温峰值：<strong>{{ r.metrics.summary.max_temp_c }}°C</strong>
+                <span> · {{ r.metrics?.summary?.pmu_topology?.pmu_mode === 'hardware_perf' ? '已含 Linux perf 硬件计数' : '仅耗时测量 (未开 perf)' }}</span>
               </div>
 
               <div v-if="topPmuResources(r).length > 0" class="mrc-pmu-bars">

@@ -825,13 +825,35 @@ const swimlaneSvg = computed(() => {
     }
   })
 
-  const pts = sw.bus_load_trace.filter((p) => p.t_ms >= winStart - winDur * 0.08 && p.t_ms <= winEnd + winDur * 0.08)
-  const busPts = pts.length >= 2 ? pts : sw.bus_load_trace
-  const busLine = busPts
-    .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.t_ms).toFixed(1)},${yBus(p.load_pct).toFixed(1)}`)
+  // 第 5 轨改为 100% 真实的并发活跃施压核数阶梯轨 (0 核 -> 空转校准 0 核 -> Phase C 激活施压核数)，绝不虚构总线瞬时饱和度曲线
+  const bgTracks = sw.tracks.slice(1)
+  const maxBgCap = Math.max(1, bgTracks.length)
+  const activeBgAt = (t: number) =>
+    bgTracks.reduce(
+      (cnt, tr) =>
+        cnt +
+        (tr.segments.some((sg) => sg.state === 'stressor_burst' && t >= sg.start_ms && t < sg.end_ms)
+          ? 1
+          : 0),
+      0,
+    )
+  const maxActiveBg =
+    sw.active_bg_cores ??
+    bgTracks.filter((tr) => tr.segments.some((sg) => sg.state === 'stressor_burst')).length
+  const yCores = (c: number) =>
+    busTop + busH - 5 - (Math.min(maxBgCap, Math.max(0, c)) / maxBgCap) * (busH - 12)
+
+  const sampleN = 80
+  const coreStepPts: Array<{ t_ms: number; cores: number }> = []
+  for (let i = 0; i <= sampleN; i++) {
+    const t = winStart + (i / sampleN) * winDur
+    coreStepPts.push({ t_ms: t, cores: activeBgAt(t) })
+  }
+  const busLine = coreStepPts
+    .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.t_ms).toFixed(1)},${yCores(p.cores).toFixed(1)}`)
     .join(' ')
-  const busArea = busPts.length
-    ? `${busLine} L${xOf(busPts[busPts.length - 1].t_ms).toFixed(1)},${(busTop + busH).toFixed(1)} L${xOf(busPts[0].t_ms).toFixed(1)},${(busTop + busH).toFixed(1)} Z`
+  const busArea = coreStepPts.length
+    ? `${busLine} L${xOf(coreStepPts[coreStepPts.length - 1].t_ms).toFixed(1)},${(busTop + busH - 5).toFixed(1)} L${xOf(coreStepPts[0].t_ms).toFixed(1)},${(busTop + busH - 5).toFixed(1)} Z`
     : ''
 
   const ticks = [0, 0.2, 0.4, 0.6, 0.8, 1.0].map((r) => {
@@ -851,7 +873,6 @@ const swimlaneSvg = computed(() => {
       }
     })
 
-  const busKnots = sw.bus_load_trace.map((p) => ({ t: p.t_ms, y: p.load_pct }))
   let crosshair: null | {
     cx: number
     busCy: number
@@ -867,13 +888,8 @@ const swimlaneSvg = computed(() => {
   if (tlHoverMs.value !== null && tlHoverMs.value >= winStart && tlHoverMs.value <= winEnd) {
     const t = tlHoverMs.value
     const cx = xOf(t)
-    const busVal = interpKnots(
-      busKnots,
-      t,
-      busKnots.length ? busKnots[0].y : 0,
-      busKnots.length ? busKnots[busKnots.length - 1].y : 0,
-    )
-    const busCy = yBus(busVal)
+    const curActiveC = activeBgAt(t)
+    const busCy = yCores(curActiveC)
     const tr0 = sw.tracks[0]
     const seg0 = tr0?.segments.find((s) => t >= s.start_ms && t <= s.end_ms)
     const cpu0State = tr0 ? `${tr0.core_name}: ${seg0 ? seg0.label.slice(0, 16) : '空闲'}` : ''
@@ -886,7 +902,7 @@ const swimlaneSvg = computed(() => {
       cx,
       busCy,
       xLabel: `${t.toFixed(2)} ms`,
-      busLabel: `${busVal.toFixed(1)}%`,
+      busLabel: `${curActiveC} / ${maxBgCap} 核`,
       cpu0State,
       xPillX,
       boxX,
@@ -912,7 +928,9 @@ const swimlaneSvg = computed(() => {
     tracks,
     busLine,
     busArea,
-    satY: yBus(85),
+    maxActiveBg,
+    maxBgCap,
+    satY: yCores(maxBgCap),
     ticks,
     phases,
     hoverX: tlHoverMs.value !== null && tlHoverMs.value >= winStart && tlHoverMs.value <= winEnd ? xOf(tlHoverMs.value) : null,
@@ -955,11 +973,11 @@ const timelineHoverReadout = computed(() => {
       return `${tr.core_name}: ${seg ? seg.label.slice(0, 14) : 'Idle'}`
     })
     .join(' | ')
-  let busLoad = 0
-  for (const bp of sw.bus_load_trace) {
-    if (bp.t_ms <= t) busLoad = bp.load_pct
-  }
-  return `t = ${t.toFixed(2)} ms  ·  Bus=${busLoad.toFixed(0)}%  ·  ${states}`
+  const activeC = sw.tracks
+    .slice(1)
+    .filter((tr) => tr.segments.some((s) => s.state === 'stressor_burst' && t >= s.start_ms && t < s.end_ms))
+    .length
+  return `t = ${t.toFixed(2)} ms  ·  并发施压=${activeC}C  ·  ${states}`
 })
 
 const tlCaliperDelta = computed(() => {
@@ -1807,11 +1825,11 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot' |
             </g>
           </g>
 
-          <!-- 第 5 轨：共享存储控制器与互连总线瞬时负载轨 -->
+          <!-- 第 5 轨：并发活跃后台施压核数阶梯轨（基于实际配置阶段，零虚构总线饱和度） -->
           <rect x="4" :y="swimlaneSvg.busTop" :width="swimlaneSvg.padL - 8" :height="swimlaneSvg.busH" fill="#364152" />
-          <text x="10" :y="swimlaneSvg.busTop + 20" font-size="10" font-weight="700" fill="#f1f5f9" font-family="Consolas, monospace">BUS / LLC LOAD</text>
+          <text x="10" :y="swimlaneSvg.busTop + 20" font-size="9.6" font-weight="700" fill="#f1f5f9" font-family="Consolas, monospace">ACTIVE STRESSORS</text>
           <text x="10" :y="swimlaneSvg.busTop + 36" font-size="9.2" fill="#cbd5e1" font-family="Consolas, 'Microsoft YaHei', sans-serif">
-            峰值饱和度 {{ profile.core_swimlanes.peak_bus_load_pct }}%
+            并发施压 {{ swimlaneSvg.maxActiveBg }} / {{ swimlaneSvg.maxBgCap }} 核
           </text>
 
           <rect :x="swimlaneSvg.padL" :y="swimlaneSvg.busTop" :width="swimlaneSvg.innerW" :height="swimlaneSvg.busH" fill="#f9fbfd" stroke="#c5ceda" />
@@ -1843,7 +1861,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot' |
             <text :x="swimlaneSvg.crosshair.xPillX + 40" :y="swimlaneSvg.busTop + swimlaneSvg.busH + 13" text-anchor="middle" font-size="8.8" font-weight="700" fill="#f8fafc" font-family="Consolas, monospace">X={{ swimlaneSvg.crosshair.xLabel }}</text>
             <rect :x="swimlaneSvg.crosshair.boxX" :y="swimlaneSvg.crosshair.boxY" :width="swimlaneSvg.crosshair.boxW" :height="swimlaneSvg.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
             <text :x="swimlaneSvg.crosshair.boxX + 7" :y="swimlaneSvg.crosshair.boxY + 13.5" font-size="9.2" font-weight="700" fill="#0f172a" font-family="Consolas, monospace">X = {{ swimlaneSvg.crosshair.xLabel }}</text>
-            <text :x="swimlaneSvg.crosshair.boxX + 7" :y="swimlaneSvg.crosshair.boxY + 28" font-size="9" font-weight="700" fill="#2b4c7e" font-family="Consolas, 'Microsoft YaHei', monospace">总线负载 Y = {{ swimlaneSvg.crosshair.busLabel }}</text>
+            <text :x="swimlaneSvg.crosshair.boxX + 7" :y="swimlaneSvg.crosshair.boxY + 28" font-size="9" font-weight="700" fill="#2b4c7e" font-family="Consolas, 'Microsoft YaHei', monospace">活跃施压核 Y = {{ swimlaneSvg.crosshair.busLabel }}</text>
             <text :x="swimlaneSvg.crosshair.boxX + 7" :y="swimlaneSvg.crosshair.boxY + 41.5" font-size="8.6" fill="#334155" font-family="Consolas, 'Microsoft YaHei', monospace">{{ swimlaneSvg.crosshair.cpu0State }}</text>
           </g>
         </svg>
