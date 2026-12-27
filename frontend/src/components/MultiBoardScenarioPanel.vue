@@ -833,7 +833,7 @@ watch(
           title="展开或收起：按真机实测 Solo 自动标定预算 / 按阶段预算反推校准单帧迭代数"
           @click="showBudgetCalibBar = !showBudgetCalibBar"
         >
-          ⏱ {{ showBudgetCalibBar ? '▾ 预算标定' : '预算标定' }}
+          {{ showBudgetCalibBar ? '▾ 预算标定' : '预算标定' }}
         </button>
         <button
           type="button"
@@ -915,7 +915,7 @@ watch(
           title="若已绑定开发板且尚未真机实测，先自动跑一次真机 Solo，再按 Solo×安全裕度设定各节点预算与端到端总时限"
           @click="calibrateBudgetsFromSolo(true)"
         >
-          🎯 按真机 Solo 一键标定全链路预算
+          按真机 Solo 一键标定全链路预算
         </button>
 
         <span class="mcd-sep">|</span>
@@ -1096,7 +1096,7 @@ watch(
           :title="isMbLayerPinned(tb.key) ? '取消固定对照' : '固定到下方同屏对照'"
           @click.stop="togglePinMbLayer(tb.key)"
         >
-          {{ isMbLayerPinned(tb.key) ? '📌' : '⊕' }}
+          {{ isMbLayerPinned(tb.key) ? '已钉' : '⊕' }}
         </button>
       </div>
       <button
@@ -1112,7 +1112,7 @@ watch(
     <!-- 3. 图示一：交互式多板架构与跨域因果链 DAG 拓扑图 -->
     <div v-if="mbViewLayer === 'topology' || isMbLayerPinned('topology')" class="mb-diagram-zone">
       <div class="mbd-head">
-        <strong>{{ mbViewLayer !== 'topology' ? '📌 ' : '' }}多板节点映射与因果链拓扑图（点击任意节点可在下方自由切换「固定真实应用」或「最坏干扰搜索」）</strong>
+        <strong>多板节点映射与因果链拓扑图</strong>
         <button
           v-if="mbViewLayer !== 'topology'"
           type="button"
@@ -1486,7 +1486,7 @@ watch(
               :title="`按当前节点单核 Solo × ${stageHeadroomFactor(activeStageEdit)}× 安全裕度自动设定本节点预算并同步端到端总时限`"
               @click="calibrateBudgetsFromSolo(true, activeStageEdit.stage_id)"
             >
-              🎯 按Solo定预算
+              按Solo定预算
             </button>
             <button
               type="button"
@@ -1636,7 +1636,7 @@ watch(
       class="mb-diagram-zone"
     >
       <div class="mbd-head">
-        <strong>{{ mbViewLayer !== 'gantt' ? '📌 ' : '' }}端到端因果链时序甘特图（单核理想链路 vs 当前背景负载链路）</strong>
+        <strong>端到端因果链时序甘特图</strong>
         <div class="mb-gantt-legend">
           <span><i class="g-sw solo" />单核计算耗时</span>
           <span><i class="g-sw net" />同板多核争用延时 (+ΔT)</span>
@@ -1768,7 +1768,7 @@ watch(
         v-if="mbViewLayer !== 'table'"
         style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 12px; color: #1e293b"
       >
-        <strong>📌 阶段时限与争用延时汇总表</strong>
+        <strong>阶段时限与争用延时汇总表</strong>
         <button type="button" class="mbl-clr" @click="togglePinMbLayer('table')">✕ 取消固定</button>
       </div>
       <table class="mb-clean-table">

@@ -22,50 +22,17 @@ const onlineBoards = computed(() =>
 const lockedCount = computed(() => boards.value.filter((b) => !!b.locked_by).length)
 const totalRuns = computed(() => contentionCount.value + batchCount.value + tuneCount.value)
 
-const visualEntryCards = [
-  {
-    key: 'schemes',
-    title: '多核干扰实验台',
-    tag: '单板 · 主实验入口',
-    desc: '单块开发板内的片上多核干扰配置与配对实测；也可按需套用方案模板',
-    to: '/contention',
-  },
-  {
-    key: 'batch',
-    title: '批量干扰测试',
-    tag: '单板 · 多程序×多方案',
-    desc: '在单板上勾选多款被测程序与干扰队列自动依次运行对比',
-    to: { path: '/contention', query: { tab: 'batch' } },
-  },
-  {
-    key: 'autotune',
-    title: '最坏干扰搜索',
-    tag: '单板 · 自动寻优+程序库',
-    desc: '在单板上自动搜索最大减速干扰参数，并管理 C 测试程序库',
-    to: { path: '/contention', query: { tab: 'autotune' } },
-  },
-  {
-    key: 'multiboard',
-    title: '多板协同测试',
-    tag: '多板系统 · 跨节点流水线',
-    desc: '最高层系统级测试：串联多块单板多核节点组成流水线，评估跨板端到端耗时',
-    to: { path: '/contention', query: { tab: 'multiboard' } },
-  },
-  {
-    key: 'analytics',
-    title: '执行耗时分布',
-    tag: '结果 · 直方图与分位',
-    desc: '查看单核与多核并发执行耗时直方图、分位箱线图与实测最大耗时',
-    to: { path: '/contention', query: { tab: 'analytics', layer: 'wcet_timing' } },
-  },
-  {
-    key: 'pmu',
-    title: 'PMU 性能计数',
-    tag: '结果 · 硬件事件计数值',
-    desc: '查看 Linux perf 采集的单核与多核并发硬件事件计数值及多类对比图表',
-    to: { path: '/contention', query: { tab: 'analytics', layer: 'pmu_attribution' } },
-  },
-]
+const heroHeadline = computed(() => {
+  if (loading.value) return '正在读取开发板状态与实测记录...'
+  if (onlineBoards.value.length > 0) {
+    const first = onlineBoards.value[0]
+    return `${first.name} 在线就绪 — 可直接下发单核基线或多核干扰实测`
+  }
+  if (boards.value.length > 0) {
+    return `${boards.value.length} 台已登记板卡当前离线 — 可查阅已有 ${totalRuns.value} 组实测数据或检查连接`
+  }
+  return '尚未接入开发板 — 先搜索局域网/直连板卡即可开展实板测量'
+})
 
 async function fetchOverview() {
   loading.value = true
@@ -96,402 +63,478 @@ onMounted(fetchOverview)
 </script>
 
 <template>
-  <div class="duo-dash-shell">
-    <!-- 中心化欢迎主横幅 -->
-    <section class="duo-dash-hero">
-      <div class="ddh-text">
-        <span class="ddh-pill">
-          <i class="dot" :class="{ ok: onlineBoards.length > 0 }"></i>
-          在线板卡 {{ onlineBoards.length }} / {{ boards.length }} 台 · 累计实测 {{ totalRuns }} 组 · 预约 {{ activeBookingCount }} 项
-        </span>
-        <h1>今天想开展哪项多核干扰实验？</h1>
-        <p>无需必选方案模板即可直接测单核基线或自由配核实测；也可按需选用方案、批量测试、搜索最坏干扰或开展多板协同</p>
+  <div class="dash-bench">
+    <!-- 单行处境式主状态头（无顶部 eyebrow 小胶囊，只保留实时读数与主动作） -->
+    <header class="db-header">
+      <div class="dbh-main">
+        <h1>{{ heroHeadline }}</h1>
+        <div class="dbh-metrics mono">
+          <span>在线 <b>{{ onlineBoards.length }}/{{ boards.length }}</b></span>
+          <i></i>
+          <span>单测 <b>{{ contentionCount }}</b></span>
+          <i></i>
+          <span>批跑 <b>{{ batchCount }}</b></span>
+          <i></i>
+          <span>最坏搜索 <b>{{ tuneCount }}</b></span>
+          <template v-if="activeBookingCount > 0">
+            <i></i>
+            <span>活跃预约 <b>{{ activeBookingCount }}</b></span>
+          </template>
+        </div>
       </div>
-      <div class="ddh-actions">
-        <router-link to="/contention" class="ddh-cta-btn">进入实验台 · 开始测试 →</router-link>
-        <button type="button" class="ddh-ghost-btn" :disabled="loading" @click="fetchOverview">
-          {{ loading ? '刷新中...' : '↻ 刷新板卡' }}
+      <div class="dbh-actions">
+        <button type="button" class="db-btn" :disabled="loading" @click="fetchOverview">
+          {{ loading ? '检测中...' : '刷新状态' }}
         </button>
+        <router-link v-if="onlineBoards.length === 0 && boards.length === 0" to="/boards" class="db-btn primary">
+          搜索并接入开发板 →
+        </router-link>
+        <router-link v-else to="/contention" class="db-btn primary">
+          进入多核干扰实验台 →
+        </router-link>
       </div>
-    </section>
+    </header>
 
-    <div v-if="loadError" class="err-strip">{{ loadError }}</div>
+    <div v-if="loadError" class="db-err">{{ loadError }}</div>
 
-    <!-- 中心四张带示例图的简洁跳转卡片 -->
-    <section class="duo-entry-grid">
-      <router-link
-        v-for="card in visualEntryCards"
-        :key="card.key"
-        :to="card.to"
-        class="duo-entry-card"
-        :class="{ primary: card.key === 'schemes' }"
-      >
-        <div class="dec-art">
-          <VisioSchematics mode="dashboard" :variant="card.key" />
-        </div>
-
-        <div class="dec-body">
-          <div class="dec-title-row">
-            <h3>{{ card.title }}</h3>
-            <span class="dec-tag">{{ card.tag }}</span>
+    <!-- 非对称双栏主从布局：左主舞台（实验台 + 板卡直连拓扑条），右紧凑工作流索引 -->
+    <div class="db-split">
+      <!-- 左侧主焦点：多核实验台与物理板卡直连台 -->
+      <section class="db-primary-stage">
+        <router-link to="/contention" class="db-hero-visual">
+          <div class="dhv-art">
+            <VisioSchematics mode="dashboard" variant="schemes" />
           </div>
-          <p>{{ card.desc }}</p>
-        </div>
-      </router-link>
-    </section>
-
-    <!-- 接入开发板简洁列表（悬停查看完整微架构与占用信息） -->
-    <section class="duo-board-section">
-      <div class="dbs-head">
-        <h2>已接入开发板 ({{ boards.length }})</h2>
-        <div class="dbs-links">
-          <span v-if="lockedCount > 0" class="dbs-lock-tip">{{ lockedCount }} 台排他锁定中</span>
-          <router-link :to="{ path: '/contention', query: { view: 'topology' } }" class="sec-link">硬件存储拓扑</router-link>
-          <span>·</span>
-          <router-link to="/calendar" class="sec-link">预约日历</router-link>
-          <span>·</span>
-          <router-link to="/boards" class="sec-link">开发板管理 →</router-link>
-        </div>
-      </div>
-
-      <div v-if="loading" class="empty-box">正在读取开发板状态...</div>
-      <div v-else-if="boards.length === 0" class="empty-box">
-        暂未接入开发板，请前往 <router-link to="/boards">开发板管理</router-link> 自动搜索或添加 SSH 开发板。
-      </div>
-      <div v-else class="duo-board-list">
-        <div
-          v-for="b in boards"
-          :key="b.id"
-          class="duo-board-row"
-          :class="b.status"
-          :title="`${b.hw_info?.model || b.name}\n连接: ${b.conn_type.toUpperCase()} ${b.host || b.serial_port || ''}\n核心: ${b.hw_info?.cpu_cores || 4} 核 · LLC ${b.hw_info?.llc_kb || 1024} KiB · ${b.hw_info?.governor || 'performance'}`"
-        >
-          <div class="dbr-main">
-            <span class="status-dot" :class="b.status"></span>
-            <strong>{{ b.name }}</strong>
-            <span class="dbr-chip">{{ b.hw_info?.cpu_cores || 4 }}核 · LLC {{ b.hw_info?.llc_kb || 1024 }}K</span>
-            <span v-if="b.hw_info?.temp_c !== undefined" class="dbr-chip">{{ b.hw_info.temp_c }}°C</span>
-            <span class="status-pill" :class="{ online: b.status === 'online', locked: !!b.locked_by }">
-              {{ b.locked_by ? `${b.locked_by_name || '成员'}占用` : b.status === 'online' ? '在线就绪' : '离线' }}
-            </span>
+          <div class="dhv-foot">
+            <strong>多核干扰实验台</strong>
+            <span>自由配置受测核与后台施压核，立即执行三相配对计时 →</span>
           </div>
-          <div class="dbr-acts">
-            <router-link to="/contention" class="btn-card primary">进入实验台</router-link>
-            <router-link v-if="b.conn_type === 'ssh'" :to="'/ssh-terminal/' + b.id" class="btn-card">
-              SSH 终端
-            </router-link>
+        </router-link>
+
+        <div class="db-boards-block">
+          <div class="dbb-head">
+            <strong>接入开发板 ({{ boards.length }})</strong>
+            <div class="dbb-links">
+              <span v-if="lockedCount > 0" class="warn-tag">{{ lockedCount }} 台锁定中</span>
+              <router-link :to="{ path: '/contention', query: { view: 'topology' } }">存储拓扑</router-link>
+              <router-link to="/calendar">预约日历</router-link>
+              <router-link to="/boards">板卡管理 →</router-link>
+            </div>
+          </div>
+
+          <div v-if="loading" class="dbb-empty">正在读取板卡连接与遥测...</div>
+          <div v-else-if="boards.length === 0" class="dbb-empty">
+            尚未登记开发板 — 前往 <router-link to="/boards">开发板管理</router-link> 一键扫描本机或局域网 SSH 板卡。
+          </div>
+          <div v-else class="dbb-rows">
+            <div
+              v-for="b in boards"
+              :key="b.id"
+              class="dbb-row"
+              :class="{ offline: b.status !== 'online' && b.status !== 'busy' }"
+            >
+              <div class="dbbr-info">
+                <span class="st-dot" :class="b.status"></span>
+                <strong>{{ b.name }}</strong>
+                <span class="mono-meta">
+                  {{ b.hw_info?.cpu_cores || 4 }}C · LLC {{ b.hw_info?.llc_kb || 1024 }}K
+                  <template v-if="b.hw_info?.temp_c !== undefined"> · {{ b.hw_info.temp_c }}°C</template>
+                </span>
+                <!-- 标签只给特别的信息：正常在线不贴多余胶囊，仅异常/锁定/非定频时贴标签 -->
+                <span v-if="b.locked_by" class="sp-tag warn">{{ b.locked_by_name || '成员' }}占用</span>
+                <span v-else-if="b.status !== 'online' && b.status !== 'busy'" class="sp-tag muted">离线</span>
+                <span
+                  v-if="b.hw_info?.governor && b.hw_info.governor !== 'performance'"
+                  class="sp-tag warn"
+                >
+                  {{ b.hw_info.governor }}
+                </span>
+              </div>
+              <div class="dbbr-acts">
+                <router-link v-if="b.conn_type === 'ssh'" :to="'/ssh-terminal/' + b.id" class="row-link">
+                  SSH
+                </router-link>
+                <router-link to="/contention" class="row-link accent">开测 →</router-link>
+              </div>
+            </div>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
+
+      <!-- 右侧次级索引：按「自动化压测」与「数据分析取证」分组，无框套框、无等大肥卡 -->
+      <aside class="db-side-rail">
+        <div class="dsr-group">
+          <div class="dsr-group-hd">自动化与系统级压测</div>
+          <router-link :to="{ path: '/contention', query: { tab: 'batch' } }" class="dsr-item">
+            <div class="dsri-main">
+              <strong>批量干扰测试</strong>
+              <span>多款被测程序 × 多组施压队列依次矩阵实测</span>
+            </div>
+            <code class="mono">{{ batchCount }} 批</code>
+          </router-link>
+          <router-link :to="{ path: '/contention', query: { tab: 'autotune' } }" class="dsr-item">
+            <div class="dsri-main">
+              <strong>最坏干扰搜索</strong>
+              <span>自动演化搜索单板最大致慢参数组合与管理程序库</span>
+            </div>
+            <code class="mono">{{ tuneCount }} 次</code>
+          </router-link>
+          <router-link :to="{ path: '/contention', query: { tab: 'multiboard' } }" class="dsr-item">
+            <div class="dsri-main">
+              <strong>多板协同测试</strong>
+              <span>串联跨板 DAG / 流水线节点核算端到端总时限</span>
+            </div>
+            <code class="mono">DAG</code>
+          </router-link>
+        </div>
+
+        <div class="dsr-group">
+          <div class="dsr-group-hd">实测数据、图表与适航报告</div>
+          <router-link :to="{ path: '/contention', query: { tab: 'workbook', wb: 'charts' } }" class="dsr-item">
+            <div class="dsri-main">
+              <strong>图表与数据台账</strong>
+              <span>折线、小提琴、热力图、施压测试对比与逐轮区间筛选</span>
+            </div>
+            <code class="mono">{{ totalRuns }} 组</code>
+          </router-link>
+          <router-link :to="{ path: '/contention', query: { tab: 'analytics', layer: 'wcet_timing' } }" class="dsr-item">
+            <div class="dsri-main">
+              <strong>耗时分布与 PMU 计数</strong>
+              <span>单次配对直方图、三相时间线与实板 Linux perf 计数</span>
+            </div>
+            <code class="mono">perf</code>
+          </router-link>
+          <router-link :to="{ path: '/contention', query: { tab: 'workbook', wb: 'avionics' } }" class="dsr-item">
+            <div class="dsri-main">
+              <strong>AC 20-193 适航辅助报告</strong>
+              <span>DO-178C 时限裕度核算、硬件 HSI 与证据 UID 追溯</span>
+            </div>
+            <code class="mono">PDF/MD</code>
+          </router-link>
+        </div>
+      </aside>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.duo-dash-shell {
-  max-width: 1020px;
+.dash-bench {
+  max-width: 1180px;
   margin: 0 auto;
-  padding: 8px 6px 28px;
   display: flex;
   flex-direction: column;
-  gap: 22px;
-}
-
-.duo-dash-hero {
-  background: var(--rvs-bg-panel, #ffffff);
-  border: 1.5px solid var(--rvs-border, #d6e1db);
-  border-radius: 16px;
-  padding: 22px 26px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
   gap: 20px;
-  flex-wrap: wrap;
 }
-.ddh-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  background: var(--rvs-bg-sub, #eff5f1);
-  border: 1px solid var(--rvs-border, #d6e1db);
-  padding: 4px 12px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--rvs-text-muted, #556b60);
-  margin-bottom: 10px;
-}
-.ddh-pill .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #94a3b8;
-}
-.ddh-pill .dot.ok {
-  background: var(--rvs-ok, #1e7f5c);
-}
-.ddh-text h1 {
-  font-size: 22px;
-  font-weight: 800;
-  color: var(--rvs-text-main, #162820);
-  margin: 0 0 6px;
-}
-.ddh-text p {
-  font-size: 13.5px;
-  color: var(--rvs-text-muted, #586e63);
-  margin: 0;
-}
-.ddh-actions {
+
+.db-header {
   display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.ddh-cta-btn {
-  background: var(--rvs-accent, #1f6f54);
-  color: #ffffff;
-  text-decoration: none;
-  font-size: 14px;
-  font-weight: 800;
-  padding: 11px 20px;
-  border-radius: 12px;
-  box-shadow: 0 3px 0 rgba(18, 68, 51, 0.42);
-  transition: transform 0.1s ease, background 0.14s ease;
-  white-space: nowrap;
-}
-.ddh-cta-btn:hover {
-  background: var(--rvs-accent-hover, #185a43);
-  transform: translateY(-1px);
-}
-.ddh-ghost-btn {
-  background: var(--rvs-bg-sub, #eff5f1);
-  border: 1px solid var(--rvs-border-strong, #c5d4cc);
-  color: var(--rvs-text-main, #1c3027);
-  padding: 10px 14px;
-  border-radius: 12px;
-  font-size: 12.8px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.ddh-ghost-btn:hover:not(:disabled) {
-  border-color: var(--rvs-accent, #1f6f54);
-  color: var(--rvs-accent, #1f6f54);
-}
-
-.err-strip {
-  background: var(--rvs-danger-bg);
-  border: 1px solid var(--rvs-danger);
-  color: var(--rvs-danger);
-  padding: 10px 14px;
-  border-radius: 10px;
-  font-size: 13px;
-}
-
-.duo-entry-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  justify-content: space-between;
+  align-items: flex-end;
   gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--rvs-border-strong, #cbd5e1);
 }
-@media (max-width: 760px) {
-  .duo-entry-grid {
-    grid-template-columns: 1fr;
-  }
-}
-.duo-entry-card {
-  background: var(--rvs-bg-panel, #ffffff);
-  border: 2px solid var(--rvs-border, #d6e1db);
-  border-bottom-width: 4px;
-  border-radius: 16px;
-  padding: 16px 18px;
-  text-decoration: none;
+.dbh-main {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  transition: transform 0.12s ease, border-color 0.14s ease, background 0.14s ease;
+  gap: 5px;
 }
-.duo-entry-card.primary {
-  border-color: var(--rvs-accent, #1f6f54);
-}
-.duo-entry-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--rvs-accent, #1f6f54);
-  background: var(--rvs-accent-soft, #eef6f2);
-}
-.dec-art {
-  width: 100%;
-  border-radius: 6px;
-  overflow: hidden;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-}
-.dec-title-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
-.dec-title-row h3 {
-  font-size: 16px;
+.dbh-main h1 {
+  font-size: 18.5px;
   font-weight: 800;
-  color: var(--rvs-text-main, #162820);
-  margin: 0;
+  color: var(--rvs-text-main, #1e293b);
+  letter-spacing: -0.2px;
 }
-.dec-tag {
-  font-size: 11.2px;
-  font-weight: 700;
-  background: var(--rvs-accent-soft, #e5f2ec);
-  color: var(--rvs-accent, #1f6f54);
-  padding: 2px 9px;
-  border-radius: 999px;
-}
-.dec-body p {
-  font-size: 12.8px;
-  color: var(--rvs-text-muted, #5a7065);
-  margin: 5px 0 0;
-  line-height: 1.45;
-}
-
-.duo-board-section {
+.dbh-metrics {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.dbs-head {
-  display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 9px;
   flex-wrap: wrap;
-  gap: 8px;
-}
-.dbs-head h2 {
-  font-size: 15px;
-  font-weight: 800;
-  color: var(--rvs-text-main, #162820);
-  margin: 0;
-}
-.dbs-links {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  color: var(--rvs-text-muted);
-}
-.dbs-lock-tip {
-  background: var(--rvs-warn-bg);
-  color: var(--rvs-warn);
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 700;
-}
-.sec-link {
-  color: var(--rvs-accent, #1f6f54);
-  font-weight: 700;
-  text-decoration: none;
-}
-.sec-link:hover {
-  text-decoration: underline;
-}
-
-.duo-board-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.duo-board-row {
-  background: var(--rvs-bg-panel, #ffffff);
-  border: 1.5px solid var(--rvs-border, #d6e1db);
-  border-radius: 12px;
-  padding: 12px 16px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.duo-board-row.offline {
-  opacity: 0.76;
-}
-.dbr-main {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.dbr-main strong {
-  font-size: 14.5px;
-  color: var(--rvs-text-main, #162820);
-}
-.dbr-chip {
-  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
   font-size: 12px;
-  color: var(--rvs-text-muted, #586e63);
-  background: var(--rvs-bg-sub, #eff5f1);
-  padding: 2px 9px;
-  border-radius: 999px;
+  color: var(--rvs-text-muted, #64748b);
 }
-.status-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #94a3b8;
+.dbh-metrics b {
+  color: var(--rvs-text-main, #1e293b);
 }
-.status-dot.online {
-  background: var(--rvs-ok, #1e7f5c);
+.dbh-metrics i {
+  width: 1px;
+  height: 11px;
+  background: var(--rvs-border-strong, #cbd5e1);
 }
-.status-dot.busy {
-  background: #d97706;
-}
-.status-pill {
-  font-size: 11.5px;
-  font-weight: 700;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--rvs-bg-sub);
-  color: var(--rvs-text-muted);
-}
-.status-pill.online {
-  background: var(--rvs-ok-bg);
-  color: var(--rvs-ok);
-}
-.status-pill.locked {
-  background: var(--rvs-warn-bg);
-  color: var(--rvs-warn);
-}
-.dbr-acts {
+
+.dbh-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
 }
-.btn-card {
-  background: var(--rvs-bg-sub, #eff5f1);
-  border: 1px solid var(--rvs-border-strong, #c5d4cc);
-  color: var(--rvs-text-main, #1c3027);
-  padding: 6px 13px;
-  border-radius: 999px;
-  font-size: 12.2px;
+.db-btn {
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1px solid var(--rvs-border-strong, #cbd5e1);
+  color: var(--rvs-text-main, #1e293b);
+  font-size: 12.5px;
   font-weight: 700;
+  padding: 7px 14px;
+  border-radius: 3px;
+  cursor: pointer;
   text-decoration: none;
 }
-.btn-card:hover {
+.db-btn:hover:not(:disabled) {
   border-color: var(--rvs-accent);
   color: var(--rvs-accent);
 }
-.btn-card.primary {
-  background: var(--rvs-accent, #1f6f54);
-  border-color: var(--rvs-accent, #1f6f54);
+.db-btn.primary {
+  background: var(--rvs-accent, #157f68);
+  border-color: var(--rvs-accent, #157f68);
   color: #ffffff;
 }
-.btn-card.primary:hover {
-  background: var(--rvs-accent-hover, #185a43);
+.db-btn.primary:hover {
+  background: var(--rvs-accent-hover, #0d5c4b);
   color: #ffffff;
 }
-.empty-box {
-  background: var(--rvs-bg-panel);
-  border: 1px dashed var(--rvs-border-strong);
-  padding: 24px;
-  text-align: center;
+
+.db-err {
+  background: var(--rvs-danger-bg);
+  border-left: 3px solid var(--rvs-danger);
+  color: var(--rvs-danger);
+  padding: 8px 12px;
+  font-size: 12.5px;
+}
+
+.db-split {
+  display: grid;
+  grid-template-columns: 1.48fr 1fr;
+  gap: 22px;
+  align-items: start;
+}
+@media (max-width: 920px) {
+  .db-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+.db-primary-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.db-hero-visual {
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1px solid var(--rvs-border-strong, #cbd5e1);
+  border-top: 2px solid var(--rvs-accent, #157f68);
+  border-radius: 3px;
+  padding: 14px 16px;
+  text-decoration: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.db-hero-visual:hover {
+  border-color: var(--rvs-accent);
+}
+.dhv-art {
+  width: 100%;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+}
+.dhv-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--rvs-border, #e4e8ee);
+}
+.dhv-foot strong {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--rvs-text-main);
+}
+.dhv-foot span {
+  font-size: 12.2px;
+  color: var(--rvs-accent);
+  font-weight: 600;
+}
+
+.db-boards-block {
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1px solid var(--rvs-border, #e4e8ee);
+  border-radius: 3px;
+}
+.dbb-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 13px;
+  background: var(--rvs-bg-sub, #f1f3f6);
+  border-bottom: 1px solid var(--rvs-border, #e4e8ee);
+}
+.dbb-head strong {
+  font-size: 12.8px;
+  color: var(--rvs-text-main);
+}
+.dbb-links {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+}
+.dbb-links a {
+  color: var(--rvs-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.dbb-links a:hover {
+  text-decoration: underline;
+}
+.warn-tag {
+  background: var(--rvs-warn-bg);
+  color: var(--rvs-warn);
+  padding: 1px 6px;
+  border-radius: 2px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.dbb-empty {
+  padding: 18px 14px;
+  font-size: 12.5px;
   color: var(--rvs-text-muted);
+}
+.dbb-rows {
+  display: flex;
+  flex-direction: column;
+}
+.dbb-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 13px;
+  border-bottom: 1px solid var(--rvs-border, #e4e8ee);
+}
+.dbb-row:last-child {
+  border-bottom: none;
+}
+.dbb-row.offline {
+  opacity: 0.72;
+}
+.dbbr-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 13px;
-  border-radius: 12px;
+}
+.st-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+.st-dot.online {
+  background: var(--rvs-ok, #157f68);
+}
+.st-dot.busy {
+  background: #d97706;
+}
+.mono-meta {
+  font-family: Consolas, monospace;
+  font-size: 11.8px;
+  color: var(--rvs-text-muted);
+}
+.sp-tag {
+  font-size: 10.8px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 2px;
+}
+.sp-tag.warn {
+  background: var(--rvs-warn-bg);
+  color: var(--rvs-warn);
+}
+.sp-tag.muted {
+  background: var(--rvs-bg-sub);
+  color: var(--rvs-text-muted);
+}
+.dbbr-acts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.row-link {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rvs-text-muted);
+  text-decoration: none;
+}
+.row-link:hover,
+.row-link.accent {
+  color: var(--rvs-accent);
+}
+
+.db-side-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.dsr-group {
+  background: var(--rvs-bg-panel, #ffffff);
+  border: 1px solid var(--rvs-border, #e4e8ee);
+  border-radius: 3px;
+}
+.dsr-group-hd {
+  padding: 7px 12px;
+  background: var(--rvs-bg-sub, #f1f3f6);
+  border-bottom: 1px solid var(--rvs-border, #e4e8ee);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--rvs-text-muted);
+}
+.dsr-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--rvs-border, #e4e8ee);
+  text-decoration: none;
+}
+.dsr-item:last-child {
+  border-bottom: none;
+}
+.dsr-item:hover {
+  background: var(--rvs-accent-soft, #edf8f5);
+}
+.dsri-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dsri-main strong {
+  font-size: 13.2px;
+  font-weight: 700;
+  color: var(--rvs-text-main);
+}
+.dsri-main span {
+  font-size: 11.6px;
+  color: var(--rvs-text-muted);
+}
+.dsr-item code {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--rvs-accent);
+  background: var(--rvs-bg-sub);
+  padding: 2px 6px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+.mono {
+  font-family: Consolas, ui-monospace, monospace;
 }
 </style>

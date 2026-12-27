@@ -1135,7 +1135,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot' |
           :title="isPanePinned(pm.key) ? `取消固定「${pm.label}」` : `固定「${pm.label}」到下方对照区`"
           @click.stop="togglePinPane(pm.key)"
         >
-          {{ isPanePinned(pm.key) ? '📌' : '⊕' }}
+          {{ isPanePinned(pm.key) ? '已钉' : '⊕' }}
         </button>
       </div>
 
@@ -1158,7 +1158,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot' |
           :class="{ on: isPanePinned(activeSection) }"
           @click="togglePinPane(activeSection)"
         >
-          {{ isPanePinned(activeSection) ? '📌 已固定对照' : '⊕ 固定当前图' }}
+          {{ isPanePinned(activeSection) ? '已固定对照' : '+ 固定当前图' }}
         </button>
         <label class="vn-chk"><input type="checkbox" v-model="showGridLines" /> 网格线</label>
         <label class="vn-chk" title="显示或隐藏单核均值 T_solo、P95 分位线与实测最大值 Max 统计标线"><input type="checkbox" v-model="showRefMarkers" /> 统计标线</label>
@@ -1543,7 +1543,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot' |
           <span class="dt-title">执行耗时分布（直方图 / 平滑密度 / 累积 CDF / 对数尾部超越 1-CDF）与双游标测距</span>
           <div class="dt-btns">
             <button type="button" class="btn-dock-tool" :class="{ on: isPanePinned('etp') }" @click="togglePinPane('etp')">
-              {{ isPanePinned('etp') ? '📌 已固定' : '⊕ 固定对照' }}
+              {{ isPanePinned('etp') ? '已固定' : '+ 固定对照' }}
             </button>
             <button type="button" class="btn-dock-tool" @click="fullscreenPane = 'etp'">⊕ 放大</button>
           </div>
@@ -1659,7 +1659,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot' |
           <span class="dt-title">多场景实测耗时分位箱线图 ([Min, Q1, P50, Q3, P95, ◆Max])</span>
           <div class="dt-btns">
             <button type="button" class="btn-dock-tool" :class="{ on: isPanePinned('boxplot') }" @click="togglePinPane('boxplot')">
-              {{ isPanePinned('boxplot') ? '📌 已固定' : '⊕ 固定对照' }}
+              {{ isPanePinned('boxplot') ? '已固定' : '+ 固定对照' }}
             </button>
             <button type="button" class="btn-dock-tool" @click="fullscreenPane = 'boxplot'">⊕ 放大</button>
           </div>
@@ -1876,7 +1876,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot' |
         </span>
         <div class="dt-btns">
           <button type="button" class="btn-dock-tool" :class="{ on: isPanePinned('hem_reg') }" @click="togglePinPane('hem_reg')">
-            {{ isPanePinned('hem_reg') ? '📌 已固定' : '⊕ 固定对照' }}
+            {{ isPanePinned('hem_reg') ? '已固定' : '+ 固定对照' }}
           </button>
           <button type="button" class="btn-dock-tool" @click="fullscreenPane = 'hem_reg'">⊕ 放大</button>
         </div>
@@ -1942,7 +1942,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot' |
     <!-- ===== 用户按需固定的时序对照图表区 ===== -->
     <div v-if="visiblePinnedPanes.length > 0" class="mc-pinned-tray">
       <div class="mcp-head">
-        <span class="mcp-title">📌 已固定对照图表 ({{ visiblePinnedPanes.length }})</span>
+        <span class="mcp-title">已固定对照图表 ({{ visiblePinnedPanes.length }})</span>
         <div class="mcp-tools">
           <button
             v-if="visiblePinnedPanes.length >= 2"
@@ -1969,7 +1969,7 @@ const fullscreenPane = ref<null | 'etp' | 'aggregate' | 'swimlane' | 'boxplot' |
       <div class="mcp-grid" :class="{ 'cols-2': pinnedCols === 2 && visiblePinnedPanes.length >= 2 }">
         <div v-for="pk in visiblePinnedPanes" :key="'pin-' + pk" class="inst-pane">
           <div class="dock-titlebar">
-            <span class="dt-title">📌 {{ paneLabelOf(pk) }}</span>
+            <span class="dt-title">{{ paneLabelOf(pk) }}</span>
             <div class="dt-btns">
               <button type="button" class="btn-dock-tool" @click="activeSection = pk">设为主图</button>
               <button type="button" class="btn-dock-tool" @click="togglePinPane(pk)">✕ 取消</button>

@@ -847,8 +847,8 @@ onUnmounted(() => {
 .today-pill {
   font-size: 11px;
   font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 999px;
+  padding: 2px 7px;
+  border-radius: 2px;
   background: #dff7ee;
   color: #0f766e;
   font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
@@ -995,7 +995,7 @@ onUnmounted(() => {
   color: #0f766e;
   border: 1px solid #99f6e4;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: 2px;
 }
 
 .hcal-legend {
@@ -1027,14 +1027,8 @@ onUnmounted(() => {
 }
 
 .dot.adj {
-  background: repeating-linear-gradient(
-    -45deg,
-    #eef2f7,
-    #eef2f7 3px,
-    #e2e8f0 3px,
-    #e2e8f0 6px
-  );
-  border: 1px solid #94a3b8;
+  background: #eef2f7;
+  border: 1px dashed #94a3b8;
 }
 
 .err-banner {
@@ -1207,13 +1201,7 @@ onUnmounted(() => {
 }
 
 .ht-half-cell.adj-cell {
-  background: repeating-linear-gradient(
-    -45deg,
-    rgba(241, 245, 249, 0.72),
-    rgba(241, 245, 249, 0.72) 4px,
-    rgba(226, 232, 240, 0.52) 4px,
-    rgba(226, 232, 240, 0.52) 8px
-  );
+  background: #f1f5f9;
 }
 
 .ht-half-cell.night {

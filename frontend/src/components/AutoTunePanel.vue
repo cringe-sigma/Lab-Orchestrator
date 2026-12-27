@@ -1212,7 +1212,6 @@ function exportSuiteJson() {
         </label>
       </div>
       <div class="atb-right">
-        <button class="btn-pill" @click="loadAutoTuneShowcaseDemo">参考样本</button>
         <button
           class="btn-start"
           :disabled="starting || !boardId || selectedKeys.length === 0"
@@ -1406,7 +1405,7 @@ function exportSuiteJson() {
                 :disabled="preflightingSingleKey === p.key || preflighting"
                 @click="handleRunPreflight([p.key])"
               >
-                {{ preflightingSingleKey === p.key ? '...' : '⚡预检' }}
+                {{ preflightingSingleKey === p.key ? '...' : '预检' }}
               </button>
               <button
                 type="button"
@@ -1587,7 +1586,7 @@ function exportSuiteJson() {
             :style="isTuneTabPinned(tb.key) ? 'background: #eaf3f0; color: var(--rvs-accent); border: none; border-left: 1px solid #dbe3ec; padding: 2px 6px; font-size: 10.5px; font-weight: 700; cursor: pointer' : 'background: #fff; color: #64748b; border: none; border-left: 1px solid #dbe3ec; padding: 2px 6px; font-size: 10.5px; cursor: pointer'"
             @click.stop="togglePinTuneTab(tb.key)"
           >
-            {{ isTuneTabPinned(tb.key) ? '📌' : '⊕' }}
+            {{ isTuneTabPinned(tb.key) ? '已钉' : '⊕' }}
           </button>
         </div>
         <button
@@ -1607,7 +1606,7 @@ function exportSuiteJson() {
         v-if="convergenceSvg && (tuneResultTab === 'convergence' || isTuneTabPinned('convergence'))"
       >
         <div class="v-head">
-          <h4>{{ tuneResultTab !== 'convergence' ? '📌 ' : '' }}干扰配置搜索收敛曲线（跨程序几何平均减速比）</h4>
+          <h4>干扰配置搜索收敛曲线</h4>
           <button
             v-if="tuneResultTab !== 'convergence'"
             type="button"
@@ -1701,7 +1700,7 @@ function exportSuiteJson() {
         v-if="activeJob.result?.top_suite?.length && (tuneResultTab === 'heatmap' || isTuneTabPinned('heatmap'))"
       >
         <div class="v-head">
-          <h4>{{ tuneResultTab !== 'heatmap' ? '📌 ' : '' }}被测 C 程序 × Top-{{ activeJob.result.top_suite.length }} 配置减速比矩阵</h4>
+          <h4>被测 C 程序 × Top-{{ activeJob.result.top_suite.length }} 配置减速比矩阵</h4>
           <div style="display: inline-flex; gap: 6px">
             <button class="btn-xs" @click="exportSuiteJson">导出套件 JSON</button>
             <button
@@ -2258,8 +2257,8 @@ function exportSuiteJson() {
 }
 .run-status-pill {
   display: inline-block;
-  padding: 1.5px 7px;
-  border-radius: 999px;
+  padding: 1.5px 6px;
+  border-radius: 2px;
   font-size: 10.8px;
   font-weight: 700;
 }
@@ -2936,7 +2935,7 @@ function exportSuiteJson() {
 .sbs-title code { background: #0f172a; color: #38bdf8; padding: 1px 5px; border-radius: 4px; font-size: 11px; }
 .ref-tpl-sel { background: #0f172a; color: #cbd5e1; border: 1px solid #475569; border-radius: 4px; padding: 3px 7px; font-size: 11.5px; }
 .sbs-right-tools { display: flex; align-items: center; gap: 7px; }
-.diff-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #334155; color: #cbd5e1; font-weight: 600; }
+.diff-pill { font-size: 11px; padding: 2px 7px; border-radius: 2px; background: #334155; color: #cbd5e1; font-weight: 600; }
 .diff-pill.active { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
 .btn-reset-code { background: transparent; color: #93c5fd; border: none; padding: 2px 6px; font-size: 11px; cursor: pointer; font-weight: 600; }
 .btn-reset-code:hover { color: #ffffff; text-decoration: underline; }

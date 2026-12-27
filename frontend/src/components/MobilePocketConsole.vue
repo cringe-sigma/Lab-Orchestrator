@@ -877,7 +877,7 @@ onUnmounted(() => {
               class="mpc-btn ghost"
               @click="powerExpandedBoardId = powerExpandedBoardId === b.id ? null : b.id"
             >
-              ⚡ {{ powerExpandedBoardId === b.id ? '收起电源' : '远程开关' }}
+              {{ powerExpandedBoardId === b.id ? '收起电源' : '远程开关' }}
             </button>
             <button
               type="button"

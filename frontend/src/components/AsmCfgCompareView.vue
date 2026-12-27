@@ -1198,7 +1198,7 @@ function truncateInsn(txt: string, maxLen = 28): string {
   align-items: center;
   gap: 5px;
   padding: 3px 8px;
-  border-radius: 999px;
+  border-radius: 3px;
   background: #ffffff;
   border: 1px solid #dbe3ec;
   font-size: 11.5px;
@@ -1406,7 +1406,7 @@ function truncateInsn(txt: string, maxLen = 28): string {
   flex-direction: column;
   border-left: 1px dashed #dbe3ec;
   border-right: 1px dashed #dbe3ec;
-  background: linear-gradient(180deg, #fafcfe 0%, #f5f9fc 100%);
+  background: #f8fafc;
 }
 
 .bridge-head {

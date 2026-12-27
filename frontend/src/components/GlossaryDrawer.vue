@@ -897,7 +897,7 @@ defineExpose({
           class="gsr-callout-tag"
           :class="spotlightRect.tagAbove ? 'above' : 'below'"
         >
-          📍 {{ locateSession.targets[locateSession.currentIndex]?.matchedToken }}
+          {{ locateSession.targets[locateSession.currentIndex]?.matchedToken }}
           <template v-if="locateSession.targets[locateSession.currentIndex]?.viaAttr">
             (悬停说明)
           </template>

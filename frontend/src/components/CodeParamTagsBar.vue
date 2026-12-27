@@ -336,7 +336,7 @@ function buildTagHoverTip(t: CodeParamTag): string {
           title="自由设定每个 @param 宏的自定义范围 [Min~Max, 步长/倍率] 与自定义离散取值，不受源码默认范围写死限制"
           @click="tags.filter(isCustomizableNumericTag).forEach(ensureTagOverride); showCustomConfig = !showCustomConfig"
         >
-          ⚙ 自定义范围/取值<template v-if="activeCustomTagCount > 0"> ({{ activeCustomTagCount }})</template>
+          自定义范围/取值<template v-if="activeCustomTagCount > 0"> ({{ activeCustomTagCount }})</template>
         </button>
         <button
           v-if="hasModifiedValues"
@@ -462,7 +462,7 @@ function buildTagHoverTip(t: CodeParamTag): string {
                 ★ {{ cv }}{{ t.unit ? ` ${t.unit}` : '' }} (自定义取值)
               </option>
             </optgroup>
-            <optgroup v-if="getTagCustomRangeList(t).length" :label="`📐 自定义范围 (${tagOverrides[t.name]?.min}~${tagOverrides[t.name]?.max})`">
+            <optgroup v-if="getTagCustomRangeList(t).length" :label="`自定义范围 (${tagOverrides[t.name]?.min}~${tagOverrides[t.name]?.max})`">
               <option v-for="rv in getTagCustomRangeList(t)" :key="'cr-' + rv" :value="String(rv)">
                 {{ rv }}{{ t.unit ? ` ${t.unit}` : '' }}
               </option>
@@ -517,7 +517,7 @@ function buildTagHoverTip(t: CodeParamTag): string {
                 ★ {{ cv }}{{ t.unit ? ` ${t.unit}` : '' }} (自定义取值)
               </option>
             </optgroup>
-            <optgroup v-if="getTagCustomRangeList(t).length" :label="`📐 自定义范围 (${tagOverrides[t.name]?.min}~${tagOverrides[t.name]?.max})`">
+            <optgroup v-if="getTagCustomRangeList(t).length" :label="`自定义范围 (${tagOverrides[t.name]?.min}~${tagOverrides[t.name]?.max})`">
               <option v-for="rv in getTagCustomRangeList(t)" :key="'cr-' + rv" :value="String(rv)">
                 {{ rv }}{{ t.unit ? ` ${t.unit}` : '' }}
               </option>

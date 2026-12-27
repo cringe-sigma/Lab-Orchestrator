@@ -245,8 +245,8 @@ function toggleRTS() {
           <option :value="921600">921600</option>
         </select>
 
-        <button v-if="!connected" class="btn-connect" @click="connect">🔌 连接</button>
-        <button v-else class="btn-disconnect" @click="disconnect">⏹ 断开</button>
+        <button v-if="!connected" class="btn-connect" @click="connect">连接</button>
+        <button v-else class="btn-disconnect" @click="disconnect">断开</button>
       </div>
     </div>
 
@@ -254,9 +254,9 @@ function toggleRTS() {
     <div class="quick-buttons">
       <button @click="sendCtrlC" title="发送 Ctrl+C (终止)">Ctrl+C</button>
       <button @click="sendCtrlD" title="发送 Ctrl+D (EOF)">Ctrl+D</button>
-      <button @click="sendCRLF" title="发送回车换行">⏎ CRLF</button>
-      <button @click="flushBuffers" title="清空串口缓冲区">🗑 清缓冲</button>
-      <button @click="clearTerminal" title="清空终端显示">🧹 清屏</button>
+      <button @click="sendCRLF" title="发送回车换行">CRLF</button>
+      <button @click="flushBuffers" title="清空串口缓冲区">清缓冲</button>
+      <button @click="clearTerminal" title="清空终端显示">清屏</button>
       <button @click="toggleDTR" title="切换 DTR 信号">DTR</button>
       <button @click="toggleRTS" title="切换 RTS 信号">RTS</button>
     </div>
@@ -266,7 +266,7 @@ function toggleRTS() {
 
     <!-- 底部提示 -->
     <div class="terminal-footer">
-      <span>{{ connected ? '🟢 已连接 — 直接在终端中键入命令' : '⚪ 未连接 — 点击右上角 [连接] 开始' }}</span>
+      <span>{{ connected ? '已连接 — 直接在终端中键入命令' : '未连接 — 点击右上角 [连接] 开始' }}</span>
       <span class="footer-hint">Ctrl+C 终止 · 支持 ANSI 颜色 · 可粘贴</span>
     </div>
   </div>

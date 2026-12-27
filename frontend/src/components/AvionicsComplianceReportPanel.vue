@@ -21,6 +21,7 @@ const partitionBudgetFactor = ref<number>(3.2)
 const systemDocId = ref<string>('AVN-MCP-AC20193-2026-01')
 const subsystemName = ref<string>('机载多核实时计算处理单元 (MCP-LRU)')
 const activeSecTab = ref<ReportSectionTab>('objectives')
+const showCfgDrawer = ref(false)
 const copyMsg = ref('')
 
 // 切换 DAL 等级时自动匹配工程推荐的 WCET 安全裕度系数 γ_safety（仍允许手动微调）
@@ -626,7 +627,7 @@ function openPrintableHtmlReport() {
 <body>
   <div class="print-bar">
     <span>提示：点击右侧按钮可直接打印或另存为正式归档 PDF 文件（打印时此提示栏自动隐藏）。</span>
-    <button onclick="window.print()">🖨️ 打印 / 另存为 PDF</button>
+    <button onclick="window.print()">打印 / 另存为 PDF</button>
   </div>
   <div class="doc-hd">
     <div>
@@ -764,102 +765,92 @@ async function copyMarkdownToClipboard() {
 
 <template>
   <div class="avn-root">
-    <!-- 顶部适航报告配置与一键导出控制台 -->
-    <div class="avn-header-card">
-      <div class="ah-top">
-        <div>
-          <span class="ah-eyebrow">FAA AC 20-193 (AMC 20-193) · RTCA DO-178C · RTCA DO-254</span>
-          <h3>航空电子多核处理器 (MCP) 干扰归因与适航符合性辅助报告生成器</h3>
-        </div>
-        <div class="ah-exports">
-          <button type="button" class="avn-btn primary" @click="openPrintableHtmlReport">
-            🖨️ 预览 / 打印 PDF 适航报告
-          </button>
-          <button type="button" class="avn-btn" @click="exportMarkdown">📥 Markdown (.md)</button>
-          <button type="button" class="avn-btn" @click="exportLatex">📥 LaTeX (.tex)</button>
-          <button type="button" class="avn-btn" @click="exportTraceCsv">📥 追溯证据 (.csv)</button>
-          <button type="button" class="avn-btn" @click="copyMarkdownToClipboard">📋 复制全文</button>
-        </div>
+    <!-- 单行紧凑 RVS 适航工具与状态条：无顶部 eyebrow 小标签、无框套框、首屏直接突出符合性数据表 -->
+    <div class="avn-ribbon">
+      <div class="avr-tabs">
+        <button type="button" :class="{ active: activeSecTab === 'objectives' }" @click="activeSecTab = 'objectives'">
+          符合性核查 ({{ complianceObjectives.length }})
+        </button>
+        <button type="button" :class="{ active: activeSecTab === 'channels' }" @click="activeSecTab = 'channels'">
+          候选通道与施压
+        </button>
+        <button type="button" :class="{ active: activeSecTab === 'wcet_margins' }" @click="activeSecTab = 'wcet_margins'">
+          WCET 与预算
+        </button>
+        <button type="button" :class="{ active: activeSecTab === 'hsi_do254' }" @click="activeSecTab = 'hsi_do254'">
+          硬件 HSI
+        </button>
+        <button type="button" :class="{ active: activeSecTab === 'traceability' }" @click="activeSecTab = 'traceability'">
+          证据追溯 ({{ evidenceRows.length }})
+        </button>
       </div>
 
-      <div v-if="copyMsg" class="avn-toast">{{ copyMsg }}</div>
-
-      <!-- 审定参数配置栏 -->
-      <div class="ah-cfg-grid">
-        <label>
-          <span>研制保证等级 (DO-178C DAL / DO-254 IDAL)</span>
-          <select v-model="dalLevel">
-            <option value="DAL_A">DAL A · 灾难级 (Catastrophic &lt; 10⁻⁹/fh)</option>
-            <option value="DAL_B">DAL B · 危险级 (Hazardous &lt; 10⁻⁷/fh)</option>
-            <option value="DAL_C">DAL C · 重大级 (Major &lt; 10⁻⁵/fh)</option>
-            <option value="DAL_D">DAL D · 轻微级 (与高 DAL 共驻多核)</option>
-          </select>
-        </label>
-        <label>
-          <span>机载系统架构形态</span>
-          <select v-model="archStyle">
-            <option value="IMA_ARINC653">IMA 综合模块化航电 (ARINC 653 时空分区)</option>
-            <option value="FEDERATED_MCP">联邦式多核航电控制单元 (Federated LRU)</option>
-          </select>
-        </label>
-        <label>
-          <span>AC 20-193 §6.5 验证方法</span>
-          <select v-model="verifApproach">
-            <option value="STRESS_ENVELOPE">最坏干扰应力包络限界法 (Worst-Case Envelope)</option>
-            <option value="FIXED_CORUN">固定预期驻留任务共跑法 (Intended Final Config)</option>
-          </select>
-        </label>
-        <label title="WCET_cert = WCET_obs × γ_safety，覆盖未观测微架构流水线状态裕度">
-          <span>审定安全裕度系数 γ</span>
-          <input v-model.number="safetyGamma" type="number" min="1.0" max="2.5" step="0.05" />
-        </label>
-        <label title="分配分区时间窗基准 = 单核基线 T_solo × 该倍数，用于核算 DO-178C §6.3.4f 时限余量">
-          <span>分区预算基准 (×T_solo)</span>
-          <input v-model.number="partitionBudgetFactor" type="number" min="1.2" max="8.0" step="0.1" />
-        </label>
-        <label>
-          <span>报告文档编号</span>
-          <input v-model="systemDocId" />
-        </label>
+      <div class="avr-stats mono">
+        <span class="txt-ok">满足 <b>{{ overallAuditStats.pass }}/{{ overallAuditStats.total }}</b></span>
+        <i></i>
+        <span class="txt-warn">待固化 <b>{{ overallAuditStats.cond }}</b></span>
+        <i></i>
+        <span class="txt-err">待整改 <b>{{ overallAuditStats.action }}</b></span>
       </div>
 
-      <!-- 顶部审计状态总览条 -->
-      <div class="ah-audit-banner">
-        <div class="aab-stat ok">
-          <span>✓ 自动满足目标</span>
-          <strong>{{ overallAuditStats.pass }} / {{ overallAuditStats.total }}</strong>
-        </div>
-        <div class="aab-stat warn">
-          <span>⚠ 需配置固化/隔离</span>
-          <strong>{{ overallAuditStats.cond }} 项</strong>
-        </div>
-        <div class="aab-stat err">
-          <span>✗ 待补测/超限整改</span>
-          <strong>{{ overallAuditStats.action }} 项</strong>
-        </div>
-        <div class="aab-dal-note">
-          <strong>{{ DAL_META[dalLevel].label }} 审定要点：</strong>{{ DAL_META[dalLevel].objCodeReq }}
-        </div>
+      <div class="avr-actions">
+        <button
+          type="button"
+          class="avn-btn"
+          :class="{ active: showCfgDrawer }"
+          @click="showCfgDrawer = !showCfgDrawer"
+        >
+          审定参数 ({{ dalLevel.replace('_', ' ') }} · ×{{ safetyGamma }}) {{ showCfgDrawer ? '▴' : '▾' }}
+        </button>
+        <button type="button" class="avn-btn primary" @click="openPrintableHtmlReport">
+          打印 / 导出 PDF
+        </button>
+        <button type="button" class="avn-btn" @click="exportMarkdown">MD</button>
+        <button type="button" class="avn-btn" @click="exportLatex">LaTeX</button>
+        <button type="button" class="avn-btn" @click="exportTraceCsv">CSV</button>
+        <button type="button" class="avn-btn" @click="copyMarkdownToClipboard">复制</button>
       </div>
     </div>
 
-    <!-- 报告五大部分分层页签切换 -->
-    <div class="avn-tabs">
-      <button type="button" :class="{ active: activeSecTab === 'objectives' }" @click="activeSecTab = 'objectives'">
-        ① 符合性目标核查矩阵 ({{ complianceObjectives.length }}项)
-      </button>
-      <button type="button" :class="{ active: activeSecTab === 'channels' }" @click="activeSecTab = 'channels'">
-        ② 干扰通道表征与缓解 (AC 20-193)
-      </button>
-      <button type="button" :class="{ active: activeSecTab === 'wcet_margins' }" @click="activeSecTab = 'wcet_margins'">
-        ③ 软件 WCET 与分区预算 (DO-178C §6.3.4f)
-      </button>
-      <button type="button" :class="{ active: activeSecTab === 'hsi_do254' }" @click="activeSecTab = 'hsi_do254'">
-        ④ 硬件拓扑与 HSI 取证 (DO-254)
-      </button>
-      <button type="button" :class="{ active: activeSecTab === 'traceability' }" @click="activeSecTab = 'traceability'">
-        ⑤ 实验证据链双向追溯 ({{ evidenceRows.length }}条)
-      </button>
+    <div v-if="copyMsg" class="avn-toast">{{ copyMsg }}</div>
+
+    <!-- 按需展开的审定参数条（默认收起，保证首屏聚焦数据主表） -->
+    <div v-if="showCfgDrawer" class="ah-cfg-grid">
+      <label>
+        <span>保证等级 (DAL)</span>
+        <select v-model="dalLevel">
+          <option value="DAL_A">DAL A · 灾难级 (&lt; 10⁻⁹/fh)</option>
+          <option value="DAL_B">DAL B · 危险级 (&lt; 10⁻⁷/fh)</option>
+          <option value="DAL_C">DAL C · 重大级 (&lt; 10⁻⁵/fh)</option>
+          <option value="DAL_D">DAL D · 轻微级 (共驻多核)</option>
+        </select>
+      </label>
+      <label>
+        <span>系统架构</span>
+        <select v-model="archStyle">
+          <option value="IMA_ARINC653">IMA 分区 (ARINC 653)</option>
+          <option value="FEDERATED_MCP">联邦式控制器 (LRU)</option>
+        </select>
+      </label>
+      <label>
+        <span>验证方法</span>
+        <select v-model="verifApproach">
+          <option value="STRESS_ENVELOPE">最坏应力包络限界</option>
+          <option value="FIXED_CORUN">固定共驻任务配置</option>
+        </select>
+      </label>
+      <label>
+        <span>安全系数 γ</span>
+        <input v-model.number="safetyGamma" type="number" min="1.0" max="2.5" step="0.05" />
+      </label>
+      <label>
+        <span>分区预算 (×T_solo)</span>
+        <input v-model.number="partitionBudgetFactor" type="number" min="1.2" max="8.0" step="0.1" />
+      </label>
+      <label>
+        <span>文档编号</span>
+        <input v-model="systemDocId" />
+      </label>
     </div>
 
     <!-- Section 1: 十大符合性目标矩阵 -->
@@ -1050,36 +1041,28 @@ async function copyMarkdownToClipboard() {
 
 <style scoped>
 .avn-root { display: flex; flex-direction: column; gap: 10px; }
-.avn-header-card { background: #fbfcfd; border: 1px solid #cfd6e0; border-top: 3px solid #164e3f; border-radius: 4px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
-.ah-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
-.ah-eyebrow { font-family: Consolas, monospace; font-size: 10.5px; font-weight: 700; color: #164e3f; letter-spacing: 0.4px; }
-.ah-top h3 { margin: 2px 0 0; font-size: 15px; color: #0f172a; }
-.ah-exports { display: flex; gap: 6px; flex-wrap: wrap; }
-.avn-btn { background: #fff; border: 1px solid #cbd5e1; color: #1e293b; padding: 5px 10px; border-radius: 4px; font-size: 11.8px; font-weight: 700; cursor: pointer; }
-.avn-btn:hover { background: #f1f5f9; }
+.avn-ribbon { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 5px 8px; background: #eef2f6; border: 1px solid #cbd5e1; border-radius: 3px; }
+.avr-tabs { display: inline-flex; gap: 3px; flex-wrap: wrap; }
+.avr-tabs button { background: #fff; border: 1px solid #cbd5e1; color: #1e293b; padding: 4px 10px; border-radius: 2px; font-size: 11.8px; font-weight: 700; cursor: pointer; }
+.avr-tabs button.active { background: #164e3f; border-color: #164e3f; color: #fff; }
+.avr-stats { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; }
+.avr-stats i { width: 1px; height: 11px; background: #cbd5e1; }
+.avr-actions { display: inline-flex; gap: 5px; flex-wrap: wrap; }
+.avn-btn { background: #fff; border: 1px solid #cbd5e1; color: #1e293b; padding: 4px 9px; border-radius: 2px; font-size: 11.5px; font-weight: 700; cursor: pointer; }
+.avn-btn:hover, .avn-btn.active { background: #e6f4ef; border-color: #164e3f; color: #164e3f; }
 .avn-btn.primary { background: #164e3f; border-color: #164e3f; color: #fff; }
-.avn-toast { background: #ecfdf5; border: 1px solid #86efac; color: #166534; padding: 5px 10px; border-radius: 3px; font-size: 12px; font-weight: 600; }
+.avn-toast { background: #ecfdf5; border: 1px solid #86efac; color: #166534; padding: 5px 10px; border-radius: 2px; font-size: 12px; font-weight: 600; }
 
-.ah-cfg-grid { display: grid; grid-template-columns: 1.35fr 1.25fr 1.25fr 0.7fr 0.8fr 1fr; gap: 8px; }
+.ah-cfg-grid { display: grid; grid-template-columns: 1.2fr 1.1fr 1.1fr 0.65fr 0.75fr 1fr; gap: 8px; padding: 8px 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 3px; }
 @media (max-width: 1180px) { .ah-cfg-grid { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 680px) { .ah-cfg-grid { grid-template-columns: 1fr; } }
-.ah-cfg-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; font-weight: 700; color: #475569; }
-.ah-cfg-grid select, .ah-cfg-grid input { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 12px; font-weight: 600; color: #0f172a; background: #fff; }
+.ah-cfg-grid label { display: flex; flex-direction: column; gap: 2px; font-size: 10.8px; font-weight: 700; color: #475569; }
+.ah-cfg-grid select, .ah-cfg-grid input { padding: 4px 7px; border: 1px solid #cbd5e1; border-radius: 2px; font-size: 11.8px; font-weight: 600; color: #0f172a; background: #fff; }
+.txt-ok { color: #166534; }
+.txt-warn { color: #92400e; }
+.txt-err { color: #991b1b; }
 
-.ah-audit-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: #f3f7f5; border: 1px solid #cde0d8; border-radius: 4px; padding: 8px 11px; }
-.aab-stat { display: flex; flex-direction: column; padding-right: 12px; border-right: 1px solid #cbd5e1; min-width: 96px; }
-.aab-stat span { font-size: 10.8px; font-weight: 700; color: #475569; }
-.aab-stat strong { font-size: 15px; font-family: Consolas, monospace; }
-.aab-stat.ok strong, .txt-ok { color: #166534; }
-.aab-stat.warn strong, .txt-warn { color: #92400e; }
-.aab-stat.err strong, .txt-err { color: #991b1b; }
-.aab-dal-note { flex: 1; min-width: 240px; font-size: 11.6px; color: #1e293b; line-height: 1.45; }
-
-.avn-tabs { display: flex; gap: 5px; flex-wrap: wrap; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 5px 8px; border-radius: 4px; }
-.avn-tabs button { background: #fff; border: 1px solid #cbd5e1; color: #1e293b; padding: 5px 11px; border-radius: 3px; font-size: 12px; font-weight: 700; cursor: pointer; }
-.avn-tabs button.active { background: #164e3f; border-color: #164e3f; color: #fff; }
-
-.avn-panel { background: #fff; border: 1px solid #cfd6e0; border-radius: 4px; padding: 10px 12px; }
+.avn-panel { background: #fff; border: none; padding: 0; }
 .avn-tbl-wrap { overflow-x: auto; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 3px; }
 .avn-tbl { width: 100%; border-collapse: collapse; font-size: 11.8px; line-height: 1.45; }
 .avn-tbl th, .avn-tbl td { border-bottom: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0; padding: 6px 8px; vertical-align: top; }

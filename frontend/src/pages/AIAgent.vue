@@ -453,7 +453,7 @@ function providerLabel(ptype: string): string {
       <div class="llm-modal">
         <div class="modal-head">
           <div>
-            <h3>⚙️ 大模型接入与切换设置</h3>
+            <h3>大模型接入与切换设置</h3>
             <p>支持所有 OpenAI 兼容协议接口（DeepSeek / Qwen / GPT / 本地 Ollama & vLLM）、Google Gemini API 与 Anthropic</p>
           </div>
           <button class="close-btn" @click="showModal = false">✕</button>
@@ -536,7 +536,7 @@ function providerLabel(ptype: string): string {
           </div>
 
           <div v-if="form.provider_type === 'gemini'" class="gemini-guide-box">
-            💡 <strong>使用当前 Google 账号接入 Gemini：</strong>点击打开
+            <strong>使用当前 Google 账号接入 Gemini：</strong>点击打开
             <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">
               Google AI Studio (aistudio.google.com/apikey) ↗
             </a>
@@ -568,10 +568,10 @@ function providerLabel(ptype: string): string {
 
           <div class="modal-foot">
             <button type="button" class="btn-test" :disabled="testing" @click="handleTestForm">
-              {{ testing ? '⏳ 正在测试...' : '🔌 测试模型连通性' }}
+              {{ testing ? '正在测试...' : '测试模型连通性' }}
             </button>
             <button type="button" class="btn-save" :disabled="saving" @click="handleSaveConfig">
-              {{ saving ? '保存中...' : editingId ? '💾 更新配置' : '💾 保存并启用模型' }}
+              {{ saving ? '保存中...' : editingId ? '更新配置' : '保存并启用模型' }}
             </button>
           </div>
         </div>
@@ -641,7 +641,7 @@ function providerLabel(ptype: string): string {
 
 /* 模型配置弹窗 */
 .modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.48); display: flex; justify-content: center; align-items: center; z-index: 350; }
-.llm-modal { background: #fff; border-radius: 12px; width: 760px; max-width: 95vw; max-height: 88vh; overflow-y: auto; padding: 22px 26px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25); }
+.llm-modal { background: #fff; border-radius: 4px; border: 1px solid #94a3b8; width: 760px; max-width: 95vw; max-height: 88vh; overflow-y: auto; padding: 20px 24px; box-shadow: none; }
 .modal-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #eee; padding-bottom: 12px; margin-bottom: 14px; }
 .modal-head h3 { margin-bottom: 4px; }
 .modal-head p { font-size: 12px; color: #666; }
@@ -661,10 +661,10 @@ function providerLabel(ptype: string): string {
 .btn-xs { padding: 3px 9px; font-size: 11px; border: 1px solid #d0d7de; background: #fff; border-radius: 4px; cursor: pointer; }
 .btn-xs.danger { color: #e74c3c; border-color: #f5b7b1; }
 
-.form-section { background: #f8fafc; border: 1px solid #e6ebf2; border-radius: 10px; padding: 16px; }
+.form-section { background: #f8fafc; border: 1px solid #e6ebf2; border-radius: 3px; padding: 14px; }
 .form-sec-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .preset-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
-.preset-pill { padding: 5px 11px; border: 1px solid #d0d7de; background: #fff; border-radius: 16px; font-size: 12px; cursor: pointer; color: #333; }
+.preset-pill { padding: 4px 10px; border: 1px solid #cbd5e1; background: #fff; border-radius: 3px; font-size: 12px; cursor: pointer; color: #334155; }
 .preset-pill.active { background: #1a1a2e; color: #fff; border-color: #1a1a2e; font-weight: 600; }
 
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }

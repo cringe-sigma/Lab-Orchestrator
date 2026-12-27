@@ -113,8 +113,8 @@ function disconnect() {
         {{ board.name }} (SSH {{ board.jump_host ? '· 跳板 ' + board.jump_host : '' }})
       </span>
       <span class="status" :style="{ color: connected ? '#27ae60' : '#aaa' }">{{ statusText }}</span>
-      <button v-if="!connected" class="btn-connect" @click="connect">🔌 重新连接</button>
-      <button v-else class="btn-disconnect" @click="disconnect">⏹ 断开并释放临时锁</button>
+      <button v-if="!connected" class="btn-connect" @click="connect">重新连接</button>
+      <button v-else class="btn-disconnect" @click="disconnect">断开并释放临时锁</button>
     </div>
     <div class="term-container" ref="terminalEl"></div>
   </div>

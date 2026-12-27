@@ -274,7 +274,7 @@ function peerName(id: number): string {
 .btn-cancel:hover { background: #fde8e8; }
 
 .modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); display: flex; justify-content: center; align-items: center; z-index: 300; }
-.modal { background: #fff; padding: 24px; border-radius: 12px; width: 380px; }
+.modal { background: #fff; padding: 22px; border-radius: 4px; border: 1px solid #94a3b8; width: 380px; }
 .share-select { width: 100%; padding: 8px 10px; border: 1px solid #ddd; border-radius: 6px; margin: 14px 0; font-size: 14px; }
 .modal-btns { display: flex; justify-content: flex-end; gap: 8px; }
 .loading, .empty { text-align: center; padding: 40px; color: #888; }

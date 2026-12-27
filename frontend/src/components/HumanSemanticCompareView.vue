@@ -219,7 +219,7 @@ const activeInspectedRow = computed(() => {
           :class="{ on: pinBothAbLayers }"
           @click="pinBothAbLayers = !pinBothAbLayers"
         >
-          {{ pinBothAbLayers ? '📌 已固定同屏对照' : '⊕ 固定同屏对照' }}
+          {{ pinBothAbLayers ? '已固定同屏对照' : '+ 固定同屏对照' }}
         </button>
       </div>
     </div>

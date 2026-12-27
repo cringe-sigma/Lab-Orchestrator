@@ -315,7 +315,7 @@ async function handleRunSdcardPrep() {
     <div class="socs-modal">
       <div class="socs-head">
         <div>
-          <h3>⚡ 零命令行一键配置开发板 SSH 免密与纳管连接</h3>
+          <h3>零命令行一键配置开发板 SSH 免密与纳管连接</h3>
           <p>
             从未配过 SSH 也没关系：网站自动在电脑本机生成密钥、注入开发板
             <code>authorized_keys</code>、写入 <code>~/.ssh/config</code> 并采集硬件缓存拓扑上线
@@ -496,7 +496,7 @@ async function handleRunSdcardPrep() {
             :disabled="runningBootstrap"
             @click="handleRunSshBootstrap"
           >
-            {{ runningBootstrap ? '正在自动配置密钥、验证免密并采集硬件拓扑...' : '⚡ 一键自动配置 SSH 免密并连接上线' }}
+            {{ runningBootstrap ? '正在自动配置密钥、验证免密并采集硬件拓扑...' : '一键自动配置 SSH 免密并连接上线' }}
           </button>
         </div>
 
@@ -567,7 +567,7 @@ async function handleRunSdcardPrep() {
             :disabled="runningSerialWake"
             @click="handleRunSerialWakeSsh"
           >
-            {{ runningSerialWake ? '正在通过串口唤醒终端并启动板端 sshd...' : '🔌 通过串口自动开启板端 SSH 并获取 IP' }}
+            {{ runningSerialWake ? '正在通过串口唤醒终端并启动板端 sshd...' : '通过串口自动开启板端 SSH 并获取 IP' }}
           </button>
         </div>
 
@@ -641,7 +641,7 @@ async function handleRunSdcardPrep() {
               :disabled="runningSdPrep"
               @click="handleRunSdcardPrep"
             >
-              {{ runningSdPrep ? '正在写入启动分区...' : `💾 一键在启动卡 (${sdForm.drive}) 开启 SSH 自启` }}
+              {{ runningSdPrep ? '正在写入启动分区...' : `一键在启动卡 (${sdForm.drive}) 开启 SSH 自启` }}
             </button>
           </div>
         </template>

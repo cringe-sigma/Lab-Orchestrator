@@ -1414,9 +1414,6 @@ onUnmounted(() => {
         <button type="button" class="btn-inst" title="自动勾选 4 款代表基准 × 10 组正交矩阵" @click="builderCollapsed = false; quickSetupFullPlan('orthogonal_40')">
           快装40组
         </button>
-        <button type="button" class="btn-inst" @click="loadPi4BatchShowcaseDemo">
-          样本(6×12)
-        </button>
         <button
           type="button"
           class="btn-inst accent"
@@ -2060,7 +2057,7 @@ onUnmounted(() => {
               :style="isBatchTabPinned(tb.key) ? 'background: #eaf3f0; color: var(--rvs-accent); border: none; border-left: 1px solid #dbe3ec; padding: 2px 6px; font-size: 10.5px; font-weight: 700; cursor: pointer' : 'background: #ffffff; color: #64748b; border: none; border-left: 1px solid #dbe3ec; padding: 2px 6px; font-size: 10.5px; cursor: pointer'"
               @click.stop="togglePinBatchTab(tb.key)"
             >
-              {{ isBatchTabPinned(tb.key) ? '📌' : '⊕' }}
+              {{ isBatchTabPinned(tb.key) ? '已钉' : '⊕' }}
             </button>
           </div>
           <button
@@ -3078,7 +3075,7 @@ onUnmounted(() => {
   font-size: 10px;
   font-weight: 700;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: 2px;
 }
 .bcompat-pill.verified {
   background: #dff7ee;

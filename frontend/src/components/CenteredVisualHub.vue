@@ -61,14 +61,12 @@ const emit = defineEmits<{
   (e: 'jump-view', view: 'timing' | 'code_cfg' | 'topology' | 'charts' | 'cli'): void
   (e: 'jump-tab', tab: 'batch' | 'autotune' | 'multiboard' | 'analytics' | 'workbook'): void
   (e: 'enqueue-batch'): void
-  (e: 'load-demo'): void
   (e: 'launch-run'): void
 }>()
 
 const schemeGalleryTab = ref<'recommended' | 'all' | 'custom'>('recommended')
 const victimGalleryTab = ref<'all' | 'synthetic' | 'real'>('all')
 const victimSearch = ref('')
-// 默认不强制锁定任何预设方案：进入实验台即为自由配置模式，方案完全作为可选快捷模板
 const localActiveSchemeKey = ref<string | null>(null)
 const activeSelectedSchemeKey = computed<string | null>({
   get: () => (props.activeSchemeKey !== undefined ? props.activeSchemeKey : localActiveSchemeKey.value),
@@ -80,7 +78,6 @@ const activeSelectedSchemeKey = computed<string | null>({
 const expandedCardRemarks = ref<Record<string, boolean>>({})
 const hoveredCardKey = ref<string | null>(null)
 const jumpMenuOpen = ref(false)
-const rigToolsExpanded = ref(false)
 
 function toggleRemark(key: string) {
   expandedCardRemarks.value = {
@@ -107,21 +104,21 @@ const victimCid = computed(() => Math.max(0, Math.min(props.boardCores - 1, Numb
 
 const PRIM_SHORT_CN: Record<string, string> = {
   cache: '共享缓存写入',
-  memory: '主存连续带宽',
-  row_buffer: 'DRAM 跨行冲突',
-  tlb: 'TLB 跨页表访问',
+  memory: '主存连续流',
+  row_buffer: '跨行步长访存',
+  tlb: '跨页步长访存',
   ss_ptr_chase: '随机链表指针',
-  bus_coherency: '原子锁总线争用',
-  tim_duty_mixer: '占空比混合访存',
-  asm_micro: '缓存行强制刷回',
-  custom_c: '自定义干扰程序',
+  bus_coherency: '原子锁争用',
+  tim_duty_mixer: '占空比混合流',
+  asm_micro: '缓存行刷回',
+  custom_c: '自定义程序',
 }
 
 const PRIM_TINY_CN: Record<string, string> = {
-  cache: '缓存写入',
-  memory: '主存带宽',
-  row_buffer: 'DRAM跨行',
-  tlb: 'TLB跨页',
+  cache: '缓存写',
+  memory: '主存流',
+  row_buffer: '跨行步长',
+  tlb: '跨页步长',
   ss_ptr_chase: '随机指针',
   bus_coherency: '原子锁',
   tim_duty_mixer: '占空比流',
@@ -132,91 +129,67 @@ const PRIM_TINY_CN: Record<string, string> = {
 interface FeaturedVisualScheme {
   key: string
   title: string
-  badge: string
+  stepTag?: string
   stepCount?: number
   recommended?: boolean
   hoverSummary: string
   detailDesc: string
-  remark: string
 }
 
 const FEATURED_SCHEMES = computed<FeaturedVisualScheme[]>(() => [
   {
     key: 'paired_3phase',
-    title: '三阶段配对基准方案',
-    badge: '单次标准流程 · 推荐首选',
+    title: '三阶段配对基准',
     recommended: true,
-    hoverSummary:
-      '执行顺序：① 单核独立测基线 → ② 空载同步测屏障开销 → ③ 多核并发跑干扰 → ④ 扣除开销算净延时\n干扰核具体跑哪类干扰负载，可按需点下方「选干扰负载」自由切换',
-    detailDesc:
-      '严格按「单核独立运行 → 空载屏障同步开销校准 → 多核并发施压」三阶段顺序配对循环采样，自动扣除线程同步自身开销，得出纯净的多核共享资源争用延时。',
-    remark: '备注：适合绝大多数日常单组干扰测量；默认运行 6 轮三阶段配对',
+    hoverSummary: '单核基线 → 空载同步校准 → 多核并发施压，自动扣除屏障开销',
+    detailDesc: '按「单核独立运行 → 空载屏障开销校准 → 多核并发施压」三阶段循环配对采样，扣除同步自身开销。',
   },
   {
     key: 'channel_isolation',
-    title: '逐通道单独排查方案',
-    badge: '4步顺序序列 · 定位主因',
+    title: '四类负载单独排查',
+    stepTag: '4步序列',
     stepCount: 4,
     recommended: true,
-    hoverSummary:
-      '执行顺序：① 仅开启共享缓存干扰 → ② 仅开启主存带宽干扰 → ③ 仅开启 DRAM 跨行 → ④ 仅开启 TLB 页表\n每次只激活一类共享硬件通道，按序跑完自动对比谁是最大减速主因',
-    detailDesc:
-      '将多类共享资源拆分为 4 个独立顺序步骤依次执行，每一步只单独注入一种硬件通道干扰（缓存 / 主存带宽 / DRAM 行缓冲 / TLB 页表），排除多通道同时开启的交叉混淆。',
-    remark: '备注：点击右下角按钮将自动生成 4 步有序排查队列执行',
+    hoverSummary: '依次单独运行缓存写 → 主存流 → 跨行步长 → 跨页步长四组测试',
+    detailDesc: '拆分为 4 个独立顺序步骤依次执行，每步仅开启一类施压测试程序，便于同程序同核数横向对比。',
   },
   {
     key: 'core_scaling',
-    title: '干扰核数递增方案',
-    badge: '3步阶梯序列 · 1→2→3核',
+    title: '干扰核数阶梯递增',
+    stepTag: '1→2→3核',
     stepCount: 3,
     recommended: true,
-    hoverSummary:
-      '执行顺序：① 0核单核基线 → ② +1核并发干扰 → ③ +2核并发干扰 → ④ +3核全满载干扰\n保持干扰类型不变，按并发核数阶梯递增执行，观察耗时非线性拐点',
-    detailDesc:
-      '固定被测程序与单核干扰参数，按「1 核干扰 → 2 核干扰 → 3 核满载」顺序分步加压测试，直观描绘共享缓存或内存控制器随并发核心数增加的饱和拐点。',
-    remark: '备注：可在「选干扰负载」中指定阶梯递增所使用的干扰类型',
+    hoverSummary: '保持施压程序不变，按 1核 → 2核 → 3核阶梯递增运行',
+    detailDesc: '固定被测程序与单核施压参数，按 1C → 2C → 3C 顺序分步加压测量耗时拐点。',
   },
   {
     key: 'duty_sweep',
-    title: '占空比梯度加压方案',
-    badge: '4步带宽序列 · 25%→100%',
+    title: '占空比梯度加压',
+    stepTag: '25→100%',
     stepCount: 4,
-    hoverSummary:
-      '执行顺序：① 25% 轻度占空比 → ② 50% 中度占空比 → ③ 75% 高压占空比 → ④ 100% 持续满载\n由轻到重逐步提高共享总线占用率，精准定位未堵死区间的敏感阈值',
-    detailDesc:
-      '通过周期性「访存突发 + 静默留白」控制后台干扰带宽比例，按 25% → 50% → 75% → 100% 四个梯度依次运行，避免一上来 100% 满载掩盖中间耦合细节。',
-    remark: '备注：自动配置 4 组占空比梯度序列依次测试对比',
+    hoverSummary: '按 25% → 50% → 75% → 100% 四个占空比梯度依次测试',
+    detailDesc: '通过访存突发与空转留白控制施压占空比，由轻到重测量未饱和区响应斜率。',
   },
   {
     key: 'hetero_parallel',
-    title: '多通道异构并行方案',
-    badge: '三核异构分流 + PMU计数',
-    hoverSummary:
-      '执行顺序：① 单核测基线 → ② 三颗后台核同步分流施压（核1缓存 + 核2主存 + 核3页表）→ ③ 独立采集 PMU 计数\n一次运行同时覆盖三类共享瓶颈，且避免单一队列过早堵死',
-    detailDesc:
-      '先完成单核基线计时，随后在 3 颗干扰核上同步并行注入不同通道负载（缓存 + 主存跨行 + 页表），并在计时结束后独立采集硬件性能计数器。',
-    remark: '备注：自动勾选 PMU 硬件计数器采集，适合快速综合摸底',
+    title: '三核异构混合 + PMU',
+    stepTag: '含 perf',
+    hoverSummary: '三颗后台核分别运行缓存写 + 跨行步长 + 跨页步长，并开启 perf 计数',
+    detailDesc: '在 3 颗干扰核上并行运行不同类型施压程序，并在计时结束后独立采集 Linux perf 硬件计数器。',
   },
   {
     key: 'steady_loop',
-    title: '多轮循环稳态统计方案',
-    badge: '预热 + 12轮交替循环',
-    hoverSummary:
-      '执行顺序：① 预热轮清冷启动抖动 → ② 连续 12 轮「单核 ⇄ 多核」交替循环采样 → ③ 统计 P95 与最坏耗时收敛性\n专门用于抑制随机波动、获取高置信度的最坏执行时间边界',
-    detailDesc:
-      '先运行预热轮消除指令与数据冷缓存偏差，再执行 12 轮单核与并发交替配对循环，配合反硬件预取访存检验 P95 分位数与最坏耗时上界是否稳定收敛。',
-    remark: '备注：默认自动将配对循环轮次设为 12 轮',
+    title: '12轮稳态收敛采样',
+    stepTag: '12轮',
+    hoverSummary: '预热后连续 12 轮交替配对采样，收窄 95% 置信区间',
+    detailDesc: '执行 12 轮单核与并发交替配对采样，抑制冷缓存与偶发抖动，检验高分位耗时收敛性。',
   },
   {
     key: 'real_corun_verify',
-    title: '真实多业务共跑验收方案',
-    badge: '真实程序混部 + 时限判定',
+    title: '真实多业务共跑验收',
     recommended: true,
-    hoverSummary:
-      '执行顺序：① 被测业务单核计时 → ② 其余核心并发挂载真实业务程序共跑 → ③ 校验最坏耗时是否满足实时截止期\n面向真实车载/机器人多任务同板部署前的时限达标验收',
-    detailDesc:
-      '先测量目标业务程序单核独立耗时，再在其余 CPU 核心同时运行真实 C 业务程序（图遍历、日志提交、连续数据流），直接检验混部后的截止期余量（Deadline Slack）。',
-    remark: '备注：可在「选干扰负载」中为各核自由指定任意真实业务程序',
+    hoverSummary: '后台核并发挂载真实 C 业务程序共跑，检验混部时限余量',
+    detailDesc: '在其余 CPU 核心同时运行真实 C 业务程序（图遍历、日志提交、连续流），直接检验混部耗时上界。',
   },
 ])
 
@@ -232,12 +205,89 @@ const activeSchemeObj = computed(() =>
     ? FEATURED_SCHEMES.value.find((s) => s.key === activeSelectedSchemeKey.value) || null
     : null,
 )
-
 const detectedActiveSchemeKey = computed(() => activeSelectedSchemeKey.value)
 
 const activeInterfererList = computed(() =>
   props.interferers.filter((c) => c.enabled && c.core_id !== victimCid.value),
 )
+
+const totalBgWsKb = computed(() =>
+  activeInterfererList.value.reduce((acc, c) => acc + Math.max(4, Number(c.working_set_kb) || 0), 0),
+)
+
+const totalAllWsKb = computed(
+  () => Math.max(4, Number(props.victim.working_set_kb) || 0) + totalBgWsKb.value,
+)
+
+// 可视化工作集比例尺（相对板载 LLC 容量，1×LLC 处标刻度线）
+const wsRulerModel = computed(() => {
+  const llc = Math.max(128, props.llcKb || 1024)
+  const scaleMax = Math.max(llc * 2, totalAllWsKb.value * 1.08)
+  const llcTickPct = Number(((llc / scaleMax) * 100).toFixed(2))
+  const vicWs = Math.max(4, Number(props.victim.working_set_kb) || 0)
+  const segs: Array<{ id: string; label: string; kb: number; widthPct: number; color: string }> = [
+    {
+      id: `c${victimCid.value}`,
+      label: `★C${victimCid.value}`,
+      kb: vicWs,
+      widthPct: Number(((vicWs / scaleMax) * 100).toFixed(2)),
+      color: '#157f68',
+    },
+  ]
+  const bgPalette = ['#2b547e', '#43698d', '#5c7c99', '#6e88a1']
+  activeInterfererList.value.forEach((c, idx) => {
+    const kb = Math.max(4, Number(c.working_set_kb) || 0)
+    const isSpill = totalBgWsKb.value > llc
+    segs.push({
+      id: `c${c.core_id}`,
+      label: `C${c.core_id}`,
+      kb,
+      widthPct: Number(((kb / scaleMax) * 100).toFixed(2)),
+      color: isSpill ? '#9e3b33' : bgPalette[idx % bgPalette.length],
+    })
+  })
+  return {
+    llc,
+    scaleMax,
+    llcTickPct,
+    segs,
+    bgRatio: Number((totalBgWsKb.value / llc).toFixed(2)),
+    allRatio: Number((totalAllWsKb.value / llc).toFixed(2)),
+    spillsLlc: totalBgWsKb.value > llc,
+  }
+})
+
+// 处境式启动状态文案（Rule 12：写出用户当前真实处境）
+const runSituationCopy = computed(() => {
+  if (!props.board) {
+    return {
+      tone: 'warn',
+      text: '尚未选中开发板 — 请先在左上角选择在线板卡，或前往开发板管理接入 SSH',
+    }
+  }
+  if (props.board.status !== 'online' && props.board.status !== 'busy') {
+    return {
+      tone: 'warn',
+      text: `${props.board.name} 当前离线 — 请检查电源与网络连接后再下发实测`,
+    }
+  }
+  if (activeInterfererList.value.length === 0) {
+    return {
+      tone: 'solo',
+      text: `后台核已全部静默 — 本次将测量 ★CPU${victimCid.value} 单核无干扰基线 (${props.rounds} 轮)`,
+    }
+  }
+  if (totalBgWsKb.value > props.llcKb) {
+    return {
+      tone: 'spill',
+      text: `${activeInterfererList.value.length} 核并发施压 · 后台总工作集 ${totalBgWsKb.value} KiB 已超出板载 LLC (${wsRulerModel.value.bgRatio}×)`,
+    }
+  }
+  return {
+    tone: 'ready',
+    text: `${activeInterfererList.value.length} 核并发施压 · 后台总工作集 ${totalBgWsKb.value} KiB 位于板载 LLC 容量内`,
+  }
+})
 
 const liveInterfererVisualModel = computed(() =>
   props.interferers
@@ -261,28 +311,19 @@ const liveInterfererVisualModel = computed(() =>
 
 const liveInterfererSummary = computed(() => {
   const act = activeInterfererList.value
-  if (act.length === 0) return '无后台干扰（纯单核基线）'
+  if (act.length === 0) return '0 干扰核（单核基线）'
   const names = act.map((c) =>
     c.source_mode === 'real' || c.primitive === 'real_prog'
-      ? c.real_prog_label || '真实业务'
+      ? c.real_prog_label || '真实程序'
       : PRIM_SHORT_CN[c.primitive] || c.primitive,
   )
   const uniq = Array.from(new Set(names))
-  return `${act.length}核并发 · ${uniq.slice(0, 2).join(' + ')}${uniq.length > 2 ? ' 等' : ''}`
-})
-
-const currentVictimVisualVariant = computed(() => {
-  if (props.victim.source_mode === 'synthetic') return props.victim.kind || 'cache'
-  if (props.victim.prog_key) return progVisualKind(props.victim.prog_key)
-  if (props.victim.kind === 'pointer_chase_lat') return 'graph'
-  if (props.victim.kind === 'page_table_walk') return 'page_hash'
-  if (props.victim.kind === 'stream_triad') return 'stream'
-  return 'sliding2d'
+  return `${act.length}C · ${uniq.slice(0, 2).join(' + ')}${uniq.length > 2 ? ' 等' : ''}`
 })
 
 const activeSchemeDisplayTitle = computed(() => {
   if (activeSchemeObj.value) return activeSchemeObj.value.title
-  if (activeSelectedSchemeKey.value?.startsWith('saved:')) return '已套用自定义方案'
+  if (activeSelectedSchemeKey.value?.startsWith('saved:')) return '自定义方案'
   return liveInterfererSummary.value
 })
 
@@ -328,13 +369,12 @@ function handleToggleSoloOrCorun(mode: 'solo' | 'corun') {
   }
 }
 
-// 为平台已保存方案动态提取 4 核到硬件块的示意连线
 function savedSchemeVisualModel(sc: ContentionSchemeItem) {
   const rawIfs: CoreInterfererSpec[] =
     sc.scheme_type === 'suite'
       ? sc.payload?.configs?.[0]?.interferers || []
       : sc.payload?.interferers || []
-  const cores = [1, 2, 3].map((cid) => {
+  return [1, 2, 3].map((cid) => {
     const found = rawIfs.find((x) => Number(x.core_id) === cid)
     const en = Boolean(found && found.enabled !== false)
     const prim = found?.primitive || 'cache'
@@ -349,14 +389,12 @@ function savedSchemeVisualModel(sc: ContentionSchemeItem) {
     return {
       cid,
       enabled: en,
-      short: en ? PRIM_TINY_CN[prim] || (PRIM_SHORT_CN[prim] || prim).slice(0, 4) : '空闲',
+      short: en ? PRIM_TINY_CN[prim] || (PRIM_SHORT_CN[prim] || prim).slice(0, 4) : '静默',
       target,
     }
   })
-  return cores
 }
 
-// 被测程序库过滤与排序
 const filteredRealPrograms = computed(() => {
   const kw = victimSearch.value.trim().toLowerCase()
   const list = [...props.cLibraryPrograms]
@@ -376,24 +414,9 @@ const filteredRealPrograms = computed(() => {
   })
 })
 
-function progVisualKind(key: string): string {
-  if (key.includes('disparity')) return 'sliding2d'
-  if (key.includes('stencil') || key.includes('conv')) return 'stencil'
-  if (key.includes('kalman') || key.includes('gemm')) return 'matrix'
-  if (key.includes('fft')) return 'fft'
-  if (key.includes('bfs') || key.includes('graph')) return 'graph'
-  if (key.includes('btree')) return 'btree'
-  if (key.includes('hash') || key.includes('probe')) return 'page_hash'
-  if (key.includes('wal') || key.includes('commit')) return 'wal_copy'
-  if (key.includes('lz') || key.includes('ring')) return 'ring'
-  if (key.includes('packet') || key.includes('stream')) return 'stream'
-  return 'custom'
-}
-
 interface SyntheticVictimItem {
   key: string
   name: string
-  badge: string
   resources: string[]
   desc: string
 }
@@ -401,59 +424,51 @@ interface SyntheticVictimItem {
 const SYNTHETIC_VICTIM_PROBES: SyntheticVictimItem[] = [
   {
     key: 'cache',
-    name: '共享缓存写入',
-    badge: '64B 步长读写',
-    resources: ['Shared LLC', '脏行回写'],
-    desc: '按 64B 缓存行步长循环扫描可调工作集，可控测试共享末级缓存替换敏感度',
+    name: '共享缓存写入探针',
+    resources: ['Shared LLC'],
+    desc: '按 64B 缓存行步长循环扫描可调工作集',
   },
   {
     key: 'row_buffer',
-    name: 'DRAM 跨行冲突',
-    badge: '≥8KiB 双区跨行',
-    resources: ['DRAM 行缓冲', '主存控制器'],
-    desc: '将缓冲区拆分为前后双半区交替读写，直测同存储体 DRAM 行激活与预充电惩罚',
+    name: '跨行步长访存探针',
+    resources: ['DRAM Bank'],
+    desc: '前后双半区 ≥8KiB 大步长交替读写',
   },
   {
     key: 'tlb',
-    name: 'TLB 跨页访问',
-    badge: '4096B 跨页步进',
-    resources: ['dTLB 页表', 'MMU 遍历'],
-    desc: '固定以 4KiB 物理页步长跨数百页跳跃访存，直测页表缓存击穿与多级页表遍历延迟',
+    name: '跨页步长访存探针',
+    resources: ['dTLB / PTW'],
+    desc: '固定以 4KiB 物理页步长跨页跳跃访存',
   },
   {
     key: 'ss_ptr_chase',
-    name: '随机链表指针',
-    badge: '单环解引用 · 反预取',
-    resources: ['Shared LLC', '缺失延迟'],
-    desc: '前后访存存在严格指针数据依赖，彻底规避硬件顺序预取器，纯净测量各级存储真实延迟',
+    name: '随机指针链探针',
+    resources: ['反预取延迟'],
+    desc: '单环指针解引用，规避硬件顺序预取',
   },
   {
     key: 'memory',
-    name: '主存连续带宽',
-    badge: '超 LLC 流式读写',
-    resources: ['主存带宽', '片上总线'],
-    desc: '以超末级缓存容量的大数组连续突发读写，测试内存控制器请求队列排队延迟',
+    name: '主存连续流探针',
+    resources: ['主存连续流'],
+    desc: '超 LLC 大数组连续突发读写',
   },
   {
     key: 'bus_coherency',
-    name: '原子锁总线争用',
-    badge: '跨核原子读改写',
-    resources: ['总线一致性', 'Shared LLC'],
-    desc: '高频执行跨核共享缓存行原子累加操作，测量片上一致性窥探仲裁延迟',
+    name: '原子锁争用探针',
+    resources: ['原子读改写'],
+    desc: '跨核共享缓存行高频原子累加',
   },
   {
     key: 'tim_duty_mixer',
-    name: '占空比混合访存',
-    badge: '突发 + 静默可调',
-    resources: ['主存带宽', 'DRAM 行缓冲'],
-    desc: '按设定占空比交替执行跨行访存突发与空转留白，用于受控带宽比例下的实时响应测量',
+    name: '占空比混合流探针',
+    resources: ['可调占空比'],
+    desc: '按设定占空比交替执行访存突发与空转',
   },
   {
     key: 'asm_micro',
-    name: '缓存行强制刷回',
-    badge: 'ARM64 dc civac',
-    resources: ['总线一致性', '回写队列'],
-    desc: '直接通过底层缓存清理失效指令将脏缓存行强制推向全局一致性点，测试确定性写回阻塞',
+    name: '缓存行强制刷回探针',
+    resources: ['ARM64 civac'],
+    desc: '执行底层缓存清理失效指令刷回脏行',
   },
 ]
 
@@ -462,11 +477,7 @@ const filteredSyntheticPrograms = computed(() => {
   if (!kw) return SYNTHETIC_VICTIM_PROBES
   return SYNTHETIC_VICTIM_PROBES.filter((pb) => {
     const primaryHay = `${pb.name} ${pb.key} ${pb.resources.join(' ')} 合成`
-    return (
-      matchesSemanticSearch(primaryHay, kw) ||
-      pb.badge.toLowerCase().includes(kw) ||
-      pb.desc.toLowerCase().includes(kw)
-    )
+    return matchesSemanticSearch(primaryHay, kw) || pb.desc.toLowerCase().includes(kw)
   })
 })
 
@@ -509,11 +520,17 @@ function isVictimProgramSelected(prog: CProgramLibraryItem): boolean {
   return props.victimTitle === shortName
 }
 
-// 节点 3：逐核微调辅助
 const physicalCoreList = computed(() => Array.from({ length: props.boardCores }, (_, i) => i))
 
 function getCoreInterferer(cid: number): CoreInterfererSpec | undefined {
   return props.interferers.find((c) => c.core_id === cid)
+}
+
+function coreWorkloadShort(cid: number): string {
+  const ic = getCoreInterferer(cid)
+  if (!ic || !ic.enabled) return '休眠静默'
+  if (isCoreRealMode(ic)) return ic.real_prog_label || '真实程序'
+  return PRIM_SHORT_CN[ic.primitive] || ic.primitive
 }
 
 function isCoreRealMode(ic: CoreInterfererSpec | undefined): boolean {
@@ -547,17 +564,10 @@ function onInterfererRealProgChange(ic: CoreInterfererSpec, progKey: string) {
 
 function formatStrideMicroTag(strideB: number | undefined): string {
   const st = Math.max(1, Math.round(Number(strideB) || 64))
-  if (st === 1) return '1B元素·64/行'
-  if (st === 2) return '2B元素·32/行'
-  if (st === 4) return '4B元素·16/行'
-  if (st === 8) return '8B元素·8/行'
-  if (st === 16) return '16B元素·4/行'
-  if (st === 32) return '32B元素·2/行'
-  if (st < 64) return `行内·~${Math.max(1, Math.floor(64 / st))}/行`
-  if (st === 64) return '1缓存行'
-  if (st < 4096) return st % 64 === 0 ? `${st / 64}缓存行` : `${st}B跨步`
-  if (st === 4096) return '1物理页(4K)'
-  return st % 1024 === 0 ? `${st / 1024}K跨行` : `${st}B跨行`
+  if (st < 64) return `${st}B行内`
+  if (st === 64) return '64B行'
+  if (st === 4096) return '4K页'
+  return st >= 1024 && st % 1024 === 0 ? `${st / 1024}K跨步` : `${st}B`
 }
 
 const syncRefCore = computed(() => activeInterfererList.value[0] || props.interferers[0] || null)
@@ -565,7 +575,6 @@ const syncWsVal = computed(() => Math.max(4, Math.round(Number(syncRefCore.value
 const syncStrideVal = computed(() => Math.max(1, Math.round(Number(syncRefCore.value?.stride_bytes || 64))))
 const syncDutyVal = computed(() => Math.max(1, Math.min(100, Math.round(Number(syncRefCore.value?.duty_pct ?? 100)))))
 
-// 对数连续滑块映射：让 <64B 元素级 (1/2/4/8/16/32B) 与 64B~16KB 均拥有宽裕平滑的拖动区间
 const syncWsLog = computed(() => Math.min(14, Math.max(2, Number(Math.log2(syncWsVal.value).toFixed(2)))))
 const syncStrideLog = computed(() => Math.min(14, Math.max(0, Number(Math.log2(syncStrideVal.value).toFixed(2)))))
 
@@ -601,290 +610,289 @@ function setTagParamVal(
 </script>
 
 <template>
-  <div class="duo-hub-stage" :class="{ 'is-rig-home': hubNode === 'rig' }">
-    <!-- ==================== 默认中心首屏：非线性三模块就绪实验台 ==================== -->
-    <section v-if="hubNode === 'rig'" class="duo-center-container rig-home">
-      <header class="duo-hero-head">
-        <h1>实时多核干扰实验台</h1>
-        <div class="duo-pill-tabs">
-          <button
-            type="button"
-            :class="{ active: activeInterfererList.length === 0 }"
-            title="关闭全部后台干扰核，仅纯净测量被测程序单核独立执行时间"
-            @click="handleToggleSoloOrCorun('solo')"
-          >
-            单核基线
-          </button>
-          <button
-            type="button"
-            :class="{ active: activeInterfererList.length > 0 }"
-            title="开启后台核心并发注入共享资源干扰"
-            @click="handleToggleSoloOrCorun('corun')"
-          >
-            多核并发
-          </button>
-          <button type="button" class="ghost-act" @click="emit('save-current-scheme')">
-            保存方案
-          </button>
-        </div>
-      </header>
-
-      <!-- 三张并列平级的中心模块卡：1.被测任务  2.并发干扰  3.快捷方案模板(可选) -->
-      <div class="rig-cards-grid">
-        <!-- 模块 A：被测任务 -->
-        <article
-          class="rig-facet-card"
-          :data-hover-tip="`被测核 ★CPU ${victimCid}：可选受控合成程序或真实业务程序\n当前工作集 ${victim.working_set_kb} KiB`"
-          @click="openVictimSelector('all')"
-        >
-          <div class="rfc-top">
-            <span class="rfc-badge primary">★ CPU {{ victimCid }} · 被测</span>
-            <div class="rfc-mini-seg" @click.stop>
-              <button
-                type="button"
-                :class="{ on: victimIsSynthetic }"
-                title="选择合成被测程序"
-                @click="openVictimSelector('synthetic')"
-              >
-                合成
-              </button>
-              <button
-                type="button"
-                :class="{ on: !victimIsSynthetic }"
-                title="选择真实被测程序"
-                @click="openVictimSelector('real')"
-              >
-                真实
-              </button>
-            </div>
-          </div>
-          <div class="dsc-diagram-box">
-            <VisioSchematics
-              mode="program"
-              :variant="currentVictimVisualVariant"
-              :workset-kb="victim.working_set_kb"
-            />
-          </div>
-          <div class="rfc-body">
-            <strong>{{ victimTitle }}</strong>
-            <span class="rfc-pill-meta">
-              {{ victim.working_set_kb }} KiB ·
-              <template v-if="victimIsSynthetic">步长 {{ victim.stride_bytes || 64 }}B</template>
-              <template v-else>{{ victim.iterations }} 次迭代</template>
-            </span>
-          </div>
-          <div class="rfc-actions" @click.stop>
-            <button type="button" class="rfc-link-btn" @click="openVictimSelector('all')">
-              选程序 →
-            </button>
-            <button type="button" class="rfc-sub-btn" @click="emit('jump-view', 'code_cfg')">
-              代码结构
-            </button>
-          </div>
-        </article>
-
-        <!-- 模块 B：并发干扰 -->
-        <article
-          class="rig-facet-card"
-          :data-hover-tip="
-            activeInterfererList.length === 0
-              ? '后台核全部休眠，仅测量被测程序独立运行基线耗时'
-              : '点击可自由修改各后台核干扰类型（缓存 / 主存 / TLB）与参数'
-          "
-          @click="emit('update:hubNode', 'cores')"
-        >
-          <div class="rfc-top">
-            <span class="rfc-badge" :class="{ primary: activeInterfererList.length > 0 }">
-              干扰核 (CPU 1~{{ boardCores - 1 }})
-            </span>
-            <div class="rfc-mini-seg" @click.stop>
-              <button
-                type="button"
-                :class="{ on: activeInterfererList.length === 0 }"
-                @click="handleToggleSoloOrCorun('solo')"
-              >
-                无干扰
-              </button>
-              <button
-                type="button"
-                :class="{ on: activeInterfererList.length > 0 }"
-                @click="handleToggleSoloOrCorun('corun')"
-              >
-                并发
-              </button>
-            </div>
-          </div>
-          <div class="dsc-diagram-box">
-            <VisioSchematics
-              mode="rig"
-              variant="live_cores"
-              :saved-cores="liveInterfererVisualModel"
-            />
-          </div>
-          <div class="rfc-body">
-            <strong>{{ liveInterfererSummary }}</strong>
-            <span class="rfc-pill-meta">
-              {{ activeInterfererList.length === 0 ? '后台核静默' : `${activeInterfererList.length} 核激活` }}
-            </span>
-          </div>
-          <div class="rfc-actions" @click.stop>
-            <button type="button" class="rfc-link-btn" @click="emit('update:hubNode', 'cores')">
-              配干扰 →
-            </button>
-            <button type="button" class="rfc-sub-btn" @click="emit('jump-view', 'topology')">
-              存储拓扑
-            </button>
-          </div>
-        </article>
-
-        <!-- 模块 C：测试方案模板（可选） -->
-        <article
-          class="rig-facet-card"
-          :class="{ 'scheme-applied': Boolean(activeSelectedSchemeKey) }"
-          :data-hover-tip="
-            activeSchemeObj
-              ? activeSchemeObj.hoverSummary
-              : `不选方案可直接自由测试；需要多步顺序排查或核数递增时可从方案库 (${totalLibraryCount}) 一键套用`
-          "
-          @click="emit('update:hubNode', 'schemes')"
-        >
-          <div class="rfc-top">
-            <span class="rfc-badge" :class="{ primary: Boolean(activeSelectedSchemeKey) }">
-              {{ activeSelectedSchemeKey ? '已用方案' : '快捷方案' }}
-            </span>
+  <div class="bench-stage" :class="{ 'is-rig-home': hubNode === 'rig' }">
+    <!-- ==================== 首屏：单一视觉焦点 —— 非对称四核芯片台 + LLC 容量比例尺 + 右侧运行控制轨 ==================== -->
+    <section v-if="hubNode === 'rig'" class="rig-workspace">
+      <!-- 左侧主焦点 (1.72fr)：直接操作四颗物理核心与观测总工作集相对 LLC 比例 -->
+      <div class="soc-die-bench">
+        <div class="sdb-bar">
+          <strong>片上多核负载部署 ({{ board?.name || '未选板卡' }} · {{ boardCores }}C)</strong>
+          <div class="sdb-mode-seg">
             <button
-              v-if="activeSelectedSchemeKey"
               type="button"
-              class="rfc-clear-btn"
-              title="取消套用方案，恢复自由配置"
-              @click.stop="clearActiveScheme(true)"
+              :class="{ active: activeInterfererList.length === 0 }"
+              @click="handleToggleSoloOrCorun('solo')"
             >
-              ✕ 取消
+              单核基线 (0 干扰)
             </button>
-            <span v-else class="rfc-meta">可选</span>
-          </div>
-          <div class="dsc-diagram-box">
-            <VisioSchematics
-              v-if="activeSchemeObj"
-              mode="scheme"
-              :variant="activeSchemeObj.key"
-              :llc-kb="llcKb"
-            />
-            <VisioSchematics
-              v-else
-              mode="rig"
-              variant="scheme_optional"
-            />
-          </div>
-          <div class="rfc-body">
-            <strong>
-              {{ activeSelectedSchemeKey ? activeSchemeDisplayTitle : '未用方案（自由测试）' }}
-            </strong>
-            <span class="rfc-pill-meta">
-              {{ activeSchemeObj ? activeSchemeObj.badge : `方案库 ${totalLibraryCount} 套` }}
-            </span>
-          </div>
-          <div class="rfc-actions" @click.stop>
-            <button type="button" class="rfc-link-btn" @click="emit('update:hubNode', 'schemes')">
-              {{ activeSelectedSchemeKey ? '换方案 →' : '选方案 →' }}
+            <button
+              type="button"
+              :class="{ active: activeInterfererList.length === 1 }"
+              @click="emit('apply-role-template', 'unsat_1v1i')"
+            >
+              1+1 单核对照
+            </button>
+            <button
+              type="button"
+              :class="{ active: activeInterfererList.length >= 2 }"
+              @click="handleToggleSoloOrCorun('corun')"
+            >
+              1+{{ Math.max(2, boardCores - 1) }} 多核并发
             </button>
           </div>
-        </article>
+        </div>
+
+        <!-- 可视化四核排布：被测主核更宽突出 (1.3fr)，各后台核支持原位一键开关或点入调参 -->
+        <div class="die-cores-strip">
+          <div
+            v-for="cid in physicalCoreList"
+            :key="cid"
+            class="die-core-slot"
+            :class="{
+              'is-victim': cid === victimCid,
+              'is-active': cid !== victimCid && Boolean(getCoreInterferer(cid)?.enabled),
+              'is-idle': cid !== victimCid && !getCoreInterferer(cid)?.enabled,
+            }"
+          >
+            <template v-if="cid === victimCid">
+              <div class="dcs-head">
+                <span class="dcs-id victim">★ CPU {{ cid }}</span>
+                <div class="dcs-inline-sw" @click.stop>
+                  <button
+                    type="button"
+                    :class="{ on: victimIsSynthetic }"
+                    @click="openVictimSelector('synthetic')"
+                  >
+                    合成
+                  </button>
+                  <button
+                    type="button"
+                    :class="{ on: !victimIsSynthetic }"
+                    @click="openVictimSelector('real')"
+                  >
+                    真实
+                  </button>
+                </div>
+              </div>
+              <button type="button" class="dcs-main-pick" @click="openVictimSelector('all')">
+                <strong>{{ victimTitle }}</strong>
+                <span class="mono">
+                  {{ victim.working_set_kb }} KiB ·
+                  <template v-if="victimIsSynthetic">+{{ victim.stride_bytes || 64 }}B</template>
+                  <template v-else>{{ victim.iterations }} iter</template>
+                </span>
+              </button>
+              <div class="dcs-foot">
+                <button type="button" @click="openVictimSelector('all')">换程序 →</button>
+                <button type="button" class="muted" @click="emit('jump-view', 'code_cfg')">源码/CFG</button>
+              </div>
+            </template>
+
+            <template v-else>
+              <div class="dcs-head">
+                <span class="dcs-id">CPU {{ cid }}</span>
+                <button
+                  type="button"
+                  class="dcs-pwr-btn"
+                  :class="{ on: Boolean(getCoreInterferer(cid)?.enabled) }"
+                  :title="getCoreInterferer(cid)?.enabled ? '点击切换为休眠静默' : '点击激活此后台施压核'"
+                  @click.stop="emit('toggle-core-enabled', cid)"
+                >
+                  {{ getCoreInterferer(cid)?.enabled ? '● 施压' : '○ 静默' }}
+                </button>
+              </div>
+              <button
+                type="button"
+                class="dcs-main-pick"
+                @click="emit('update:hubNode', 'cores')"
+              >
+                <strong>{{ coreWorkloadShort(cid) }}</strong>
+                <span v-if="getCoreInterferer(cid)?.enabled" class="mono">
+                  {{ getCoreInterferer(cid)!.working_set_kb }}K · +{{ getCoreInterferer(cid)!.stride_bytes }}B · {{ getCoreInterferer(cid)!.duty_pct || 100 }}%
+                </span>
+                <span v-else class="mono muted">不产生共享访存</span>
+              </button>
+              <div class="dcs-foot">
+                <button type="button" @click="emit('update:hubNode', 'cores')">调参数 →</button>
+                <button
+                  type="button"
+                  class="muted"
+                  title="将此核切换为被测主核"
+                  @click="emit('set-victim-core', cid)"
+                >
+                  设为被测
+                </button>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- 能用图就别用字：各核工作集总和相对板载 Shared LLC 容量比例尺 -->
+        <div class="llc-ruler-block">
+          <div class="lrb-top">
+            <span class="lrb-title">活跃工作集 vs 板载 LLC ({{ llcKb }} KiB)</span>
+            <div class="lrb-nums mono">
+              <span>被测 {{ victim.working_set_kb }}K</span>
+              <template v-if="activeInterfererList.length > 0">
+                <span>+ 后台 {{ totalBgWsKb }}K ({{ wsRulerModel.bgRatio }}×LLC)</span>
+              </template>
+              <span v-if="wsRulerModel.spillsLlc" class="spill-flag">超出 LLC</span>
+            </div>
+          </div>
+          <div class="lrb-track">
+            <div
+              v-for="seg in wsRulerModel.segs"
+              :key="seg.id"
+              class="lrb-seg"
+              :style="{ width: `${seg.widthPct}%`, background: seg.color }"
+              :title="`${seg.label}: ${seg.kb} KiB`"
+            >
+              <span v-if="seg.widthPct >= 10">{{ seg.label }} {{ seg.kb }}K</span>
+            </div>
+            <div
+              class="lrb-llc-tick"
+              :style="{ left: `${wsRulerModel.llcTickPct}%` }"
+              :title="`板载共享末级缓存边界 1×LLC = ${llcKb} KiB`"
+            >
+              <span>1×LLC</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 芯片互连路径示意图（无多余外框） -->
+        <div class="sdb-schematic">
+          <VisioSchematics
+            mode="rig"
+            variant="live_cores"
+            :saved-cores="liveInterfererVisualModel"
+          />
+          <div class="sdbs-links">
+            <button type="button" @click="emit('jump-view', 'topology')">查看硬件共享存储拓扑 →</button>
+            <button type="button" @click="emit('jump-view', 'charts')">参数影响分析 →</button>
+            <button type="button" @click="emit('jump-view', 'cli')">板端命令行 →</button>
+          </div>
+        </div>
       </div>
 
-      <!-- 居中主启动栏 + 默认收起的更多工具抽屉 -->
-      <div class="rig-launch-panel">
-        <div class="rlp-left">
-          <span class="rlp-tag">就绪</span>
-          <strong>★CPU{{ victimCid }} {{ victimTitle }}</strong>
-          <span class="dbd-times">×</span>
-          <strong>{{ activeSelectedSchemeKey ? activeSchemeDisplayTitle : liveInterfererSummary }}</strong>
-        </div>
+      <!-- 右侧控制与可选方案轨 (1fr)：突出单一主按钮 + 处境文案 + 紧凑可选模板列表 -->
+      <aside class="rig-control-rail">
+        <div class="rcr-launch-box">
+          <div class="rcr-situation" :class="runSituationCopy.tone">
+            {{ runSituationCopy.text }}
+          </div>
 
-        <div class="rlp-right">
-          <button
-            type="button"
-            class="rlp-more-btn"
-            :class="{ open: rigToolsExpanded }"
-            @click="rigToolsExpanded = !rigToolsExpanded"
-          >
-            更多工具 {{ rigToolsExpanded ? '▴' : '▾' }}
-          </button>
-          <label class="dbd-rounds" title="配对重复测量轮次 (3~20轮)">
-            <input
-              :value="rounds"
-              type="number"
-              min="3"
-              max="20"
-              @input="emit('update:rounds', Number(($event.target as HTMLInputElement).value) || 6)"
-            />
-            <span>轮</span>
-          </label>
-          <label class="dbd-pmu" title="计时结束后独立采集硬件性能计数器">
-            <input
-              :checked="collectPmu"
-              type="checkbox"
-              @change="emit('update:collectPmu', ($event.target as HTMLInputElement).checked)"
-            />
-            <span>PMU</span>
-          </label>
+          <div class="rcr-summary mono">
+            <strong>★C{{ victimCid }} {{ victimTitle }}</strong>
+            <span>×</span>
+            <span>{{ activeSelectedSchemeKey ? activeSchemeDisplayTitle : liveInterfererSummary }}</span>
+          </div>
+
+          <div class="rcr-params-row">
+            <label class="rcr-field" title="三相配对重复测量轮次 (3~20)">
+              <span>重复轮次</span>
+              <input
+                :value="rounds"
+                type="number"
+                min="3"
+                max="20"
+                class="mono"
+                @input="emit('update:rounds', Number(($event.target as HTMLInputElement).value) || 6)"
+              />
+            </label>
+            <label class="rcr-chk" title="主计时结束后独立运行一轮 Linux perf 采集硬件性能计数器">
+              <input
+                :checked="collectPmu"
+                type="checkbox"
+                @change="emit('update:collectPmu', ($event.target as HTMLInputElement).checked)"
+              />
+              <span>采集 perf PMU 计数</span>
+            </label>
+          </div>
+
           <button
             v-if="activeSchemeObj?.stepCount"
             type="button"
-            class="dbd-run-btn"
+            class="rcr-run-btn"
+            :disabled="launching || !board"
             @click="emit('launch-sequence-scheme', activeSchemeObj.key)"
           >
-            ▶ 按序执行 ({{ activeSchemeObj.stepCount }}步)
+            ▶ 按序执行方案 ({{ activeSchemeObj.stepCount }} 步)
           </button>
           <button
             v-else
             type="button"
-            class="dbd-run-btn"
+            class="rcr-run-btn"
             :disabled="launching || !board"
             @click="emit('launch-run')"
           >
-            {{ launching ? '测试中...' : '▶ 开始测试' }}
+            {{ launching ? '正在实板测量...' : `▶ 开始实板测试 (${rounds} 轮)` }}
+          </button>
+
+          <div class="rcr-sub-acts">
+            <button type="button" @click="emit('save-current-scheme')">保存为方案</button>
+            <button type="button" @click="emit('enqueue-batch'); emit('jump-tab', 'batch')">送入批量测试 →</button>
+          </div>
+        </div>
+
+        <!-- 次级：可选测试方案快捷列表（不再做等大肥卡片，仅紧凑行列表） -->
+        <div class="rcr-schemes-list">
+          <div class="rsl-head">
+            <span>可选测试流程模板</span>
+            <button
+              v-if="activeSelectedSchemeKey"
+              type="button"
+              class="rsl-link danger"
+              @click="clearActiveScheme(false)"
+            >
+              取消模板
+            </button>
+            <button
+              v-else
+              type="button"
+              class="rsl-link"
+              @click="emit('update:hubNode', 'schemes')"
+            >
+              全部 ({{ totalLibraryCount }}) →
+            </button>
+          </div>
+          <button
+            v-for="sc in recommendedSchemes"
+            :key="sc.key"
+            type="button"
+            class="rsl-row"
+            :class="{ active: detectedActiveSchemeKey === sc.key }"
+            :title="sc.hoverSummary"
+            @click="selectFeaturedScheme(sc.key)"
+          >
+            <span class="rsl-name">{{ sc.title }}</span>
+            <code v-if="sc.stepTag" class="mono">{{ sc.stepTag }}</code>
           </button>
         </div>
-      </div>
-
-      <!-- 默认收起：仅在点击「更多工具 ▾」时展开 -->
-      <div v-if="rigToolsExpanded" class="rig-quick-jumps">
-        <button type="button" @click="emit('jump-view', 'code_cfg')">代码与控制流</button>
-        <button type="button" @click="emit('jump-view', 'topology')">存储拓扑与 PMU</button>
-        <button type="button" @click="emit('jump-view', 'charts')">参数影响规律</button>
-        <button type="button" @click="emit('jump-view', 'cli')">板端命令行</button>
-        <button type="button" @click="emit('enqueue-batch'); emit('jump-tab', 'batch')">批量测试</button>
-        <button type="button" @click="emit('jump-tab', 'autotune')">最坏干扰搜索</button>
-        <button type="button" @click="emit('load-demo')">实测参考结果</button>
-      </div>
+      </aside>
     </section>
 
-    <!-- ==================== 并列选配页：可选测试方案库 ==================== -->
-    <section v-else-if="hubNode === 'schemes'" class="duo-center-container">
-      <header class="duo-hero-head">
-        <h1>测试方案库（可选）</h1>
-        <div class="duo-pill-tabs">
+    <!-- ==================== 子视图：可选测试方案库 ==================== -->
+    <section v-else-if="hubNode === 'schemes'" class="sub-container">
+      <header class="sub-head">
+        <h1>可选测试方案库</h1>
+        <div class="sub-tabs">
           <button
             type="button"
             :class="{ active: activeSelectedSchemeKey === null }"
-            title="不套用任何固定方案模板，立即返回实验台按自由配置测试"
             @click="clearActiveScheme(true)"
           >
-            {{ activeSelectedSchemeKey === null ? '✓ 不选方案 (回实验台)' : '✕ 取消方案' }}
+            {{ activeSelectedSchemeKey === null ? '✓ 自由配置模式' : '恢复自由配置' }}
           </button>
           <button
             type="button"
             :class="{ active: schemeGalleryTab === 'recommended' }"
-            title="精选 4 套高频常用方案（推荐 ⊂ 全部）"
             @click="schemeGalleryTab = 'recommended'"
           >
-            推荐 ({{ recommendedSchemes.length }})
+            常用 ({{ recommendedSchemes.length }})
           </button>
           <button
             type="button"
             :class="{ active: schemeGalleryTab === 'all' }"
-            title="包含全部内置标准方案与自定义方案"
             @click="schemeGalleryTab = 'all'"
           >
             全部 ({{ totalLibraryCount }})
@@ -892,83 +900,63 @@ function setTagParamVal(
           <button
             type="button"
             :class="{ active: schemeGalleryTab === 'custom' }"
-            title="自己保存或团队共享的方案"
             @click="schemeGalleryTab = 'custom'"
           >
             自定义 ({{ customSchemeCount }})
           </button>
-          <button type="button" class="ghost-act" @click="emit('update:hubNode', 'rig')">
-            ← 返回
+          <button type="button" class="back-btn" @click="emit('update:hubNode', 'rig')">
+            ← 返回实验台
           </button>
         </div>
       </header>
 
-      <!-- A: 推荐子集 (4套，2×2宽敞排布) 或 全部方案库 (内置7套 + 自定义方案同台展示) -->
       <div
         v-if="schemeGalleryTab === 'recommended' || schemeGalleryTab === 'all'"
-        class="duo-visual-grid"
+        class="scheme-grid"
         :class="{ 'two-col': schemeGalleryTab === 'recommended' }"
       >
         <article
           v-for="sc in displayedBuiltinSchemes"
           :key="sc.key"
-          class="duo-scheme-card"
-          :class="{
-            selected: detectedActiveSchemeKey === sc.key,
-            expanded: !!expandedCardRemarks[`sc:${sc.key}`],
-          }"
+          class="scheme-tile"
+          :class="{ selected: detectedActiveSchemeKey === sc.key }"
           :data-hover-tip="expandedCardRemarks[`sc:${sc.key}`] ? '' : sc.hoverSummary"
           @mouseenter="hoveredCardKey = `sc:${sc.key}`"
           @mouseleave="hoveredCardKey = null"
           @click="selectFeaturedScheme(sc.key)"
         >
-          <div class="dsc-diagram-box">
+          <div class="st-diagram">
             <VisioSchematics mode="scheme" :variant="sc.key" :llc-kb="llcKb" />
           </div>
-
-          <div class="dsc-footer">
-            <div class="dsc-title-row">
-              <span class="dsc-check" :class="{ on: detectedActiveSchemeKey === sc.key }">
-                {{ detectedActiveSchemeKey === sc.key ? '✓' : '' }}
-              </span>
-              <strong class="dsc-name">{{ sc.title }}</strong>
+          <div class="st-foot">
+            <div class="st-row">
+              <strong>{{ sc.title }}</strong>
+              <!-- 标签只给特别的信息：仅多步序列或含 perf 贴标签 -->
+              <code v-if="sc.stepTag" class="st-tag mono">{{ sc.stepTag }}</code>
               <button
                 type="button"
-                class="dsc-exp-btn"
-                :title="expandedCardRemarks[`sc:${sc.key}`] ? '收起说明 (Alt+E)' : '展开详情备注 (Alt+E)'"
+                class="st-exp"
+                :title="expandedCardRemarks[`sc:${sc.key}`] ? '收起详情' : '展开详情 (Alt+E)'"
                 @click.stop="toggleRemark(`sc:${sc.key}`)"
               >
                 {{ expandedCardRemarks[`sc:${sc.key}`] ? '▾' : '▸' }}
               </button>
             </div>
-            <div class="dsc-pill-row">
-              <span class="dsc-sub-pill">{{ sc.badge }}</span>
-              <span v-if="schemeGalleryTab === 'all'" class="dsc-origin-tag">内置标准</span>
-            </div>
-
-            <div v-if="expandedCardRemarks[`sc:${sc.key}`]" class="dsc-remark-box" @click.stop>
-              <p>{{ sc.detailDesc }}</p>
-              <small v-if="sc.remark">{{ sc.remark }}</small>
-            </div>
+            <p v-if="expandedCardRemarks[`sc:${sc.key}`]" class="st-desc" @click.stop>
+              {{ sc.detailDesc }}
+            </p>
           </div>
         </article>
 
-        <!-- 在「全部方案库」视图下，一并展示用户自定义与团队共享方案，构成真正的总库全集 -->
         <template v-if="schemeGalleryTab === 'all'">
           <article
             v-for="sc in savedSchemes"
-            :key="'all-sv-' + sc.id"
-            class="duo-scheme-card"
-            :class="{
-              selected: activeSelectedSchemeKey === `saved:${sc.id}`,
-              expanded: !!expandedCardRemarks[`sv:${sc.id}`],
-            }"
-            :data-hover-tip="expandedCardRemarks[`sv:${sc.id}`] ? '' : `${sc.summary_line}\n${sc.description || ''}`"
-            @mouseenter="hoveredCardKey = `sv:${sc.id}`"
-            @mouseleave="hoveredCardKey = null"
+            :key="'sv-' + sc.id"
+            class="scheme-tile"
+            :class="{ selected: activeSelectedSchemeKey === `saved:${sc.id}` }"
             @click="selectSavedScheme(sc)"
           >
-            <div class="dsc-diagram-box">
+            <div class="st-diagram">
               <VisioSchematics
                 mode="saved"
                 variant="saved"
@@ -979,56 +967,33 @@ function setTagParamVal(
                 :rounds="sc.rounds || 6"
               />
             </div>
-            <div class="dsc-footer">
-              <div class="dsc-title-row">
-                <span class="dsc-check" :class="{ on: activeSelectedSchemeKey === `saved:${sc.id}` }">
-                  {{ activeSelectedSchemeKey === `saved:${sc.id}` ? '✓' : '' }}
-                </span>
-                <strong class="dsc-name">{{ sc.name }}</strong>
-                <button
-                  type="button"
-                  class="dsc-exp-btn"
-                  @click.stop="toggleRemark(`sv:${sc.id}`)"
-                >
-                  {{ expandedCardRemarks[`sv:${sc.id}`] ? '▾' : '▸' }}
-                </button>
-              </div>
-              <div class="dsc-pill-row">
-                <span class="dsc-sub-pill">
-                  {{ sc.scheme_type === 'suite' ? `多步序列 (${sc.config_count}步)` : '单次方案' }}
-                </span>
-                <span class="dsc-origin-tag custom">自定义保存</span>
-              </div>
-              <div v-if="expandedCardRemarks[`sv:${sc.id}`]" class="dsc-remark-box" @click.stop>
-                <p>{{ sc.description || sc.summary_line }}</p>
+            <div class="st-foot">
+              <div class="st-row">
+                <strong>{{ sc.name }}</strong>
+                <code class="st-tag custom mono">
+                  {{ sc.scheme_type === 'suite' ? `${sc.config_count}步自定义` : '自定义' }}
+                </code>
               </div>
             </div>
           </article>
         </template>
       </div>
 
-      <!-- B: 平台已保存与团队共享方案视觉网格 -->
-      <div v-else class="duo-saved-wrap">
-        <div v-if="savedSchemes.length === 0" class="duo-empty-saved">
-          <p>当前暂无已保存方案，可点击右上角「+ 保存当前方案」或打开完整方案库管理。</p>
-          <button type="button" class="duo-pill-btn" @click="emit('open-scheme-drawer')">打开方案库管理</button>
+      <div v-else class="saved-pane">
+        <div v-if="savedSchemes.length === 0" class="empty-strip">
+          <span>还没有保存过自定义测试方案 — 在实验台调好多核参数后点「保存为方案」即可沉淀复用。</span>
+          <button type="button" class="flat-btn" @click="emit('open-scheme-drawer')">方案库管理</button>
         </div>
         <template v-else>
-          <div class="duo-visual-grid">
+          <div class="scheme-grid">
             <article
               v-for="sc in savedSchemes"
               :key="sc.id"
-              class="duo-scheme-card"
-              :class="{
-                selected: activeSelectedSchemeKey === `saved:${sc.id}`,
-                expanded: !!expandedCardRemarks[`sv:${sc.id}`],
-              }"
-              :data-hover-tip="expandedCardRemarks[`sv:${sc.id}`] ? '' : `${sc.summary_line}\n${sc.description || ''}`"
-              @mouseenter="hoveredCardKey = `sv:${sc.id}`"
-              @mouseleave="hoveredCardKey = null"
+              class="scheme-tile"
+              :class="{ selected: activeSelectedSchemeKey === `saved:${sc.id}` }"
               @click="selectSavedScheme(sc)"
             >
-              <div class="dsc-diagram-box">
+              <div class="st-diagram">
                 <VisioSchematics
                   mode="saved"
                   variant="saved"
@@ -1039,40 +1004,28 @@ function setTagParamVal(
                   :rounds="sc.rounds || 6"
                 />
               </div>
-              <div class="dsc-footer">
-                <div class="dsc-title-row">
-                  <strong class="dsc-name">{{ sc.name }}</strong>
-                  <button
-                    type="button"
-                    class="dsc-exp-btn"
-                    @click.stop="toggleRemark(`sv:${sc.id}`)"
-                  >
-                    {{ expandedCardRemarks[`sv:${sc.id}`] ? '▾' : '▸' }}
-                  </button>
-                </div>
-                <span class="dsc-sub-pill">
-                  {{ sc.scheme_type === 'suite' ? `多组套件 (${sc.config_count}组)` : '单次方案' }}
-                </span>
-                <div v-if="expandedCardRemarks[`sv:${sc.id}`]" class="dsc-remark-box" @click.stop>
-                  <p>{{ sc.description || sc.summary_line }}</p>
+              <div class="st-foot">
+                <div class="st-row">
+                  <strong>{{ sc.name }}</strong>
+                  <code v-if="sc.scheme_type === 'suite'" class="st-tag mono">{{ sc.config_count }}组</code>
                 </div>
               </div>
             </article>
           </div>
-          <div style="text-align: center; margin-top: 14px">
-            <button type="button" class="duo-pill-btn" @click="emit('open-scheme-drawer')">
-              管理分享 / 克隆 / 删除已存方案 →
+          <div style="margin-top: 12px">
+            <button type="button" class="flat-btn" @click="emit('open-scheme-drawer')">
+              管理分享 / 克隆 / 删除方案 →
             </button>
           </div>
         </template>
       </div>
     </section>
 
-    <!-- ==================== 并列选配页：选择被测核程序（单行极简列表 + 悬停简介 + 按需展开结构图） ==================== -->
-    <section v-else-if="hubNode === 'victim'" class="duo-center-container">
-      <header class="duo-hero-head">
+    <!-- ==================== 子视图：被测核程序选择（带工作集相对 LLC 可视化微条，只标特殊状态） ==================== -->
+    <section v-else-if="hubNode === 'victim'" class="sub-container">
+      <header class="sub-head">
         <h1>选择被测核 (★CPU {{ victimCid }}) 程序</h1>
-        <div class="duo-pill-tabs">
+        <div class="sub-tabs">
           <button
             type="button"
             :class="{ active: victimGalleryTab === 'all' }"
@@ -1085,270 +1038,209 @@ function setTagParamVal(
             :class="{ active: victimGalleryTab === 'synthetic' }"
             @click="victimGalleryTab = 'synthetic'"
           >
-            合成 ({{ SYNTHETIC_VICTIM_PROBES.length }})
+            合成探针 ({{ SYNTHETIC_VICTIM_PROBES.length }})
           </button>
           <button
             type="button"
             :class="{ active: victimGalleryTab === 'real' }"
             @click="victimGalleryTab = 'real'"
           >
-            真实 ({{ cLibraryPrograms.length }})
+            真实 C 程序 ({{ cLibraryPrograms.length }})
           </button>
-          <button type="button" class="ghost-act" @click="emit('update:hubNode', 'rig')">
-            ← 返回
+          <button type="button" class="back-btn" @click="emit('update:hubNode', 'rig')">
+            ← 返回实验台
           </button>
         </div>
       </header>
 
-      <div class="duo-search-row">
+      <div class="search-bar">
         <input
           v-model="victimSearch"
           type="text"
-          class="duo-search-inp"
-          placeholder="搜索程序名称或影响资源（如：跨行、TLB、指针、滑窗、图遍历）..."
+          placeholder="按程序名或敏感层级筛选（如：滑窗、FFT、图遍历、TLB、跨行）..."
         />
-        <button type="button" class="duo-pill-btn" @click="emit('edit-program-code')">
+        <button type="button" class="flat-btn" @click="emit('edit-program-code')">
           源码编辑器
         </button>
       </div>
 
-      <!-- 单行极简列表：灰色说明全部收起，鼠标指向显示概括提示，点「结构图 ▸」或 Alt+E 展开论文代码块与控制流图 -->
-      <div class="victim-list-wrap">
-        <!-- 分组一：合成程序列表 -->
+      <div class="prog-table-wrap">
         <div
           v-if="(victimGalleryTab === 'all' || victimGalleryTab === 'synthetic') && filteredSyntheticPrograms.length > 0"
-          class="vlist-group"
+          class="pt-section"
         >
-          <div class="vlist-group-hd">
-            <strong>合成程序 ({{ filteredSyntheticPrograms.length }})</strong>
-          </div>
-
-          <div class="vlist-rows">
-            <article
-              v-for="pb in filteredSyntheticPrograms"
-              :key="'syn-' + pb.key"
-              class="vlist-item"
-              :class="{
-                selected: isSyntheticItemSelected(pb.key),
-                expanded: !!expandedCardRemarks[`syn:${pb.key}`],
-              }"
-              :data-hover-tip="expandedCardRemarks[`syn:${pb.key}`] ? '' : `${pb.name}\n${pb.desc}`"
-              @mouseenter="hoveredCardKey = `syn:${pb.key}`"
-              @mouseleave="hoveredCardKey = null"
-            >
-              <div class="vli-main-row" @click="emit('pick-victim-synthetic', pb.key)">
-                <span class="dsc-check" :class="{ on: isSyntheticItemSelected(pb.key) }">
-                  {{ isSyntheticItemSelected(pb.key) ? '✓' : '' }}
-                </span>
-
-                <div class="vli-name-line">
-                  <strong class="vli-name">{{ pb.name }}</strong>
-                  <span class="vli-kind-tag synth">合成</span>
-                  <span class="vli-spec-pill">
-                    {{
-                      isSyntheticItemSelected(pb.key)
-                        ? `${victim.working_set_kb}K · +${victim.stride_bytes || 64}B`
-                        : `${syntheticDefaultSpec(pb.key).wsDefault}K · +${syntheticDefaultSpec(pb.key).strideDefault}B`
-                    }}
-                  </span>
+          <div class="pt-sec-hd">合成访存探针 ({{ filteredSyntheticPrograms.length }})</div>
+          <div
+            v-for="pb in filteredSyntheticPrograms"
+            :key="'syn-' + pb.key"
+            class="pt-row-wrap"
+            :class="{ selected: isSyntheticItemSelected(pb.key) }"
+          >
+            <div class="pt-row" @click="emit('pick-victim-synthetic', pb.key)">
+              <span class="pt-sel-dot" :class="{ on: isSyntheticItemSelected(pb.key) }"></span>
+              <strong class="pt-name">{{ pb.name }}</strong>
+              <div class="pt-ws-meter" :title="`默认工作集相对板载 LLC (${llcKb} KiB)`">
+                <div class="pwm-track">
+                  <div
+                    class="pwm-fill"
+                    :style="{
+                      width: `${Math.min(100, ((isSyntheticItemSelected(pb.key) ? victim.working_set_kb : syntheticDefaultSpec(pb.key).wsDefault) / Math.max(128, llcKb * 2)) * 100)}%`,
+                    }"
+                  ></div>
+                  <i class="pwm-llc-line" style="left: 50%"></i>
                 </div>
-
-                <div class="vli-res-col">
-                  <span v-for="res in pb.resources" :key="res" class="vli-res-chip">{{ res }}</span>
-                </div>
-
-                <div class="vli-act-col" @click.stop>
-                  <button
-                    type="button"
-                    class="vli-cfg-btn"
-                    :class="{ open: !!expandedCardRemarks[`syn:${pb.key}`] }"
-                    title="展开代码与控制流结构图 (Alt+E)"
-                    @click="toggleRemark(`syn:${pb.key}`)"
-                  >
-                    {{ expandedCardRemarks[`syn:${pb.key}`] ? '收起 ▾' : '结构图 ▸' }}
-                  </button>
-                  <button
-                    type="button"
-                    class="vli-edit-btn"
-                    title="编辑源码"
-                    @click="emit('pick-victim-synthetic', pb.key); emit('inspect-core-code', victimCid)"
-                  >
-                    编辑
-                  </button>
-                </div>
+                <code class="mono">
+                  {{ isSyntheticItemSelected(pb.key) ? victim.working_set_kb : syntheticDefaultSpec(pb.key).wsDefault }}K · +{{ isSyntheticItemSelected(pb.key) ? victim.stride_bytes || 64 : syntheticDefaultSpec(pb.key).strideDefault }}B
+                </code>
               </div>
+              <span class="pt-res">{{ pb.resources.join(' · ') }}</span>
+              <div class="pt-acts" @click.stop>
+                <button type="button" @click="toggleRemark(`syn:${pb.key}`)">
+                  {{ expandedCardRemarks[`syn:${pb.key}`] ? '收起 ▾' : '代码/CFG ▸' }}
+                </button>
+                <button
+                  type="button"
+                  @click="emit('pick-victim-synthetic', pb.key); emit('inspect-core-code', victimCid)"
+                >
+                  编辑
+                </button>
+              </div>
+            </div>
 
-              <VictimCodeCfgDrawer
-                v-if="expandedCardRemarks[`syn:${pb.key}`]"
-                :uid-key="`syn-${pb.key}`"
-                :program-title="pb.name"
-                :program-desc="pb.desc"
-                :is-synthetic="true"
-                :synthetic-kind="pb.key"
-                :working-set-kb="isSyntheticItemSelected(pb.key) ? victim.working_set_kb : syntheticDefaultSpec(pb.key).wsDefault"
-                :stride-bytes="isSyntheticItemSelected(pb.key) ? victim.stride_bytes || 64 : syntheticDefaultSpec(pb.key).strideDefault"
-                :access-mode="isSyntheticItemSelected(pb.key) ? victim.access_mode || 'write' : syntheticDefaultSpec(pb.key).modeDefault"
-                :duty-pct="isSyntheticItemSelected(pb.key) ? victim.duty_pct || 100 : syntheticDefaultSpec(pb.key).dutyDefault"
-                :iterations="isSyntheticItemSelected(pb.key) ? victim.iterations : 8"
-                :llc-kb="llcKb"
-                :is-selected="isSyntheticItemSelected(pb.key)"
-                @select-program="emit('pick-victim-synthetic', pb.key)"
-                @edit-code="emit('pick-victim-synthetic', pb.key); emit('inspect-core-code', victimCid)"
-                @update-synthetic-param="(p) => onUpdateSyntheticVictimParam(pb.key, p)"
-              />
-            </article>
+            <VictimCodeCfgDrawer
+              v-if="expandedCardRemarks[`syn:${pb.key}`]"
+              :uid-key="`syn-${pb.key}`"
+              :program-title="pb.name"
+              :program-desc="pb.desc"
+              :is-synthetic="true"
+              :synthetic-kind="pb.key"
+              :working-set-kb="isSyntheticItemSelected(pb.key) ? victim.working_set_kb : syntheticDefaultSpec(pb.key).wsDefault"
+              :stride-bytes="isSyntheticItemSelected(pb.key) ? victim.stride_bytes || 64 : syntheticDefaultSpec(pb.key).strideDefault"
+              :access-mode="isSyntheticItemSelected(pb.key) ? victim.access_mode || 'write' : syntheticDefaultSpec(pb.key).modeDefault"
+              :duty-pct="isSyntheticItemSelected(pb.key) ? victim.duty_pct || 100 : syntheticDefaultSpec(pb.key).dutyDefault"
+              :iterations="isSyntheticItemSelected(pb.key) ? victim.iterations : 8"
+              :llc-kb="llcKb"
+              :is-selected="isSyntheticItemSelected(pb.key)"
+              @select-program="emit('pick-victim-synthetic', pb.key)"
+              @edit-code="emit('pick-victim-synthetic', pb.key); emit('inspect-core-code', victimCid)"
+              @update-synthetic-param="(p) => onUpdateSyntheticVictimParam(pb.key, p)"
+            />
           </div>
         </div>
 
-        <!-- 分组二：真实测试程序列表 -->
         <div
           v-if="(victimGalleryTab === 'all' || victimGalleryTab === 'real') && filteredRealPrograms.length > 0"
-          class="vlist-group"
+          class="pt-section"
         >
-          <div class="vlist-group-hd">
-            <strong>真实程序 ({{ filteredRealPrograms.length }})</strong>
-          </div>
-
-          <div class="vlist-rows">
-            <article
-              v-for="lp in filteredRealPrograms"
-              :key="'real-' + lp.key"
-              class="vlist-item"
-              :class="{
-                selected: isVictimProgramSelected(lp),
-                expanded: !!expandedCardRemarks[`vp:${lp.key}`],
-              }"
-              :data-hover-tip="expandedCardRemarks[`vp:${lp.key}`] ? '' : `${lp.name}\n${lp.description || ''}`"
-              @mouseenter="hoveredCardKey = `vp:${lp.key}`"
-              @mouseleave="hoveredCardKey = null"
-            >
-              <div class="vli-main-row" @click="emit('pick-victim-real', lp.key)">
-                <span class="dsc-check" :class="{ on: isVictimProgramSelected(lp) }">
-                  {{ isVictimProgramSelected(lp) ? '✓' : '' }}
-                </span>
-
-                <div class="vli-name-line">
-                  <strong class="vli-name">{{ lp.name.split(' ')[0] }}</strong>
-                  <span class="vli-kind-tag real">真实</span>
-                  <span class="vli-spec-pill">
-                    {{ lp.working_set_kb }}K · {{ lp.default_iters || 4 }}轮
-                  </span>
-                  <span v-if="lp.compat?.run_status === 'verified'" class="vli-verified-tag">
-                    ✓ 已实测
-                  </span>
-                </div>
-
-                <div class="vli-res-col">
-                  <span
-                    v-for="res in resolveProgramMeta(lp).sharedResources.slice(0, 2)"
-                    :key="res"
-                    class="vli-res-chip"
-                  >
-                    {{ res }}
-                  </span>
-                </div>
-
-                <div class="vli-act-col" @click.stop>
-                  <button
-                    type="button"
-                    class="vli-cfg-btn"
-                    :class="{ open: !!expandedCardRemarks[`vp:${lp.key}`] }"
-                    title="展开代码与控制流结构图 (Alt+E)"
-                    @click="toggleRemark(`vp:${lp.key}`)"
-                  >
-                    {{ expandedCardRemarks[`vp:${lp.key}`] ? '收起 ▾' : '结构图 ▸' }}
-                  </button>
-                  <button
-                    type="button"
-                    class="vli-edit-btn"
-                    title="编辑源码"
-                    @click="emit('edit-program-code', lp.key)"
-                  >
-                    编辑
-                  </button>
-                </div>
+          <div class="pt-sec-hd">真实 C 基准与业务程序 ({{ filteredRealPrograms.length }})</div>
+          <div
+            v-for="lp in filteredRealPrograms"
+            :key="'real-' + lp.key"
+            class="pt-row-wrap"
+            :class="{ selected: isVictimProgramSelected(lp) }"
+          >
+            <div class="pt-row" @click="emit('pick-victim-real', lp.key)">
+              <span class="pt-sel-dot" :class="{ on: isVictimProgramSelected(lp) }"></span>
+              <div class="pt-title-cell">
+                <strong class="pt-name">{{ lp.name.split(' ')[0] }}</strong>
+                <!-- 标签只给特别的信息：仅收藏、已实测或超出 LLC 时显示 -->
+                <span v-if="lp.is_favorite" class="sp-badge star">★</span>
+                <span v-if="lp.compat?.run_status === 'verified'" class="sp-badge ok">已实测</span>
+                <span v-if="lp.working_set_kb > llcKb" class="sp-badge warn">&gt;LLC</span>
               </div>
+              <div class="pt-ws-meter" :title="`工作集 ${lp.working_set_kb} KiB vs 板载 LLC ${llcKb} KiB`">
+                <div class="pwm-track">
+                  <div
+                    class="pwm-fill"
+                    :class="{ spill: lp.working_set_kb > llcKb }"
+                    :style="{ width: `${Math.min(100, (lp.working_set_kb / Math.max(128, llcKb * 2)) * 100)}%` }"
+                  ></div>
+                  <i class="pwm-llc-line" style="left: 50%"></i>
+                </div>
+                <code class="mono">{{ lp.working_set_kb }}K · {{ lp.default_iters || 4 }}轮</code>
+              </div>
+              <span class="pt-res">{{ resolveProgramMeta(lp).sharedResources.slice(0, 2).join(' · ') }}</span>
+              <div class="pt-acts" @click.stop>
+                <button type="button" @click="toggleRemark(`vp:${lp.key}`)">
+                  {{ expandedCardRemarks[`vp:${lp.key}`] ? '收起 ▾' : '代码/CFG ▸' }}
+                </button>
+                <button type="button" @click="emit('edit-program-code', lp.key)">编辑</button>
+              </div>
+            </div>
 
-              <VictimCodeCfgDrawer
-                v-if="expandedCardRemarks[`vp:${lp.key}`]"
-                :uid-key="`real-${lp.key}`"
-                :program-title="lp.name.split(' ')[0]"
-                :program-desc="lp.description || lp.name"
-                :is-synthetic="false"
-                :c-code="lp.c_code || ''"
-                :working-set-kb="isVictimProgramSelected(lp) ? victim.working_set_kb : lp.working_set_kb"
-                :iterations="isVictimProgramSelected(lp) ? victim.iterations : lp.default_iters || 4"
-                :llc-kb="llcKb"
-                :is-selected="isVictimProgramSelected(lp)"
-                :tag-values="isVictimProgramSelected(lp) ? victim.tag_params || null : null"
-                @select-program="emit('pick-victim-real', lp.key)"
-                @edit-code="emit('edit-program-code', lp.key)"
-              />
-            </article>
+            <VictimCodeCfgDrawer
+              v-if="expandedCardRemarks[`vp:${lp.key}`]"
+              :uid-key="`real-${lp.key}`"
+              :program-title="lp.name.split(' ')[0]"
+              :program-desc="lp.description || lp.name"
+              :is-synthetic="false"
+              :c-code="lp.c_code || ''"
+              :working-set-kb="isVictimProgramSelected(lp) ? victim.working_set_kb : lp.working_set_kb"
+              :iterations="isVictimProgramSelected(lp) ? victim.iterations : lp.default_iters || 4"
+              :llc-kb="llcKb"
+              :is-selected="isVictimProgramSelected(lp)"
+              :tag-values="isVictimProgramSelected(lp) ? victim.tag_params || null : null"
+              @select-program="emit('pick-victim-real', lp.key)"
+              @edit-code="emit('edit-program-code', lp.key)"
+            />
           </div>
         </div>
       </div>
     </section>
 
-    <!-- ==================== 并列选配页：干扰配置 ==================== -->
-    <section v-else class="duo-center-container">
-      <header class="duo-hero-head">
-        <h1>并发干扰配置</h1>
-        <div class="duo-pill-tabs">
-          <button type="button" @click="handleToggleSoloOrCorun('solo')">无干扰</button>
-          <button type="button" @click="emit('apply-role-template', 'std_1v3i')">1+3满核</button>
-          <button type="button" @click="emit('apply-role-template', 'unsat_1v1i')">1+1单核</button>
-          <button type="button" @click="emit('apply-role-template', 'swap_v_i')">⇄ 换核</button>
-          <button type="button" class="ghost-act" @click="emit('update:hubNode', 'rig')">
-            ← 返回
+    <!-- ==================== 子视图：并发干扰参数微调 ==================== -->
+    <section v-else class="sub-container">
+      <header class="sub-head">
+        <h1>并发干扰核参数配置</h1>
+        <div class="sub-tabs">
+          <button type="button" @click="handleToggleSoloOrCorun('solo')">全静默 (0C)</button>
+          <button type="button" @click="emit('apply-role-template', 'unsat_1v1i')">1+1 单核对照</button>
+          <button type="button" @click="emit('apply-role-template', 'std_1v3i')">1+3 满核施压</button>
+          <button type="button" @click="emit('apply-role-template', 'swap_v_i')">⇄ 换被测核</button>
+          <button type="button" class="back-btn" @click="emit('update:hubNode', 'rig')">
+            ← 返回实验台
           </button>
         </div>
       </header>
 
-      <!-- 批量同步控制条：连续滑块 + 任意数值自由输入框 + 常用微架构锚点（含 <64B 元素级步长） -->
-      <div class="cores-sync-panel">
-        <div class="csp-prim-row">
-          <span class="csp-lbl">统一负载</span>
-          <div class="csp-chips">
-            <button
-              v-for="wp in [
-                { key: 'cache', label: '共享缓存' },
-                { key: 'memory', label: '主存带宽' },
-                { key: 'row_buffer', label: 'DRAM跨行' },
-                { key: 'tlb', label: 'TLB跨页' },
-                { key: 'ss_ptr_chase', label: '随机指针' },
-                { key: 'bus_coherency', label: '原子锁' },
-                { key: 'tim_duty_mixer', label: '占空比流' },
-                { key: 'asm_micro', label: '强制刷回' },
-              ]"
-              :key="wp.key"
-              type="button"
-              :class="{ active: activeInterfererList.length > 0 && activeInterfererList.every((c) => c.primitive === wp.key && !isCoreRealMode(c)) }"
-              @click="emit('inject-workload-prim', wp.key)"
-            >
-              {{ wp.label }}
-            </button>
-          </div>
+      <!-- 统一施压参数同步滑杆台（扁平无框套框） -->
+      <div class="sync-strip">
+        <div class="ss-prims">
+          <span class="ss-lbl">同步测试负载</span>
+          <button
+            v-for="wp in [
+              { key: 'cache', label: '共享缓存写' },
+              { key: 'memory', label: '主存连续流' },
+              { key: 'row_buffer', label: '跨行步长' },
+              { key: 'tlb', label: '跨页步长' },
+              { key: 'ss_ptr_chase', label: '随机指针' },
+              { key: 'bus_coherency', label: '原子锁' },
+              { key: 'tim_duty_mixer', label: '占空比流' },
+              { key: 'asm_micro', label: '缓存刷回' },
+            ]"
+            :key="wp.key"
+            type="button"
+            :class="{ active: activeInterfererList.length > 0 && activeInterfererList.every((c) => c.primitive === wp.key && !isCoreRealMode(c)) }"
+            @click="emit('inject-workload-prim', wp.key)"
+          >
+            {{ wp.label }}
+          </button>
         </div>
 
-        <div class="csp-sliders-grid">
-          <!-- 1. 工作集自由连续调节 -->
-          <div class="csp-ctrl-box">
-            <div class="ccb-head">
-              <span class="ccb-name">工作集 (KiB)</span>
-              <div class="ccb-num-wrap">
-                <input
-                  :value="syncWsVal"
-                  type="number"
-                  min="4"
-                  max="65536"
-                  step="1"
-                  list="lo-ws-suggestions"
-                  title="自由输入 4 ~ 65536 KiB 任意工作集容量"
-                  @change="emit('apply-param-scale', { param: 'ws', value: Math.max(4, Number(($event.target as HTMLInputElement).value) || llcKb) })"
-                />
-                <small>KiB</small>
-              </div>
+        <div class="ss-sliders">
+          <div class="ss-col">
+            <div class="ssc-top">
+              <span>工作集 (KiB)</span>
+              <input
+                :value="syncWsVal"
+                type="number"
+                min="4"
+                max="65536"
+                step="1"
+                list="lo-ws-suggestions"
+                class="mono"
+                @change="emit('apply-param-scale', { param: 'ws', value: Math.max(4, Number(($event.target as HTMLInputElement).value) || llcKb) })"
+              />
             </div>
             <input
               :value="syncWsLog"
@@ -1356,13 +1248,12 @@ function setTagParamVal(
               min="2"
               max="14"
               step="0.05"
-              class="ccb-range"
               @input="onSyncWsSlider(Number(($event.target as HTMLInputElement).value))"
             />
-            <div class="ccb-anchors">
+            <div class="ssc-ticks">
               <button
                 v-for="ak in [
-                  { kb: 16, t: '16K(L1)' },
+                  { kb: 16, t: '16K' },
                   { kb: halfLlc, t: `${halfLlc}K` },
                   { kb: llcKb, t: `${llcKb}K(LLC)` },
                   { kb: twoLlc, t: `${twoLlc}K(2×)` },
@@ -1377,26 +1268,19 @@ function setTagParamVal(
             </div>
           </div>
 
-          <!-- 2. 访问步长自由连续调节（完整涵盖 1B~32B 行内元素级 + 64B 缓存行 + 4K/8K 跨页/行） -->
-          <div class="csp-ctrl-box stride-box">
-            <div class="ccb-head">
-              <span class="ccb-name">
-                步长 (B)
-                <em class="ccb-micro-tag">{{ formatStrideMicroTag(syncStrideVal) }}</em>
-              </span>
-              <div class="ccb-num-wrap">
-                <input
-                  :value="syncStrideVal"
-                  type="number"
-                  min="1"
-                  max="65536"
-                  step="1"
-                  list="lo-stride-suggestions"
-                  title="自由输入 1 ~ 65536 B 任意步长（1~32B 为单缓存行内元素步进，64B 为缓存行边界，4096B 跨页，8192B 跨 DRAM 行）"
-                  @change="emit('apply-param-scale', { param: 'stride', value: Math.max(1, Number(($event.target as HTMLInputElement).value) || 64) })"
-                />
-                <small>B</small>
-              </div>
+          <div class="ss-col wide">
+            <div class="ssc-top">
+              <span>步长 (B) <code class="mono">{{ formatStrideMicroTag(syncStrideVal) }}</code></span>
+              <input
+                :value="syncStrideVal"
+                type="number"
+                min="1"
+                max="65536"
+                step="1"
+                list="lo-stride-suggestions"
+                class="mono"
+                @change="emit('apply-param-scale', { param: 'stride', value: Math.max(1, Number(($event.target as HTMLInputElement).value) || 64) })"
+              />
             </div>
             <input
               :value="syncStrideLog"
@@ -1404,61 +1288,33 @@ function setTagParamVal(
               min="0"
               max="14"
               step="0.05"
-              class="ccb-range"
               @input="onSyncStrideSlider(Number(($event.target as HTMLInputElement).value))"
             />
-            <div class="ccb-anchors">
+            <div class="ssc-ticks">
               <button
-                v-for="sb in [
-                  { b: 1, t: '1B', tip: '1字节元素 (uint8 · 每行64次)' },
-                  { b: 4, t: '4B', tip: '4字节元素 (int/float · 每行16次)' },
-                  { b: 8, t: '8B', tip: '8字节元素 (int64/double · 每行8次)' },
-                  { b: 16, t: '16B', tip: '16字节元素 (每行4次)' },
-                  { b: 32, t: '32B', tip: '半缓存行 (每行2次)' },
-                ]"
-                :key="sb.b"
+                v-for="sb in [1, 4, 8, 16, 32, 64, 256, 4096, 8192]"
+                :key="sb"
                 type="button"
-                :title="sb.tip"
-                :class="{ on: syncStrideVal === sb.b }"
-                @click="emit('apply-param-scale', { param: 'stride', value: sb.b })"
+                :class="{ on: syncStrideVal === sb }"
+                @click="emit('apply-param-scale', { param: 'stride', value: sb })"
               >
-                {{ sb.t }}
-              </button>
-              <i class="ccb-sep" />
-              <button
-                v-for="sb in [
-                  { b: 64, t: '64B行', tip: '1条缓存行边界 (无行内复用)' },
-                  { b: 256, t: '256B', tip: '跨相邻行预取' },
-                  { b: 4096, t: '4K页', tip: '跨 4KiB 物理页' },
-                  { b: 8192, t: '8K行', tip: '跨 DRAM 行缓冲' },
-                ]"
-                :key="sb.b"
-                type="button"
-                :title="sb.tip"
-                :class="{ on: syncStrideVal === sb.b }"
-                @click="emit('apply-param-scale', { param: 'stride', value: sb.b })"
-              >
-                {{ sb.t }}
+                {{ sb >= 1024 ? `${sb / 1024}K` : `${sb}B` }}
               </button>
             </div>
           </div>
 
-          <!-- 3. 占空比自由连续调节 -->
-          <div class="csp-ctrl-box">
-            <div class="ccb-head">
-              <span class="ccb-name">占空比 (%)</span>
-              <div class="ccb-num-wrap">
-                <input
-                  :value="syncDutyVal"
-                  type="number"
-                  min="1"
-                  max="100"
-                  step="1"
-                  title="自由输入 1% ~ 100% 任意注入占空比"
-                  @change="emit('apply-param-scale', { param: 'duty', value: Math.max(1, Math.min(100, Number(($event.target as HTMLInputElement).value) || 100)) })"
-                />
-                <small>%</small>
-              </div>
+          <div class="ss-col">
+            <div class="ssc-top">
+              <span>占空比 (%)</span>
+              <input
+                :value="syncDutyVal"
+                type="number"
+                min="1"
+                max="100"
+                step="1"
+                class="mono"
+                @change="emit('apply-param-scale', { param: 'duty', value: Math.max(1, Math.min(100, Number(($event.target as HTMLInputElement).value) || 100)) })"
+              />
             </div>
             <input
               :value="syncDutyVal"
@@ -1466,10 +1322,9 @@ function setTagParamVal(
               min="1"
               max="100"
               step="1"
-              class="ccb-range"
               @input="emit('apply-param-scale', { param: 'duty', value: Number(($event.target as HTMLInputElement).value) })"
             />
-            <div class="ccb-anchors">
+            <div class="ssc-ticks">
               <button
                 v-for="dt in [25, 50, 75, 100]"
                 :key="dt"
@@ -1491,20 +1346,20 @@ function setTagParamVal(
         <option v-for="v in [8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]" :key="v" :value="v" />
       </datalist>
 
-      <!-- 居中的四核独立可调卡片网格（每颗核均可单独输入任意工作集、任意 <64B / ≥64B 步长、模式与占空比） -->
-      <div class="duo-cores-grid">
+      <!-- 逐核参数台：无 16px 圆角、无渐变、无 4px 卡通底边 -->
+      <div class="cores-bench-grid">
         <div
           v-for="cid in physicalCoreList"
           :key="cid"
-          class="duo-core-card"
+          class="core-pane"
           :class="{
             victim: cid === victimCid,
             idle: cid !== victimCid && !getCoreInterferer(cid)?.enabled,
           }"
         >
-          <div class="dcc-top">
-            <strong class="dcc-cid">CPU {{ cid }}</strong>
-            <div class="dcc-role-seg">
+          <div class="cp-top">
+            <strong class="mono">CPU {{ cid }}</strong>
+            <div class="cp-role-seg">
               <button
                 type="button"
                 :class="{ active: cid === victimCid }"
@@ -1518,7 +1373,7 @@ function setTagParamVal(
                 :class="{ active: cid !== victimCid && !!getCoreInterferer(cid)?.enabled }"
                 @click="cid !== victimCid && !getCoreInterferer(cid)?.enabled && emit('toggle-core-enabled', cid)"
               >
-                干扰
+                施压
               </button>
               <button
                 type="button"
@@ -1529,49 +1384,24 @@ function setTagParamVal(
                 静默
               </button>
             </div>
-            <button
-              type="button"
-              class="dcc-code-link"
-              @click="emit('inspect-core-code', cid)"
-            >
-              结构/代码 →
+            <button type="button" class="cp-link" @click="emit('inspect-core-code', cid)">
+              代码/CFG →
             </button>
           </div>
 
-          <!-- A: 被测核独立参数表单 -->
-          <div v-if="cid === victimCid" class="dcc-body">
-            <div class="dcc-row">
-              <span class="vli-kind-tag" :class="victimIsSynthetic ? 'synth' : 'real'">
-                {{ victimIsSynthetic ? '合成' : '真实' }}
-              </span>
+          <div v-if="cid === victimCid" class="cp-body">
+            <div class="cp-prog-row">
               <strong>{{ victimTitle }}</strong>
-              <button type="button" class="dsc-inline-link" style="margin-left: auto" @click="emit('update:hubNode', 'victim')">
-                选程序 →
-              </button>
+              <button type="button" class="cp-link" @click="emit('update:hubNode', 'victim')">换程序 →</button>
             </div>
-
-            <div class="dcc-inputs" :class="{ four: victimIsSynthetic }">
+            <div class="cp-fields" :class="{ four: victimIsSynthetic }">
               <label>
-                <span>工作集(KiB)</span>
-                <input
-                  v-model.number="victim.working_set_kb"
-                  type="number"
-                  min="4"
-                  max="65536"
-                  step="1"
-                  list="lo-ws-suggestions"
-                />
+                <span>工作集(K)</span>
+                <input v-model.number="victim.working_set_kb" type="number" min="4" max="65536" step="1" list="lo-ws-suggestions" />
               </label>
               <label v-if="victimIsSynthetic">
-                <span>步长(B) <em>{{ formatStrideMicroTag(victim.stride_bytes) }}</em></span>
-                <input
-                  v-model.number="victim.stride_bytes"
-                  type="number"
-                  min="1"
-                  max="65536"
-                  step="1"
-                  list="lo-stride-suggestions"
-                />
+                <span>步长(B)</span>
+                <input v-model.number="victim.stride_bytes" type="number" min="1" max="65536" step="1" list="lo-stride-suggestions" />
               </label>
               <label v-if="victimIsSynthetic">
                 <span>模式</span>
@@ -1587,22 +1417,8 @@ function setTagParamVal(
                 <input v-model.number="victim.iterations" type="number" min="1" max="500" step="1" />
               </label>
             </div>
-
-            <div v-if="victimIsSynthetic" class="dcc-mini-strides">
-              <button
-                v-for="sb in [1, 4, 8, 16, 32, 64, 256, 4096, 8192]"
-                :key="sb"
-                type="button"
-                :class="{ on: (victim.stride_bytes || 64) === sb }"
-                @click="victim.stride_bytes = sb"
-              >
-                {{ sb >= 1024 ? `${sb / 1024}K` : `${sb}B` }}
-              </button>
-            </div>
-
-            <!-- 真实被测程序的 @param 可调参数 -->
-            <div v-if="victimParamTags.length > 0" class="dcc-inputs">
-              <label v-for="tg in victimParamTags" :key="tg.name" :title="tg.desc || tg.name">
+            <div v-if="victimParamTags.length > 0" class="cp-fields">
+              <label v-for="tg in victimParamTags" :key="tg.name">
                 <span>{{ tg.label || tg.name }}</span>
                 <select
                   v-if="tg.kind === 'enum' && tg.options?.length"
@@ -1624,15 +1440,14 @@ function setTagParamVal(
             </div>
           </div>
 
-          <!-- B: 干扰核独立参数表单 -->
-          <div v-else-if="getCoreInterferer(cid)?.enabled" class="dcc-body">
-            <div class="dcc-mode-bar">
+          <div v-else-if="getCoreInterferer(cid)?.enabled" class="cp-body">
+            <div class="cp-src-bar">
               <button
                 type="button"
                 :class="{ active: !isCoreRealMode(getCoreInterferer(cid)) }"
                 @click="emit('set-core-source-mode', { coreId: cid, sourceMode: 'synthetic' })"
               >
-                合成干扰程序
+                合成施压原语
               </button>
               <button
                 type="button"
@@ -1646,35 +1461,21 @@ function setTagParamVal(
             <template v-if="!isCoreRealMode(getCoreInterferer(cid))">
               <select
                 v-model="getCoreInterferer(cid)!.primitive"
-                class="dcc-sel"
+                class="cp-sel"
                 @change="applyCoreRecommendedParams(getCoreInterferer(cid)!)"
               >
                 <option v-for="pm in primitives" :key="pm.key" :value="pm.key">
                   {{ pm.label }}
                 </option>
               </select>
-              <div class="dcc-inputs four">
+              <div class="cp-fields four">
                 <label>
                   <span>工作集(K)</span>
-                  <input
-                    v-model.number="getCoreInterferer(cid)!.working_set_kb"
-                    type="number"
-                    min="4"
-                    max="65536"
-                    step="1"
-                    list="lo-ws-suggestions"
-                  />
+                  <input v-model.number="getCoreInterferer(cid)!.working_set_kb" type="number" min="4" max="65536" step="1" list="lo-ws-suggestions" />
                 </label>
                 <label>
-                  <span>步长(B) <em>{{ formatStrideMicroTag(getCoreInterferer(cid)!.stride_bytes) }}</em></span>
-                  <input
-                    v-model.number="getCoreInterferer(cid)!.stride_bytes"
-                    type="number"
-                    min="1"
-                    max="65536"
-                    step="1"
-                    list="lo-stride-suggestions"
-                  />
+                  <span>步长(B)</span>
+                  <input v-model.number="getCoreInterferer(cid)!.stride_bytes" type="number" min="1" max="65536" step="1" list="lo-stride-suggestions" />
                 </label>
                 <label>
                   <span>模式</span>
@@ -1687,31 +1488,14 @@ function setTagParamVal(
                 </label>
                 <label>
                   <span>占空比(%)</span>
-                  <input
-                    v-model.number="getCoreInterferer(cid)!.duty_pct"
-                    type="number"
-                    min="1"
-                    max="100"
-                    step="1"
-                  />
+                  <input v-model.number="getCoreInterferer(cid)!.duty_pct" type="number" min="1" max="100" step="1" />
                 </label>
-              </div>
-              <div class="dcc-mini-strides">
-                <button
-                  v-for="sb in [1, 4, 8, 16, 32, 64, 256, 4096, 8192]"
-                  :key="sb"
-                  type="button"
-                  :class="{ on: getCoreInterferer(cid)!.stride_bytes === sb }"
-                  @click="getCoreInterferer(cid)!.stride_bytes = sb"
-                >
-                  {{ sb >= 1024 ? `${sb / 1024}K` : `${sb}B` }}
-                </button>
               </div>
             </template>
 
             <template v-else>
               <select
-                class="dcc-sel"
+                class="cp-sel"
                 :value="getCoreInterferer(cid)!.real_prog_key || cLibraryPrograms[0]?.key || ''"
                 @change="onInterfererRealProgChange(getCoreInterferer(cid)!, ($event.target as HTMLSelectElement).value)"
               >
@@ -1719,22 +1503,14 @@ function setTagParamVal(
                   {{ lp.name.split(' ')[0] }} ({{ lp.working_set_kb }}KiB)
                 </option>
               </select>
-              <div class="dcc-inputs">
+              <div class="cp-fields">
                 <label>
-                  <span>工作集(KiB)</span>
-                  <input
-                    v-model.number="getCoreInterferer(cid)!.working_set_kb"
-                    type="number"
-                    min="4"
-                    max="65536"
-                    step="1"
-                    list="lo-ws-suggestions"
-                  />
+                  <span>工作集(K)</span>
+                  <input v-model.number="getCoreInterferer(cid)!.working_set_kb" type="number" min="4" max="65536" step="1" list="lo-ws-suggestions" />
                 </label>
                 <label
                   v-for="tg in getCoreRealParamTags(getCoreInterferer(cid))"
                   :key="tg.name"
-                  :title="tg.desc || tg.name"
                 >
                   <span>{{ tg.label || tg.name }}</span>
                   <select
@@ -1758,122 +1534,54 @@ function setTagParamVal(
             </template>
           </div>
 
-          <div v-else class="dcc-idle-msg">
-            休眠静默
-          </div>
+          <div v-else class="cp-idle">休眠静默</div>
         </div>
       </div>
     </section>
 
-    <!-- ==================== 子页面底部悬浮主控坞（仅在三个子选配页显示；实验台首页已内置居中启动栏，零遮挡） ==================== -->
-    <footer v-if="hubNode !== 'rig'" class="duo-bottom-dock">
-      <div class="dbd-inner">
-        <div class="dbd-summary">
-          <button
-            type="button"
-            class="dbd-summary-chip"
-            title="点击更换被测程序"
-            @click="emit('update:hubNode', 'victim')"
-          >
-            <span class="dbd-k">★C{{ victimCid }}</span>
-            <strong>{{ victimTitle }}</strong>
+    <!-- 子视图底部扁平停靠条（无渐变、无大阴影、无伪数据按钮） -->
+    <footer v-if="hubNode !== 'rig'" class="flat-bottom-dock">
+      <div class="fbd-inner">
+        <div class="fbd-summary mono">
+          <button type="button" @click="emit('update:hubNode', 'victim')">
+            ★C{{ victimCid }} {{ victimTitle }}
           </button>
-          <span class="dbd-times">×</span>
-          <button
-            type="button"
-            class="dbd-summary-chip"
-            title="点击调整并发干扰或可选方案"
-            @click="emit('update:hubNode', activeSelectedSchemeKey ? 'schemes' : 'cores')"
-          >
-            <strong>{{ activeSchemeDisplayTitle }}</strong>
+          <span>×</span>
+          <button type="button" @click="emit('update:hubNode', activeSelectedSchemeKey ? 'schemes' : 'cores')">
+            {{ activeSchemeDisplayTitle }}
           </button>
         </div>
 
-        <!-- 并列自由跳转选项 -->
-        <div class="dbd-jumps">
-          <button
-            type="button"
-            class="dbd-jump-btn"
-            @click="emit('update:hubNode', 'rig')"
-          >
-            ← 实验台
-          </button>
-          <button
-            type="button"
-            class="dbd-jump-btn"
-            :class="{ active: hubNode === 'victim' }"
-            @click="emit('update:hubNode', 'victim')"
-          >
-            被测程序
-          </button>
-          <button
-            type="button"
-            class="dbd-jump-btn"
-            :class="{ active: hubNode === 'cores' }"
-            @click="emit('update:hubNode', 'cores')"
-          >
-            干扰配置
-          </button>
-          <button
-            type="button"
-            class="dbd-jump-btn"
-            :class="{ active: hubNode === 'schemes' }"
-            @click="emit('update:hubNode', 'schemes')"
-          >
-            快捷方案(可选)
-          </button>
-
-          <div class="dbd-more-wrap">
-            <button
-              type="button"
-              class="dbd-jump-btn"
-              :class="{ active: jumpMenuOpen }"
-              @click="jumpMenuOpen = !jumpMenuOpen"
-            >
-              更多工具 {{ jumpMenuOpen ? '▾' : '▴' }}
-            </button>
-            <div v-if="jumpMenuOpen" class="dbd-more-pop" @mouseleave="jumpMenuOpen = false">
-              <button type="button" @click="jumpMenuOpen = false; emit('jump-view', 'code_cfg')">
-                代码与汇编控制流 →
-              </button>
-              <button type="button" @click="jumpMenuOpen = false; emit('jump-view', 'topology')">
-                共享存储拓扑与 PMU →
-              </button>
-              <button type="button" @click="jumpMenuOpen = false; emit('jump-view', 'charts')">
-                参数影响响应曲线 →
-              </button>
-              <button type="button" @click="jumpMenuOpen = false; emit('jump-view', 'cli')">
-                开发板命令行与汇编 →
-              </button>
-              <button type="button" @click="jumpMenuOpen = false; emit('enqueue-batch'); emit('jump-tab', 'batch')">
-                带当前配置去批量测试 →
-              </button>
-              <button type="button" @click="jumpMenuOpen = false; emit('jump-tab', 'autotune')">
-                去最坏干扰自动搜索 →
-              </button>
-              <button type="button" @click="jumpMenuOpen = false; emit('jump-tab', 'multiboard')">
-                多板协同流水线测试 →
-              </button>
-              <button type="button" @click="jumpMenuOpen = false; emit('load-demo')">
-                先看实测参考结果图表 →
-              </button>
+        <div class="fbd-jumps">
+          <button type="button" @click="emit('update:hubNode', 'rig')">← 实验台</button>
+          <button type="button" :class="{ active: hubNode === 'victim' }" @click="emit('update:hubNode', 'victim')">被测程序</button>
+          <button type="button" :class="{ active: hubNode === 'cores' }" @click="emit('update:hubNode', 'cores')">干扰配置</button>
+          <button type="button" :class="{ active: hubNode === 'schemes' }" @click="emit('update:hubNode', 'schemes')">方案库</button>
+          <div class="fbd-more">
+            <button type="button" @click="jumpMenuOpen = !jumpMenuOpen">更多 {{ jumpMenuOpen ? '▾' : '▴' }}</button>
+            <div v-if="jumpMenuOpen" class="fbd-pop" @mouseleave="jumpMenuOpen = false">
+              <button type="button" @click="jumpMenuOpen = false; emit('jump-view', 'code_cfg')">代码与控制流 →</button>
+              <button type="button" @click="jumpMenuOpen = false; emit('jump-view', 'topology')">硬件存储拓扑 →</button>
+              <button type="button" @click="jumpMenuOpen = false; emit('jump-view', 'charts')">参数影响分析 →</button>
+              <button type="button" @click="jumpMenuOpen = false; emit('enqueue-batch'); emit('jump-tab', 'batch')">送入批量测试 →</button>
+              <button type="button" @click="jumpMenuOpen = false; emit('jump-tab', 'autotune')">最坏干扰搜索 →</button>
             </div>
           </div>
         </div>
 
-        <!-- 主启动动作 -->
-        <div class="dbd-launch">
-          <label class="dbd-rounds" title="配对重复测量轮次">
+        <div class="fbd-launch">
+          <label class="fbd-rds">
             <input
               :value="rounds"
               type="number"
               min="3"
               max="20"
+              class="mono"
               @input="emit('update:rounds', Number(($event.target as HTMLInputElement).value) || 6)"
             />
             <span>轮</span>
           </label>
-          <label class="dbd-pmu" title="同时采集 Linux perf 硬件性能计数器">
+          <label class="fbd-pmu">
             <input
               :checked="collectPmu"
               type="checkbox"
@@ -1884,19 +1592,20 @@ function setTagParamVal(
           <button
             v-if="activeSchemeObj?.stepCount"
             type="button"
-            class="dbd-run-btn"
+            class="rcr-run-btn sm"
+            :disabled="launching || !board"
             @click="emit('launch-sequence-scheme', activeSchemeObj.key)"
           >
-            ▶ 按序执行方案 ({{ activeSchemeObj.stepCount }}步)
+            ▶ 按序执行 ({{ activeSchemeObj.stepCount }}步)
           </button>
           <button
             v-else
             type="button"
-            class="dbd-run-btn"
+            class="rcr-run-btn sm"
             :disabled="launching || !board"
             @click="emit('launch-run')"
           >
-            {{ launching ? '实板测试中...' : '▶ 开始实板测试' }}
+            {{ launching ? '测试中...' : '▶ 开始实板测试' }}
           </button>
         </div>
       </div>
@@ -1905,1191 +1614,1144 @@ function setTagParamVal(
 </template>
 
 <style scoped>
-.duo-hub-stage {
-  min-height: calc(100vh - 98px);
+.bench-stage {
+  min-height: calc(100vh - 94px);
   background: var(--rvs-bg-canvas);
-  padding: 22px 24px 104px;
-  display: flex;
-  flex-direction: column;
+  padding: 18px 22px 76px;
 }
-.duo-hub-stage.is-rig-home {
-  padding-bottom: 36px;
+.bench-stage.is-rig-home {
+  padding-bottom: 28px;
 }
 
-/* ===== 默认中心实验台三模块并列卡片 ===== */
-.rig-cards-grid {
+/* ===== 首屏非对称主从工作台 (1.72fr : 1fr) ===== */
+.rig-workspace {
+  max-width: 1240px;
+  margin: 0 auto;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: 1.72fr 1fr;
+  gap: 20px;
+  align-items: start;
 }
-@media (max-width: 980px) {
-  .rig-cards-grid {
+@media (max-width: 1020px) {
+  .rig-workspace {
     grid-template-columns: 1fr;
   }
 }
-.rig-facet-card {
+
+.soc-die-bench {
   background: var(--rvs-bg-panel);
-  border: 1.5px solid var(--rvs-border);
-  border-radius: 12px;
-  padding: 15px;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-  cursor: pointer;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
-  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
-}
-.rig-facet-card:hover {
-  border-color: var(--rvs-accent-bright);
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
-  transform: translateY(-1px);
-}
-.rig-facet-card.scheme-applied {
-  border-color: var(--rvs-accent-bright);
-  box-shadow: 0 0 0 3px var(--rvs-accent-soft);
-}
-.rfc-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.rfc-badge {
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--rvs-text-muted);
-  background: var(--rvs-bg-sub);
-  padding: 3px 9px;
-  border-radius: 999px;
-}
-.rfc-badge.primary {
-  background: var(--rvs-accent-soft);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-}
-.rfc-meta {
-  font-size: 11.2px;
-  font-weight: 600;
-  color: var(--rvs-text-muted);
-}
-.rfc-clear-btn {
   border: 1px solid var(--rvs-border-strong);
-  background: var(--rvs-bg-panel);
-  color: var(--rvs-text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-  cursor: pointer;
+  border-top: 2px solid var(--rvs-accent);
+  border-radius: 3px;
 }
-.rfc-clear-btn:hover {
-  color: var(--rvs-danger);
-  border-color: var(--rvs-danger);
-}
-.rfc-mini-seg {
-  display: inline-flex;
+
+.sdb-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
   background: var(--rvs-bg-sub);
-  border: 1px solid var(--rvs-border);
-  border-radius: 999px;
-  padding: 1.5px;
-  gap: 2px;
+  border-bottom: 1px solid var(--rvs-border);
 }
-.rfc-mini-seg button {
+.sdb-bar strong {
+  font-size: 13.5px;
+  color: var(--rvs-text-main);
+}
+.sdb-mode-seg {
+  display: inline-flex;
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 2px;
+  background: var(--rvs-bg-panel);
+  overflow: hidden;
+}
+.sdb-mode-seg button {
   border: none;
+  border-right: 1px solid var(--rvs-border);
   background: transparent;
   color: var(--rvs-text-muted);
-  font-size: 10.8px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
+  font-size: 11.8px;
+  font-weight: 700;
+  padding: 4px 10px;
   cursor: pointer;
 }
-.rfc-mini-seg button.on {
-  background: var(--rvs-bg-panel);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-  font-weight: 700;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+.sdb-mode-seg button:last-child {
+  border-right: none;
 }
-.rfc-body {
+.sdb-mode-seg button.active {
+  background: var(--rvs-accent);
+  color: #ffffff;
+}
+
+/* 四核排布：被测主核更宽突出 */
+.die-cores-strip {
+  display: grid;
+  grid-template-columns: 1.28fr repeat(3, 1fr);
+  border-bottom: 1px solid var(--rvs-border);
+}
+@media (max-width: 820px) {
+  .die-cores-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+.die-core-slot {
+  padding: 11px 12px;
+  border-right: 1px solid var(--rvs-border);
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 8px;
-  flex-wrap: wrap;
+  min-width: 0;
 }
-.rfc-body strong {
-  font-size: 14.6px;
+.die-core-slot:last-child {
+  border-right: none;
+}
+.die-core-slot.is-victim {
+  background: var(--rvs-accent-soft);
+}
+.die-core-slot.is-idle {
+  background: #fafbfc;
+}
+.dcs-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.dcs-id {
+  font-family: Consolas, monospace;
+  font-size: 12px;
   font-weight: 800;
   color: var(--rvs-text-main);
 }
-.rfc-pill-meta {
-  font-size: 11.2px;
-  font-weight: 600;
-  color: var(--rvs-text-muted);
-  background: var(--rvs-bg-sub);
-  padding: 2px 8px;
-  border-radius: 999px;
+.dcs-id.victim {
+  color: var(--rvs-accent);
 }
-.rfc-actions {
-  margin-top: auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--rvs-border);
+.dcs-inline-sw {
+  display: inline-flex;
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 2px;
+  background: var(--rvs-bg-panel);
 }
-.rfc-link-btn {
+.dcs-inline-sw button {
   border: none;
   background: transparent;
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-  font-size: 12.4px;
+  font-size: 10.6px;
   font-weight: 700;
+  padding: 1px 6px;
+  color: var(--rvs-text-muted);
+  cursor: pointer;
+}
+.dcs-inline-sw button.on {
+  background: var(--rvs-accent);
+  color: #ffffff;
+}
+.dcs-pwr-btn {
+  border: 1px solid var(--rvs-border-strong);
+  background: var(--rvs-bg-panel);
+  color: var(--rvs-text-muted);
+  font-size: 10.8px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.dcs-pwr-btn.on {
+  border-color: #2b547e;
+  background: #edf2f8;
+  color: #1e3a5f;
+}
+.dcs-main-pick {
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 2px 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.dcs-main-pick strong {
+  font-size: 13.5px;
+  color: var(--rvs-text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dcs-main-pick span {
+  font-size: 11.2px;
+  color: var(--rvs-text-muted);
+}
+.dcs-foot {
+  margin-top: auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 6px;
+  border-top: 1px dashed var(--rvs-border);
+}
+.dcs-foot button {
+  border: none;
+  background: transparent;
+  font-size: 11.2px;
+  font-weight: 700;
+  color: var(--rvs-accent);
   cursor: pointer;
   padding: 0;
 }
-.rfc-link-btn:hover {
+.dcs-foot button.muted {
+  color: var(--rvs-text-muted);
+  font-weight: 600;
+}
+.dcs-foot button:hover {
   text-decoration: underline;
 }
-.rfc-sub-btn {
-  border: 1px solid var(--rvs-border);
-  background: var(--rvs-bg-sub);
-  color: var(--rvs-text-muted);
-  font-size: 11.4px;
-  font-weight: 600;
-  padding: 3px 9px;
-  border-radius: 999px;
-  cursor: pointer;
-}
-.rfc-sub-btn:hover {
-  border-color: var(--rvs-accent-bright);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-}
 
-.rig-launch-panel {
-  background: var(--rvs-bg-panel);
-  border: 1.5px solid var(--rvs-border-strong);
-  border-radius: 14px;
-  padding: 13px 18px;
+/* 工作集相对 LLC 可视化比例尺 */
+.llc-ruler-block {
+  padding: 10px 14px 14px;
+  border-bottom: 1px solid var(--rvs-border);
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  gap: 6px;
+}
+.lrb-top {
+  display: flex;
   justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
-}
-.rlp-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 13.2px;
-  color: var(--rvs-text-main);
-}
-.rlp-tag {
-  font-size: 11.2px;
-  font-weight: 700;
-  background: var(--rvs-accent-soft);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-  padding: 2px 9px;
-  border-radius: 999px;
-}
-.rlp-right {
-  display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  font-size: 11.6px;
 }
-.rlp-more-btn {
-  border: 1px solid var(--rvs-border);
-  background: var(--rvs-bg-sub);
-  color: var(--rvs-text-muted);
-  font-size: 12px;
-  font-weight: 600;
-  padding: 6px 11px;
-  border-radius: 8px;
-  cursor: pointer;
-}
-.rlp-more-btn:hover,
-.rlp-more-btn.open {
-  border-color: var(--rvs-accent-bright);
-  background: var(--rvs-accent-soft);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-}
-
-.rig-quick-jumps {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-  padding: 2px 4px;
-}
-.rqj-lbl {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--rvs-text-muted);
-  margin-right: 2px;
-}
-.rig-quick-jumps button {
-  background: var(--rvs-bg-panel);
-  border: 1px solid var(--rvs-border);
-  color: var(--rvs-text-muted);
-  font-size: 12px;
-  font-weight: 600;
-  padding: 5px 11px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: all 0.12s ease;
-}
-.rig-quick-jumps button:hover {
-  border-color: var(--rvs-accent-bright);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-  background: var(--rvs-accent-soft);
-}
-
-.duo-center-container {
-  width: 100%;
-  max-width: 1040px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.duo-hero-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-.duo-hero-head h1 {
-  font-size: 21px;
-  font-weight: 800;
-  color: var(--rvs-text-main);
-  letter-spacing: -0.2px;
-}
-.duo-hero-head p {
-  margin-top: 4px;
-  font-size: 13px;
-  color: var(--rvs-text-muted);
-}
-
-.duo-pill-tabs {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.duo-pill-tabs button,
-.duo-opt-sel {
-  background: var(--rvs-bg-panel);
-  border: 1px solid var(--rvs-border-strong);
-  color: var(--rvs-text-muted);
-  font-size: 12.6px;
-  font-weight: 600;
-  padding: 6px 14px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-.duo-pill-tabs button:hover,
-.duo-opt-sel:hover {
-  border-color: var(--rvs-accent-bright);
-  color: var(--rvs-text-main);
-}
-.duo-pill-tabs button.active {
-  background: var(--rvs-accent-soft);
-  border-color: var(--rvs-accent-bright);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
+.lrb-title {
   font-weight: 700;
+  color: var(--rvs-text-main);
 }
-.duo-pill-tabs button.ghost-act {
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-  border-style: dashed;
-}
-
-.duo-visual-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-}
-.duo-visual-grid.two-col {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  max-width: 920px;
-}
-@media (max-width: 1020px) {
-  .duo-visual-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 680px) {
-  .duo-visual-grid,
-  .duo-visual-grid.two-col {
-    grid-template-columns: 1fr;
-  }
-}
-
-.duo-scheme-card {
-  background: var(--rvs-bg-panel);
-  border: 1.5px solid var(--rvs-border);
-  border-radius: 12px;
-  padding: 14px;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
-}
-.duo-scheme-card:hover {
-  transform: translateY(-1px);
-  border-color: var(--rvs-border-strong);
-  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.06);
-}
-.duo-scheme-card.selected {
-  border-color: var(--rvs-accent-bright);
-  background: var(--rvs-bg-panel);
-  box-shadow: 0 0 0 3px var(--rvs-accent-soft), 0 6px 16px rgba(15, 23, 42, 0.05);
-}
-
-.dsc-diagram-box {
-  width: 100%;
-  border-radius: 6px;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.dsc-diagram-box.sm {
-  width: 100%;
-}
-
-.dsc-footer {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.dsc-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.dsc-check {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 2px solid var(--rvs-border-strong);
+.lrb-nums {
   display: inline-flex;
   align-items: center;
+  gap: 8px;
+  color: var(--rvs-text-muted);
+}
+.spill-flag {
+  background: #fef1ef;
+  color: #9e3b33;
+  border: 1px solid #e8b8b2;
+  padding: 0 5px;
+  border-radius: 2px;
+  font-weight: 700;
+}
+.lrb-track {
+  position: relative;
+  height: 18px;
+  background: #eef2f6;
+  border: 1px solid #cfd8e3;
+  border-radius: 2px;
+  display: flex;
+  overflow: visible;
+}
+.lrb-seg {
+  height: 100%;
+  border-right: 1px solid rgba(255, 255, 255, 0.65);
+  display: flex;
+  align-items: center;
   justify-content: center;
-  font-size: 11.5px;
-  font-weight: 800;
   color: #ffffff;
-  flex-shrink: 0;
-}
-.dsc-check.on {
-  background: var(--rvs-accent);
-  border-color: var(--rvs-accent);
-}
-.dsc-name {
-  flex: 1;
-  font-size: 15px;
-  font-weight: 800;
-  color: var(--rvs-text-main);
-}
-.dsc-exp-btn {
-  border: none;
-  background: var(--rvs-bg-sub);
-  color: var(--rvs-text-muted);
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  cursor: pointer;
-  font-size: 12px;
-}
-.dsc-exp-btn:hover {
-  background: var(--rvs-accent-soft);
-  color: var(--rvs-accent);
-}
-.dsc-pill-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: 28px;
-  flex-wrap: wrap;
-}
-.dsc-sub-pill {
-  align-self: flex-start;
-  font-size: 11.4px;
-  font-weight: 500;
-  color: var(--rvs-text-muted);
-  background: var(--rvs-bg-sub);
-  padding: 2px 9px;
-  border-radius: 999px;
-}
-.dsc-pill-row + .dsc-remark-box,
-.dsc-sub-pill {
-  margin-left: 0;
-}
-.dsc-footer > .dsc-sub-pill {
-  margin-left: 28px;
-}
-.dsc-origin-tag {
-  font-size: 10.8px;
-  font-weight: 600;
-  color: var(--rvs-text-muted);
-  border: 1px solid var(--rvs-border);
-  padding: 1px 7px;
-  border-radius: 999px;
-}
-.dsc-origin-tag.custom {
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-  background: var(--rvs-accent-soft);
-  border-color: var(--rvs-accent-border);
-}
-.duo-scheme-card.selected .dsc-sub-pill {
-  background: var(--rvs-accent-soft);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-  font-weight: 600;
-}
-
-.dsc-remark-box {
-  margin-top: 6px;
-  padding: 9px 11px;
-  border-radius: 10px;
-  background: var(--rvs-bg-sub);
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--rvs-text-main);
-  cursor: default;
-}
-.dsc-remark-box small {
-  display: block;
-  margin-top: 4px;
-  color: var(--rvs-text-muted);
-  font-size: 11.2px;
-}
-.dsc-inline-link {
-  border: none;
-  background: none;
-  color: var(--rvs-accent);
-  font-size: 12px;
+  font-family: Consolas, monospace;
+  font-size: 10px;
   font-weight: 700;
-  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
 }
-.dsc-inline-link:hover {
-  text-decoration: underline;
+.lrb-llc-tick {
+  position: absolute;
+  top: -3px;
+  bottom: -4px;
+  width: 0;
+  border-left: 2px solid #0f172a;
+  pointer-events: none;
+}
+.lrb-llc-tick span {
+  position: absolute;
+  top: -14px;
+  left: -18px;
+  font-family: Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #0f172a;
+  white-space: nowrap;
 }
 
-.dsc-probe-desc {
-  margin: 4px 0 0 28px;
-  font-size: 12px;
-  color: var(--rvs-text-muted);
-  line-height: 1.5;
-}
-
-.duo-search-row {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-}
-
-/* 被测核程序统一简洁列表（支持合成程序与真实程序同列浏览 + 按需展开论文代码块与控制流图） */
-.victim-list-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-.vlist-group {
+.sdb-schematic {
+  padding: 12px 14px 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-.vlist-group-hd {
+.sdbs-links {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
+  justify-content: flex-end;
+  gap: 14px;
   flex-wrap: wrap;
-  padding: 0 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--rvs-border);
 }
-.vlist-group-hd strong {
-  font-size: 13.4px;
-  font-weight: 800;
-  color: var(--rvs-text-main);
-}
-.vlist-group-hd span {
-  font-size: 11.8px;
-  color: var(--rvs-text-muted);
-}
-.vlist-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.vlist-item {
-  background: var(--rvs-bg-panel);
-  border: 1.5px solid var(--rvs-border);
-  border-radius: 10px;
-  padding: 8px 13px;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease;
-}
-.vlist-item:hover {
-  border-color: var(--rvs-accent-bright);
-}
-.vlist-item.selected {
-  border-color: var(--rvs-accent-bright);
-  box-shadow: 0 0 0 3px var(--rvs-accent-soft);
-}
-.vli-main-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  cursor: pointer;
-}
-@media (max-width: 900px) {
-  .vli-main-row {
-    flex-wrap: wrap;
-  }
-}
-.vli-name-line {
-  flex: 1;
-  min-width: 200px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.vli-name {
-  font-size: 14.2px;
-  font-weight: 800;
-  color: var(--rvs-text-main);
-}
-.vli-kind-tag {
-  font-size: 10.8px;
-  font-weight: 700;
-  padding: 1.5px 7px;
-  border-radius: 999px;
-}
-.vli-kind-tag.synth {
-  background: var(--rvs-accent-soft);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-  border: 1px solid var(--rvs-accent-border);
-}
-.vli-kind-tag.real {
-  background: var(--rvs-bg-sub);
-  color: var(--rvs-text-muted);
-  border: 1px solid var(--rvs-border);
-}
-.vli-spec-pill {
-  font-size: 11.2px;
-  font-family: Consolas, 'Microsoft YaHei', sans-serif;
-  color: var(--rvs-text-muted);
-  background: var(--rvs-bg-sub);
-  padding: 1.5px 8px;
-  border-radius: 999px;
-}
-.vli-verified-tag {
-  font-size: 10.8px;
-  font-weight: 700;
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-}
-.vli-desc {
-  font-size: 12px;
-  color: var(--rvs-text-muted);
-  line-height: 1.4;
-}
-.vli-res-col {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-.vli-res-chip {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--rvs-text-muted);
-  background: var(--rvs-bg-sub);
-  border: 1px solid var(--rvs-border);
-  padding: 2px 8px;
-  border-radius: 6px;
-  white-space: nowrap;
-}
-.vli-act-col {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.vli-cfg-btn {
-  background: var(--rvs-bg-sub);
-  border: 1px solid var(--rvs-border-strong);
-  color: var(--rvs-text-main);
-  font-size: 11.8px;
-  font-weight: 700;
-  padding: 5px 10px;
-  border-radius: 7px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.vli-cfg-btn:hover,
-.vli-cfg-btn.open {
-  background: var(--rvs-accent-soft);
-  border-color: var(--rvs-accent-bright);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-}
-.vli-edit-btn {
+.sdbs-links button {
+  border: none;
   background: transparent;
-  border: 1px solid var(--rvs-border);
   color: var(--rvs-text-muted);
   font-size: 11.6px;
   font-weight: 600;
-  padding: 5px 9px;
-  border-radius: 7px;
   cursor: pointer;
-  white-space: nowrap;
 }
-.vli-edit-btn:hover {
-  border-color: var(--rvs-accent-bright);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-}
-.duo-search-inp {
-  flex: 1;
-  padding: 10px 14px;
-  border-radius: 12px;
-  border: 1.5px solid var(--rvs-border);
-  background: var(--rvs-bg-panel);
-  font-size: 13.5px;
-}
-.duo-pill-btn {
-  background: var(--rvs-bg-panel);
-  border: 1.5px solid var(--rvs-border-strong);
-  border-bottom-width: 3px;
+.sdbs-links button:hover {
   color: var(--rvs-accent);
-  font-size: 13px;
-  font-weight: 700;
-  padding: 8px 16px;
-  border-radius: 12px;
-  cursor: pointer;
-}
-.duo-empty-saved {
-  background: var(--rvs-bg-panel);
-  border: 2px dashed var(--rvs-border-strong);
-  border-radius: 16px;
-  padding: 36px 20px;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  color: var(--rvs-text-muted);
+  text-decoration: underline;
 }
 
-/* 节点 3：连续自由输入 + 滑块 + 常用锚点同步面板 & 四核独立卡片 */
-.cores-sync-panel {
-  background: var(--rvs-bg-panel);
-  border: 1.5px solid var(--rvs-border);
-  border-radius: 12px;
-  padding: 11px 14px;
+/* 右侧运行与可选模板轨 */
+.rig-control-rail {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 16px;
 }
-.csp-prim-row {
+
+.rcr-launch-box {
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border-strong);
+  border-top: 2px solid var(--rvs-accent);
+  border-radius: 3px;
+  padding: 14px 15px;
   display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-bottom: 9px;
-  border-bottom: 1px solid var(--rvs-border);
+  flex-direction: column;
+  gap: 11px;
 }
-.csp-lbl {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--rvs-text-muted);
-}
-.csp-chips {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.csp-chips button {
-  background: var(--rvs-bg-sub);
-  border: 1px solid var(--rvs-border);
-  border-radius: 7px;
-  padding: 4px 10px;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--rvs-text-main);
-  cursor: pointer;
-}
-.csp-chips button:hover,
-.csp-chips button.active {
+
+.rcr-situation {
+  font-size: 12.2px;
+  line-height: 1.45;
+  padding: 7px 9px;
+  border-left: 3px solid var(--rvs-accent);
   background: var(--rvs-accent-soft);
-  border-color: var(--rvs-accent-bright);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
+  color: var(--rvs-text-main);
+}
+.rcr-situation.warn {
+  border-left-color: var(--rvs-warn);
+  background: var(--rvs-warn-bg);
+  color: #7c3a06;
+}
+.rcr-situation.spill {
+  border-left-color: #9e3b33;
+  background: #fdf3f1;
+  color: #7f231c;
+}
+.rcr-situation.solo {
+  border-left-color: #475569;
+  background: #f1f5f9;
+  color: #1e293b;
 }
 
-.csp-sliders-grid {
-  display: grid;
-  grid-template-columns: 1fr 1.48fr 0.85fr;
-  gap: 10px;
-}
-@media (max-width: 980px) {
-  .csp-sliders-grid {
-    grid-template-columns: 1fr;
-  }
-}
-.csp-ctrl-box {
-  background: var(--rvs-bg-sub);
-  border: 1px solid var(--rvs-border);
-  border-radius: 9px;
-  padding: 8px 10px;
+.rcr-summary {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.4px;
+  color: var(--rvs-text-main);
 }
-.ccb-head {
+
+.rcr-params-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 10px;
+  padding: 7px 0;
+  border-top: 1px solid var(--rvs-border);
+  border-bottom: 1px solid var(--rvs-border);
 }
-.ccb-name {
-  font-size: 11.8px;
-  font-weight: 700;
+.rcr-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--rvs-text-main);
+}
+.rcr-field input {
+  width: 50px;
+  padding: 3px 6px;
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 2px;
+  text-align: center;
+  font-weight: 700;
+}
+.rcr-chk {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-}
-.ccb-micro-tag {
-  font-style: normal;
-  font-size: 10.5px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--rvs-accent-soft);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-}
-.ccb-num-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.ccb-num-wrap input {
-  width: 72px;
-  padding: 3px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--rvs-border-strong);
-  background: var(--rvs-bg-panel);
-  color: var(--rvs-text-main);
-  font-family: Consolas, monospace;
-  font-size: 12.2px;
-  font-weight: 700;
-  text-align: right;
-}
-.ccb-num-wrap small {
-  font-size: 11px;
-  color: var(--rvs-text-muted);
+  font-size: 12px;
   font-weight: 600;
-}
-.ccb-range {
-  width: 100%;
-  accent-color: var(--rvs-accent);
+  color: var(--rvs-text-main);
   cursor: pointer;
-  height: 5px;
-}
-.ccb-anchors {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.ccb-anchors button {
-  background: var(--rvs-bg-panel);
-  border: 1px solid var(--rvs-border);
-  border-radius: 5px;
-  padding: 2px 6px;
-  font-size: 10.8px;
-  font-weight: 700;
-  font-family: Consolas, 'Microsoft YaHei', sans-serif;
-  color: var(--rvs-text-muted);
-  cursor: pointer;
-}
-.ccb-anchors button:hover,
-.ccb-anchors button.on {
-  background: var(--rvs-accent-soft);
-  border-color: var(--rvs-accent-bright);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-}
-.ccb-sep {
-  width: 1px;
-  height: 12px;
-  background: var(--rvs-border-strong);
-  margin: 0 2px;
 }
 
-.duo-cores-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.rcr-run-btn {
+  width: 100%;
+  background: var(--rvs-accent);
+  border: 1px solid var(--rvs-accent);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 800;
+  padding: 9px 14px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.rcr-run-btn.sm {
+  width: auto;
+  padding: 6px 14px;
+  font-size: 12.5px;
+}
+.rcr-run-btn:hover:not(:disabled) {
+  background: var(--rvs-accent-hover);
+  border-color: var(--rvs-accent-hover);
+}
+.rcr-run-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.rcr-sub-acts {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.rcr-sub-acts button {
+  border: none;
+  background: transparent;
+  color: var(--rvs-text-muted);
+  font-size: 11.8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rcr-sub-acts button:hover {
+  color: var(--rvs-accent);
+  text-decoration: underline;
+}
+
+.rcr-schemes-list {
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
+  border-radius: 3px;
+  display: flex;
+  flex-direction: column;
+}
+.rsl-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 12px;
+  background: var(--rvs-bg-sub);
+  border-bottom: 1px solid var(--rvs-border);
+  font-size: 11.6px;
+  font-weight: 700;
+  color: var(--rvs-text-muted);
+}
+.rsl-link {
+  border: none;
+  background: transparent;
+  color: var(--rvs-accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.rsl-link.danger {
+  color: var(--rvs-danger);
+}
+.rsl-row {
+  border: none;
+  border-bottom: 1px solid var(--rvs-border);
+  background: transparent;
+  padding: 8px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--rvs-text-main);
+}
+.rsl-row:last-child {
+  border-bottom: none;
+}
+.rsl-row:hover {
+  background: var(--rvs-bg-sub);
+}
+.rsl-row.active {
+  background: var(--rvs-accent-soft);
+  border-left: 3px solid var(--rvs-accent);
+  font-weight: 700;
+  color: var(--rvs-accent);
+}
+.rsl-row code {
+  font-size: 10.6px;
+  color: var(--rvs-text-muted);
+  background: var(--rvs-bg-sub);
+  padding: 1px 5px;
+  border-radius: 2px;
+}
+
+/* ===== 子选配视图通用容器 ===== */
+.sub-container {
+  max-width: 1120px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
   gap: 16px;
 }
-@media (max-width: 780px) {
-  .duo-cores-grid {
+.sub-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--rvs-border-strong);
+}
+.sub-head h1 {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--rvs-text-main);
+}
+.sub-tabs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.sub-tabs button {
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border-strong);
+  color: var(--rvs-text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 11px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.sub-tabs button:hover {
+  border-color: var(--rvs-accent);
+  color: var(--rvs-text-main);
+}
+.sub-tabs button.active {
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
+  color: #ffffff;
+}
+.sub-tabs button.back-btn {
+  color: var(--rvs-accent);
+}
+
+/* 方案库网格 */
+.scheme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.scheme-grid.two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 860px) {
+  .scheme-grid,
+  .scheme-grid.two-col {
     grid-template-columns: 1fr;
   }
 }
-.duo-core-card {
+.scheme-tile {
   background: var(--rvs-bg-panel);
-  border: 2px solid var(--rvs-border);
-  border-bottom-width: 4px;
-  border-radius: 16px;
-  padding: 14px 16px;
+  border: 1px solid var(--rvs-border);
+  border-radius: 3px;
+  padding: 12px;
+  cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 9px;
 }
-.duo-core-card.victim {
+.scheme-tile:hover {
+  border-color: var(--rvs-border-strong);
+}
+.scheme-tile.selected {
   border-color: var(--rvs-accent);
-  background: linear-gradient(180deg, var(--rvs-bg-panel), var(--rvs-accent-soft));
+  border-top: 2px solid var(--rvs-accent);
+  background: var(--rvs-accent-soft);
 }
-.duo-core-card.idle {
-  opacity: 0.76;
+.st-diagram {
+  width: 100%;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
 }
-.dcc-top {
+.st-row {
   display: flex;
   align-items: center;
+  gap: 7px;
+}
+.st-row strong {
+  flex: 1;
+  font-size: 13.8px;
+  color: var(--rvs-text-main);
+}
+.st-tag {
+  font-size: 10.6px;
+  background: var(--rvs-bg-sub);
+  color: var(--rvs-text-muted);
+  padding: 1px 6px;
+  border-radius: 2px;
+}
+.st-tag.custom {
+  color: var(--rvs-accent);
+}
+.st-exp {
+  border: 1px solid var(--rvs-border);
+  background: var(--rvs-bg-sub);
+  width: 22px;
+  height: 22px;
+  border-radius: 2px;
+  cursor: pointer;
+  font-size: 11px;
+}
+.st-desc {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--rvs-border);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--rvs-text-muted);
+}
+
+.empty-strip {
+  background: var(--rvs-bg-panel);
+  border: 1px dashed var(--rvs-border-strong);
+  padding: 20px;
+  border-radius: 3px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 12.8px;
+  color: var(--rvs-text-muted);
+}
+.flat-btn {
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border-strong);
+  color: var(--rvs-accent);
+  font-size: 12.2px;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.flat-btn:hover {
+  border-color: var(--rvs-accent);
+  background: var(--rvs-accent-soft);
+}
+
+/* 被测程序扁平数据表 + 工作集比例条 */
+.search-bar {
+  display: flex;
+  gap: 8px;
+}
+.search-bar input {
+  flex: 1;
+  padding: 7px 11px;
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 2px;
+  background: var(--rvs-bg-panel);
+  font-size: 12.8px;
+}
+.prog-table-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pt-section {
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border);
+  border-radius: 3px;
+}
+.pt-sec-hd {
+  padding: 7px 12px;
+  background: var(--rvs-bg-sub);
+  border-bottom: 1px solid var(--rvs-border);
+  font-size: 11.8px;
+  font-weight: 700;
+  color: var(--rvs-text-muted);
+}
+.pt-row-wrap {
+  border-bottom: 1px solid var(--rvs-border);
+}
+.pt-row-wrap:last-child {
+  border-bottom: none;
+}
+.pt-row-wrap.selected {
+  background: var(--rvs-accent-soft);
+}
+.pt-row {
+  display: grid;
+  grid-template-columns: 16px 1.3fr 1.1fr 0.9fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+@media (max-width: 860px) {
+  .pt-row {
+    grid-template-columns: 16px 1fr auto;
+  }
+  .pt-ws-meter,
+  .pt-res {
+    display: none;
+  }
+}
+.pt-sel-dot {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--rvs-border-strong);
+  border-radius: 2px;
+}
+.pt-sel-dot.on {
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
+}
+.pt-title-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pt-name {
+  font-size: 13.4px;
+  color: var(--rvs-text-main);
+}
+.sp-badge {
+  font-size: 10.4px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 2px;
+}
+.sp-badge.star {
+  color: #b45309;
+}
+.sp-badge.ok {
+  background: #e6f5ef;
+  color: #14634f;
+}
+.sp-badge.warn {
+  background: #fef1ef;
+  color: #9e3b33;
+}
+.pt-ws-meter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pwm-track {
+  position: relative;
+  width: 88px;
+  height: 7px;
+  background: #e5eaf0;
+  border-radius: 1px;
+  overflow: hidden;
+}
+.pwm-fill {
+  height: 100%;
+  background: var(--rvs-accent);
+}
+.pwm-fill.spill {
+  background: #9e3b33;
+}
+.pwm-llc-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: #0f172a;
+}
+.pt-ws-meter code {
+  font-size: 11.2px;
+  color: var(--rvs-text-muted);
+}
+.pt-res {
+  font-size: 11.5px;
+  color: var(--rvs-text-muted);
+}
+.pt-acts {
+  display: inline-flex;
+  gap: 5px;
+}
+.pt-acts button {
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border-strong);
+  color: var(--rvs-text-main);
+  font-size: 11.4px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.pt-acts button:hover {
+  border-color: var(--rvs-accent);
+  color: var(--rvs-accent);
+}
+
+/* 干扰配置同步条与逐核面板 */
+.sync-strip {
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 3px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
+}
+.ss-prims {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rvs-border);
+}
+.ss-lbl {
+  font-size: 11.6px;
+  font-weight: 700;
+  color: var(--rvs-text-muted);
+  margin-right: 4px;
+}
+.ss-prims button {
+  background: var(--rvs-bg-sub);
+  border: 1px solid var(--rvs-border);
+  border-radius: 2px;
+  padding: 3px 9px;
+  font-size: 11.8px;
+  font-weight: 700;
+  color: var(--rvs-text-main);
+  cursor: pointer;
+}
+.ss-prims button.active {
+  background: var(--rvs-accent);
+  border-color: var(--rvs-accent);
+  color: #ffffff;
+}
+.ss-sliders {
+  display: grid;
+  grid-template-columns: 1fr 1.45fr 0.85fr;
+  gap: 14px;
+}
+@media (max-width: 920px) {
+  .ss-sliders {
+    grid-template-columns: 1fr;
+  }
+}
+.ss-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ssc-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.8px;
+  font-weight: 700;
+}
+.ssc-top code {
+  font-size: 10.6px;
+  color: var(--rvs-accent);
+  margin-left: 4px;
+}
+.ssc-top input {
+  width: 68px;
+  padding: 2px 5px;
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 2px;
+  text-align: right;
+  font-weight: 700;
+}
+.ss-col input[type='range'] {
+  width: 100%;
+  accent-color: var(--rvs-accent);
+  height: 4px;
+}
+.ssc-ticks {
+  display: flex;
+  gap: 3px;
   flex-wrap: wrap;
 }
-.dcc-cid {
-  font-size: 15px;
-  font-weight: 800;
-}
-.dcc-role-seg {
-  display: inline-flex;
+.ssc-ticks button {
   background: var(--rvs-bg-sub);
-  padding: 2px;
-  border-radius: 9px;
-  gap: 2px;
-}
-.dcc-role-seg button {
-  border: none;
-  background: transparent;
-  padding: 4px 10px;
-  border-radius: 7px;
-  font-size: 12px;
+  border: 1px solid var(--rvs-border);
+  border-radius: 2px;
+  padding: 1px 5px;
+  font-family: Consolas, monospace;
+  font-size: 10.5px;
   font-weight: 700;
   color: var(--rvs-text-muted);
   cursor: pointer;
 }
-.dcc-role-seg button.active {
+.ssc-ticks button.on {
+  background: var(--rvs-accent-soft);
+  border-color: var(--rvs-accent);
+  color: var(--rvs-accent);
+}
+
+.cores-bench-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 780px) {
+  .cores-bench-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.core-pane {
+  background: var(--rvs-bg-panel);
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 3px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.core-pane.victim {
+  border-left: 3px solid var(--rvs-accent);
+}
+.core-pane.idle {
+  opacity: 0.74;
+}
+.cp-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cp-role-seg {
+  display: inline-flex;
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.cp-role-seg button {
+  border: none;
+  background: var(--rvs-bg-sub);
+  padding: 2px 8px;
+  font-size: 11.4px;
+  font-weight: 700;
+  color: var(--rvs-text-muted);
+  cursor: pointer;
+}
+.cp-role-seg button.active {
   background: var(--rvs-accent);
   color: #ffffff;
 }
-.dcc-code-link {
+.cp-link {
   margin-left: auto;
   border: none;
   background: none;
   color: var(--rvs-accent);
-  font-size: 12px;
+  font-size: 11.6px;
   font-weight: 700;
   cursor: pointer;
 }
-.dcc-body {
+.cp-body {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
-.dcc-row {
+.cp-prog-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
   font-size: 13px;
 }
-.dcc-mode-bar {
+.cp-src-bar {
   display: flex;
-  gap: 6px;
+  gap: 5px;
 }
-.dcc-mode-bar button {
+.cp-src-bar button {
   flex: 1;
-  padding: 5px 8px;
-  border-radius: 8px;
+  padding: 4px 8px;
   border: 1px solid var(--rvs-border);
+  border-radius: 2px;
   background: var(--rvs-bg-sub);
-  font-size: 12px;
+  font-size: 11.6px;
   font-weight: 700;
   cursor: pointer;
 }
-.dcc-mode-bar button.active {
+.cp-src-bar button.active {
   border-color: var(--rvs-accent);
   background: var(--rvs-accent-soft);
   color: var(--rvs-accent);
 }
-.dcc-sel {
+.cp-sel {
   width: 100%;
-  padding: 7px 10px;
-  border-radius: 9px;
-  border: 1.5px solid var(--rvs-border);
-  font-size: 13px;
+  padding: 5px 8px;
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 2px;
+  font-size: 12.5px;
   font-weight: 700;
 }
-.dcc-inputs {
+.cp-fields {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 7px;
 }
-.dcc-inputs.four {
+.cp-fields.four {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
-.dcc-inputs label {
+.cp-fields label {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  font-size: 11.2px;
+  gap: 2px;
+  font-size: 10.8px;
   color: var(--rvs-text-muted);
   font-weight: 600;
 }
-.dcc-inputs label span {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 3px;
-  white-space: nowrap;
-}
-.dcc-inputs label em {
-  font-style: normal;
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-}
-.dcc-inputs input,
-.dcc-inputs select {
-  padding: 6px 8px;
-  border-radius: 8px;
+.cp-fields input,
+.cp-fields select {
+  padding: 4px 6px;
   border: 1px solid var(--rvs-border-strong);
-  background: var(--rvs-bg-panel);
-  color: var(--rvs-text-main);
-  font-size: 12.5px;
+  border-radius: 2px;
+  font-size: 12px;
   font-weight: 700;
   width: 100%;
-  box-sizing: border-box;
 }
-.dcc-mini-strides {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.dcc-mini-strides button {
-  background: var(--rvs-bg-sub);
-  border: 1px solid var(--rvs-border);
-  border-radius: 5px;
-  padding: 1.5px 6px;
-  font-size: 10.6px;
-  font-weight: 700;
-  font-family: Consolas, monospace;
-  color: var(--rvs-text-muted);
-  cursor: pointer;
-}
-.dcc-mini-strides button:hover,
-.dcc-mini-strides button.on {
-  background: var(--rvs-accent-soft);
-  border-color: var(--rvs-accent-bright);
-  color: var(--rvs-ramp-darker, var(--rvs-accent));
-}
-.dcc-idle-msg {
-  padding: 18px 8px;
+.cp-idle {
+  padding: 16px 6px;
   text-align: center;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--rvs-text-muted);
 }
 
-/* 底部悬浮主控与自由跳转坞 */
-.duo-bottom-dock {
+/* 底部扁平停靠条 */
+.flat-bottom-dock {
   position: fixed;
   left: 208px;
   right: 0;
   bottom: 0;
   z-index: 95;
-  padding: 10px 20px 14px;
-  background: linear-gradient(180deg, rgba(242, 245, 243, 0) 0%, var(--rvs-bg-canvas) 28%);
-  pointer-events: none;
+  background: var(--rvs-bg-panel);
+  border-top: 1px solid var(--rvs-border-strong);
+  padding: 7px 18px;
 }
 @media (max-width: 1024px) {
-  .duo-bottom-dock {
+  .flat-bottom-dock {
     left: 0;
   }
 }
-.dbd-inner {
-  pointer-events: auto;
-  max-width: 1120px;
+.fbd-inner {
+  max-width: 1180px;
   margin: 0 auto;
-  background: var(--rvs-bg-panel);
-  border: 1px solid var(--rvs-border-strong);
-  border-radius: 14px;
-  padding: 8px 14px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: nowrap;
+  gap: 10px;
+  flex-wrap: wrap;
 }
-@media (max-width: 1200px) {
-  .dbd-inner {
-    flex-wrap: wrap;
-  }
-}
-
-.dbd-summary {
+.fbd-summary {
   display: flex;
   align-items: center;
-  gap: 5px;
-  min-width: 0;
-  overflow: hidden;
+  gap: 6px;
 }
-.dbd-summary-chip {
+.fbd-summary button {
   background: var(--rvs-bg-sub);
   border: 1px solid var(--rvs-border);
-  border-radius: 10px;
-  padding: 5px 9px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-  white-space: nowrap;
-  min-width: 0;
-  overflow: hidden;
-}
-.dbd-summary-chip:hover {
-  border-color: var(--rvs-accent);
-}
-.dbd-k {
-  font-size: 11px;
-  color: var(--rvs-text-muted);
-  font-weight: 700;
-}
-.dbd-summary-chip strong {
-  font-size: 12.2px;
-  color: var(--rvs-accent);
-  max-width: 140px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.dbd-times {
-  font-weight: 800;
-  color: var(--rvs-text-muted);
-}
-
-.dbd-jumps {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: nowrap;
-}
-.dbd-jump-btn {
-  background: transparent;
-  border: 1.5px solid var(--rvs-border);
-  color: var(--rvs-text-main);
+  border-radius: 2px;
+  padding: 4px 8px;
   font-size: 11.8px;
   font-weight: 700;
-  padding: 5px 9px;
-  border-radius: 10px;
+  color: var(--rvs-accent);
   cursor: pointer;
-  white-space: nowrap;
 }
-.dbd-jump-btn:hover,
-.dbd-jump-btn.active {
+.fbd-jumps {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.fbd-jumps > button,
+.fbd-more > button {
+  background: transparent;
+  border: 1px solid var(--rvs-border);
+  border-radius: 2px;
+  padding: 4px 8px;
+  font-size: 11.6px;
+  font-weight: 700;
+  color: var(--rvs-text-main);
+  cursor: pointer;
+}
+.fbd-jumps > button.active {
   background: var(--rvs-accent-soft);
   border-color: var(--rvs-accent);
   color: var(--rvs-accent);
 }
-
-.dbd-more-wrap {
+.fbd-more {
   position: relative;
 }
-.dbd-more-pop {
+.fbd-pop {
   position: absolute;
   right: 0;
-  bottom: calc(100% + 8px);
-  width: 214px;
+  bottom: calc(100% + 6px);
+  width: 196px;
   background: var(--rvs-bg-panel);
-  border: 1.5px solid var(--rvs-border-strong);
-  border-radius: 12px;
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
-  padding: 6px;
+  border: 1px solid var(--rvs-border-strong);
+  border-radius: 3px;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  padding: 4px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
 }
-.dbd-more-pop button {
+.fbd-pop button {
   border: none;
   background: transparent;
   text-align: left;
-  padding: 8px 10px;
-  border-radius: 8px;
-  font-size: 12.5px;
+  padding: 6px 8px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--rvs-text-main);
   cursor: pointer;
 }
-.dbd-more-pop button:hover {
+.fbd-pop button:hover {
   background: var(--rvs-accent-soft);
   color: var(--rvs-accent);
 }
-
-.dbd-launch {
+.fbd-launch {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.dbd-rounds {
+.fbd-rds,
+.fbd-pmu {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 12px;
+  font-size: 11.8px;
   font-weight: 700;
   color: var(--rvs-text-muted);
 }
-.dbd-rounds input {
+.fbd-rds input {
   width: 42px;
-  padding: 4px 5px;
-  border-radius: 8px;
+  padding: 3px 4px;
   border: 1px solid var(--rvs-border-strong);
+  border-radius: 2px;
   text-align: center;
   font-weight: 700;
 }
-.dbd-pmu {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  font-weight: 700;
+.mono {
+  font-family: Consolas, ui-monospace, monospace;
+}
+.muted {
   color: var(--rvs-text-muted);
-  cursor: pointer;
-}
-.dbd-run-btn {
-  background: var(--rvs-accent);
-  color: #ffffff;
-  border: none;
-  padding: 8px 16px;
-  border-radius: 10px;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.14s ease, transform 0.1s ease;
-}
-.dbd-run-btn:hover:not(:disabled) {
-  background: var(--rvs-accent-hover);
-  transform: translateY(-1px);
-}
-.dbd-run-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
 }
 </style>

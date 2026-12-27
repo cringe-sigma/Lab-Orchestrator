@@ -149,7 +149,7 @@ function quickPickActivePreset() {
         title="SSH 连接当前开发板探测页大小/ASLR/内存锁限制，并在 /dev/shm 带 SIGSEGV/SIGBUS 信号保护实编译试跑全部程序 (~1.5s)"
         @click="emit('run-preflight')"
       >
-        {{ preflighting ? '实板编译预检中...' : '⚡ 一键本板适配预检' }}
+        {{ preflighting ? '实板编译预检中...' : '一键本板适配预检' }}
       </button>
     </div>
 
@@ -268,8 +268,8 @@ function quickPickActivePreset() {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
+  padding: 2px 7px;
+  border-radius: 2px;
   background: #e2e8f0;
   color: #334155;
   font-size: 11.5px;
@@ -372,7 +372,7 @@ function quickPickActivePreset() {
   color: #475569;
   font-size: 11px;
   padding: 2.5px 8px;
-  border-radius: 999px;
+  border-radius: 3px;
   cursor: pointer;
   transition: all 0.12s ease;
 }

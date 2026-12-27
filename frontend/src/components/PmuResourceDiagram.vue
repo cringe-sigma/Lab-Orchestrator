@@ -283,7 +283,7 @@ const treeLayout = computed(() => {
             :title="isPmuPinned(tb.key) ? `取消固定「${tb.label}」` : `固定「${tb.label}」并排对照`"
             @click.stop="togglePinPmu(tb.key)"
           >
-            {{ isPmuPinned(tb.key) ? '📌' : '⊕' }}
+            {{ isPmuPinned(tb.key) ? '已钉' : '⊕' }}
           </button>
         </div>
         <button
@@ -306,7 +306,7 @@ const treeLayout = computed(() => {
         :class="{ 'is-pinned': vk !== activePmuView }"
       >
         <div v-if="vk !== activePmuView" class="pt-pin-head">
-          <strong>📌 {{ pmuViewLabel(vk) }}</strong>
+          <strong>{{ pmuViewLabel(vk) }}</strong>
           <div style="display: inline-flex; gap: 6px">
             <button type="button" class="pt-clr-btn" @click="activePmuView = vk">设为主图</button>
             <button type="button" class="pt-clr-btn" @click="togglePinPmu(vk)">✕ 取消</button>

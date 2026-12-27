@@ -30,7 +30,7 @@ watch(mode, resetSteps)
           style="background: var(--rvs-accent, #1e6f5c); color: #fff; border-color: var(--rvs-accent, #1e6f5c); font-weight: 700; cursor: pointer"
           @click="showOneClickSsh = true"
         >
-          ⚡ 网页一键配置 SSH 免密并纳管
+          网页一键配置 SSH 免密并纳管
         </button>
         <router-link to="/boards" class="quick-link">返回开发板管理</router-link>
         <router-link to="/calendar" class="quick-link">预约日历</router-link>
@@ -83,7 +83,7 @@ watch(mode, resetSteps)
     <div v-if="mode === 'ssh'" class="tutorial-content">
       <!-- Step 1: 硬件接线 -->
       <div v-if="currentStep === 1" class="card">
-        <h3>🖥️ 第1步: 硬件接线</h3>
+        <h3>第 1 步: 硬件接线</h3>
         <div class="diagram-box">
           <pre class="diagram">┌──────────────┐          ┌──────────┐          ┌──────────────────┐
 │              │          │          │          │  Raspberry Pi    │
@@ -109,7 +109,7 @@ watch(mode, resetSteps)
 
       <!-- Step 2: 启用 SSH -->
       <div v-if="currentStep === 2" class="card">
-        <h3>🖥️ 第2步: 在板子上启用 SSH</h3>
+        <h3>第 2 步: 在板子上启用 SSH</h3>
         <div class="code-block">
           <div class="code-title">Raspberry Pi:</div>
           <pre>sudo raspi-config
@@ -134,7 +134,7 @@ sudo systemctl status ssh   # 确认运行中</pre>
 
       <!-- Step 3: 确认 IP -->
       <div v-if="currentStep === 3" class="card">
-        <h3>🖥️ 第3步: 确认板子 IP 地址</h3>
+        <h3>第 3 步: 确认板子 IP 地址</h3>
         <div class="code-block">
           <div class="code-title">在板子上执行:</div>
           <pre>ip addr show | grep "inet "
@@ -145,7 +145,7 @@ ifconfig | grep "inet"
 # inet 192.168.1.101/24</pre>
         </div>
         <div class="tip-box">
-          <strong>💡 建议:</strong> 在路由器管理页面设置 <strong>DHCP 地址预留</strong>，
+          <strong>建议:</strong> 在路由器管理页面设置 <strong>DHCP 地址预留</strong>，
           给板子 MAC 地址绑定固定 IP，避免重启后 IP 变化。
         </div>
         <div class="code-block">
@@ -161,7 +161,7 @@ ssh pi@192.168.1.101        # 测试 SSH 登录</pre>
 
       <!-- Step 4: 前端添加 -->
       <div v-if="currentStep === 4" class="card">
-        <h3>🖥️ 第4步: 在系统中添加板子</h3>
+        <h3>第 4 步: 在系统中添加板子</h3>
         <ol class="action-list">
           <li>打开 <strong>板子管理</strong> 页面</li>
           <li>点击 <strong>+ 添加板子</strong></li>
@@ -185,7 +185,7 @@ ssh pi@192.168.1.101        # 测试 SSH 登录</pre>
 
       <!-- Step 5: 验证 -->
       <div v-if="currentStep === 5" class="card">
-        <h3>🖥️ 第5步: 验证连通</h3>
+        <h3>第 5 步: 验证连通</h3>
         <ol class="action-list">
           <li>在板子卡片上点击 <strong>「检查」</strong> 按钮</li>
           <li>状态变为 <span class="badge online">在线</span> 即成功</li>
@@ -193,7 +193,7 @@ ssh pi@192.168.1.101        # 测试 SSH 登录</pre>
           <li>确认输出正常</li>
         </ol>
         <div class="success-box">
-          <h4>🎉 完成! 板子已成功接入系统</h4>
+          <h4>板子已成功接入系统</h4>
           <p>现在可以去 <router-link to="/bookings">预约</router-link> 板子使用时间，
           或在 <router-link to="/experiments">实验</router-link> 页面创建实验。</p>
         </div>
@@ -207,7 +207,7 @@ ssh pi@192.168.1.101        # 测试 SSH 登录</pre>
     <!-- ====== 串口教程 ====== -->
     <div v-if="mode === 'serial'" class="tutorial-content">
       <div v-if="currentStep === 1" class="card">
-        <h3>🔌 第1步: 硬件接线</h3>
+        <h3>串口第 1 步: 硬件接线</h3>
         <div class="diagram-box">
           <pre class="diagram">┌──────────┐     ┌───────────────┐     ┌──────────────────┐
 │  电脑    │     │ USB转串口模块  │     │   MCU 板子        │
@@ -221,7 +221,7 @@ ssh pi@192.168.1.101        # 测试 SSH 登录</pre>
 │          │     │  └─────────┘  │     │  └────────────┘  │
 └──────────┘     └───────────────┘     └──────────────────┘
 
-⚠️ 关键: TXD→RXD, RXD→TXD (交叉连接), GND必须接</pre>
+注意: TXD→RXD, RXD→TXD (交叉连接), GND必须接</pre>
         </div>
         <div class="checklist">
           <h4>✅ 检查清单:</h4>
@@ -240,7 +240,7 @@ ssh pi@192.168.1.101        # 测试 SSH 登录</pre>
       </div>
 
       <div v-if="currentStep === 2" class="card">
-        <h3>🔌 第2步: 安装驱动</h3>
+        <h3>串口第 2 步: 安装驱动</h3>
         <div class="code-block">
           <div class="code-title">Windows:</div>
           <pre>CH340G 驱动下载: https://www.wch.cn/download/CH341SER_EXE.html
@@ -261,7 +261,7 @@ dmesg | grep tty       # 查看内核识别日志</pre>
       </div>
 
       <div v-if="currentStep === 3" class="card">
-        <h3>🔌 第3步: 确认串口号</h3>
+        <h3>串口第 3 步: 确认串口号</h3>
         <div class="code-block">
           <div class="code-title">Windows (PowerShell):</div>
           <pre>Get-WmiObject Win32_SerialPort | Select Name, DeviceID
@@ -275,7 +275,7 @@ ls /dev/ttyACM*          # 部分板子 → /dev/ttyACM0
 ls /dev/cu.*             # macOS</pre>
         </div>
         <div class="tip-box">
-          <strong>💡 固定串口名 (Linux):</strong> 创建 udev 规则避免插拔后串口号
+          <strong>固定串口名 (Linux):</strong> 创建 udev 规则避免插拔后串口号
           变化。详见 <code>docs/board-setup-guide.md</code>
         </div>
         <div class="nav-buttons">
@@ -285,7 +285,7 @@ ls /dev/cu.*             # macOS</pre>
       </div>
 
       <div v-if="currentStep === 4" class="card">
-        <h3>🔌 第4步: 在系统中添加</h3>
+        <h3>串口第 4 步: 在系统中添加</h3>
         <ol class="action-list">
           <li>打开 <strong>板子管理</strong> 页面</li>
           <li>点击 <strong>+ 添加板子</strong></li>
@@ -307,15 +307,15 @@ ls /dev/cu.*             # macOS</pre>
       </div>
 
       <div v-if="currentStep === 5" class="card">
-        <h3>🔌 第5步: 验证连通</h3>
+        <h3>串口第 5 步: 验证连通</h3>
         <ol class="action-list">
           <li>在板子卡片上点击 <strong>「检查」</strong> 按钮</li>
           <li>输入串口密码 (如有) 或留空</li>
           <li>状态变为 <span class="badge online">在线</span> 即成功</li>
-          <li>⚠️ 确认没有其他程序(PuTTY/串口助手)占用该串口</li>
+          <li>确认没有其他程序(PuTTY/串口助手)占用该串口</li>
         </ol>
         <div class="success-box">
-          <h4>🎉 完成! MCU 板已接入</h4>
+          <h4>MCU 板已接入</h4>
           <p>现在可以在实验页面创建串口实验，向板子发送 AT 命令等。</p>
         </div>
         <div class="nav-buttons">
@@ -328,7 +328,7 @@ ls /dev/cu.*             # macOS</pre>
     <!-- ====== 远程代理教程 ====== -->
     <div v-if="mode === 'remote'" class="tutorial-content">
       <div v-if="currentStep === 1" class="card">
-        <h3>🌐 第1步: 在系统中添加远程板子</h3>
+        <h3>远程第 1 步: 在系统中添加远程板子</h3>
         <div class="diagram-box">
           <pre class="diagram">┌────────────────────┐              ┌────────────────────┐
 │   服务器 (你的电脑)  │              │  远程板子           │
@@ -358,13 +358,13 @@ ls /dev/cu.*             # macOS</pre>
       </div>
 
       <div v-if="currentStep === 2" class="card">
-        <h3>🌐 第2步: 远程 Windows PowerShell 一行运行</h3>
+        <h3>远程第 2 步: Windows PowerShell 一行运行</h3>
         <div class="code-block">
           <div class="code-title">复制粘贴到PowerShell (替换板子IP、账号与TOKEN):</div>
           <pre>$s="{{ serverOrigin }}";$b="板子IP";$u="用户名";$t="TOKEN";$h=@{"X-Board-Token"=$t};$r=Invoke-RestMethod -Uri "$s/api/boards/register-agent" -Method Post -Body "{`"token`":`"$t`"}" -ContentType "application/json";while($true){$c=Invoke-RestMethod -Uri "$s/api/boards/$($r.board_id)/pending-commands" -Headers $h;foreach($x in $c.commands){$o=ssh -o StrictHostKeyChecking=no "$u@$b" $x.command 2>&1|Out-String;Invoke-RestMethod -Uri "$s/api/boards/$($r.board_id)/command-result" -Method Post -Headers $h -Body (@{cmd_id=$x.id;output=$o}|ConvertTo-Json) -ContentType "application/json"};sleep 2}</pre>
         </div>
         <div class="tip-box">
-          <strong>💡 只需改3个变量:</strong> $b=板子IP, $u=SSH用户名, $t=网页上显示的Token（服务地址已自动匹配当前 {{ serverOrigin }}）
+          <strong>只需改3个变量:</strong> $b=板子IP, $u=SSH用户名, $t=网页上显示的Token（服务地址已自动匹配当前 {{ serverOrigin }}）
         </div>
         <div class="nav-buttons">
           <button class="btn-outline" @click="currentStep = 1">← 上一步</button>
@@ -373,7 +373,7 @@ ls /dev/cu.*             # macOS</pre>
       </div>
 
       <div v-if="currentStep === 3" class="card">
-        <h3>🌐 第3步: 确认上线</h3>
+        <h3>远程第 3 步: 确认上线</h3>
         <div class="code-block">
           <div class="code-title">期望看到:</div>
           <pre>board_id=5
@@ -381,7 +381,7 @@ ls /dev/cu.*             # macOS</pre>
     结果已回传</pre>
         </div>
         <div class="tip-box">
-          <strong>💡 板子状态变为在线后</strong>，即可预约、执行命令、打开SSH终端。
+          <strong>板子状态变为在线后</strong>，即可预约、执行命令、打开SSH终端。
         </div>
         <div class="nav-buttons">
           <button class="btn-outline" @click="currentStep = 2">← 上一步</button>
@@ -390,7 +390,7 @@ ls /dev/cu.*             # macOS</pre>
       </div>
 
       <div v-if="currentStep === 4" class="card">
-        <h3>🌐 第4步: 设置开机自启 (推荐)</h3>
+        <h3>远程第 4 步: 设置开机自启 (推荐)</h3>
         <div class="code-block">
           <div class="code-title">使用 systemd (Linux 板):</div>
           <pre>sudo cp board-agent/lab-agent.service /etc/systemd/system/
@@ -417,14 +417,14 @@ sudo systemctl status lab-agent    # 确认运行中</pre>
       </div>
 
       <div v-if="currentStep === 5" class="card">
-        <h3>🌐 第5步: 验证远程连接</h3>
+        <h3>远程第 5 步: 验证远程连接</h3>
         <ol class="action-list">
           <li>在前端板子管理页面 → 板子状态显示 <span class="badge online">在线</span></li>
           <li>点击「检查」 → 返回 online</li>
           <li>点击「执行命令」 → 输入 <code>uname -a</code> → 确认返回正确</li>
         </ol>
         <div class="success-box">
-          <h4>🎉 完成! 远程板子已接入</h4>
+          <h4>远程板子已接入</h4>
           <p>远程板子和本地板子使用体验完全一样: 预约 → 实验 → AI 操作。</p>
         </div>
         <div class="nav-buttons">

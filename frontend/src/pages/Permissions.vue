@@ -148,7 +148,7 @@ const sourceLabel: Record<string,string> = { role:'角色默认', grant:'额外�
 
 <style scoped>
 .role-card { display:flex; align-items:center; gap:16px; }
-.role-badge { padding:6px 16px; border-radius:20px; font-size:14px; font-weight:600; }
+.role-badge { padding:4px 12px; border-radius:3px; font-size:13px; font-weight:600; }
 .role-badge.admin { background:var(--rvs-accent); color:#fff; }
 .role-badge.user { background:#d4edda; color:#155724; }
 .role-badge.viewer { background:#e2e3e5; color:#383d41; }

@@ -702,7 +702,7 @@ async function handleLock(board: BoardData) {
 async function handleUnlock(board: BoardData, force = false) {
   if (force) {
     const ok = confirm(
-      `⚠️ 强制解锁警告：\n板子 "${board.name}" 当前正由 ${board.locked_by_name || '队友'} 独占锁定，可能正在进行多核争用计时实验！\n\n确定要强制夺回锁吗？`,
+      `强制解锁确认：\n板子 "${board.name}" 当前正由 ${board.locked_by_name || '队友'} 独占锁定，可能正在进行多核争用计时实验。\n\n确定要强制夺回锁吗？`,
     )
     if (!ok) return
   }
@@ -780,7 +780,7 @@ async function execOnBoard(id: number, presetCmd?: string, presetLabel?: string)
           ? {
               ...e,
               status: 'err',
-              output: '❌ ' + (err.response?.data?.detail || err.message || '执行失败'),
+              output: '[ERR] ' + (err.response?.data?.detail || err.message || '执行失败'),
               durationMs: dur,
             }
           : e,
@@ -1141,7 +1141,7 @@ async function triggerBoardPower(
             title="从未配过 SSH 密钥或板端还没开 SSH？网页一键生成密钥、部署免密、写入 ~/.ssh/config，或通过串口/读卡器唤醒 SSH"
             @click="openSshOneClickSetup(null)"
           >
-            ⚡ 一键配置 SSH 连接
+            一键配置 SSH 连接
           </button>
           <button class="btn-scan" :disabled="syncingSsh" @click="handleSyncSsh">
             {{ syncingSsh ? '同步中...' : '同步 SSH Config' }}
@@ -1296,7 +1296,7 @@ async function triggerBoardPower(
       <p>当前暂未发现已纳管的开发板</p>
       <div class="empty-actions">
         <button class="btn-sync" @click="openLanScanner">自动搜索本机板卡 (网口 / SSH / USB串口)</button>
-        <button class="btn-oneclick-ssh" @click="openSshOneClickSetup(null)">⚡ 一键配置 SSH 连接</button>
+        <button class="btn-oneclick-ssh" @click="openSshOneClickSetup(null)">一键配置 SSH 连接</button>
         <button class="btn-scan" @click="handleSyncSsh">仅同步 ~/.ssh/config</button>
       </div>
     </div>
@@ -1317,7 +1317,11 @@ async function triggerBoardPower(
           <div class="title-left">
             <span class="board-name">{{ board.name }}</span>
             <span class="board-id">#{{ board.id }}</span>
-            <span class="src-badge" :class="board.discovery_source">
+            <span
+              v-if="board.discovery_source && board.discovery_source !== 'ssh_config'"
+              class="src-badge"
+              :class="board.discovery_source"
+            >
               {{ sourceBadgeText(board.discovery_source) }}
             </span>
           </div>
@@ -1328,10 +1332,10 @@ async function triggerBoardPower(
             <span class="board-status" :class="getStatusClass(board.status)">
               {{
                 {
-                  online: 'ONLINE · 在线',
-                  offline: 'OFFLINE · 离线',
-                  busy: 'LOCKED · 独占中',
-                  error: 'ERROR · 异常',
+                  online: '在线',
+                  offline: '离线',
+                  busy: '独占中',
+                  error: '异常',
                 }[board.status] || board.status
               }}
             </span>
@@ -1358,9 +1362,9 @@ async function triggerBoardPower(
             <span
               v-else-if="board.hw_info?.compiler_status?.has_host_cross"
               class="alias-tag"
-              :title="`板端未装原生 gcc，所有单板/多板压测已自动启用 ${board.hw_info.compiler_status.host_cross_label} 交叉编译兜底；也可点下方「📦 安装GCC」为板端安装原生编译器`"
+              :title="`板端未装原生 gcc，所有单板/多板压测已自动启用 ${board.hw_info.compiler_status.host_cross_label} 交叉编译兜底；也可点下方「安装GCC」为板端安装原生编译器`"
             >
-              ⚡ 宿主机交叉编译兜底
+              交叉编译兜底
             </span>
           </template>
           <template v-else-if="board.conn_type === 'serial'">
@@ -1444,12 +1448,12 @@ async function triggerBoardPower(
             <span v-else class="lock-text free">空闲就绪 · 20s 周期巡检</span>
           </div>
           <span
-            v-if="userStore.isAdmin || activeBookings.has(board.id)"
+            v-if="activeBookings.has(board.id)"
             class="booking-pill ok"
           >
-            {{ userStore.isAdmin && !activeBookings.has(board.id) ? '管理员直连' : '预约生效' }}
+            预约生效
           </span>
-          <router-link v-else to="/calendar" class="booking-pill warn">预约时段 →</router-link>
+          <router-link v-else-if="!userStore.isAdmin" to="/calendar" class="booking-pill warn">预约时段 →</router-link>
         </div>
 
         <!-- 按钮操作栏 -->
@@ -1514,7 +1518,7 @@ async function triggerBoardPower(
               title="远程开关机、断电硬重启、点按实体电源/复位按键及外部开关硬件接口配置"
               @click="togglePowerPanel(board.id)"
             >
-              ⚡ {{ powerPanelBoardId === board.id ? '▾ 远程开关' : '远程开关' }}
+              {{ powerPanelBoardId === board.id ? '▾ 远程开关' : '远程开关' }}
             </button>
           </template>
 
@@ -1543,7 +1547,7 @@ async function triggerBoardPower(
             title="板端未预装原生 gcc（当前压测已由服务器交叉编译自动兜底）；点击可通过 SSH 隧道代理为板端一键安装原生 gcc（即使网线直连无外网也可安装）"
             @click="openInstallGccModal(board)"
           >
-            📦 安装GCC
+            安装GCC
           </button>
 
           <button
@@ -1552,7 +1556,7 @@ async function triggerBoardPower(
             title="一键为该开发板自动配置/更新本机免密 SSH 公钥与 ~/.ssh/config"
             @click="openSshOneClickSetup({ board_id: board.id, name: board.name, host: board.host, port: board.port, username: board.username })"
           >
-            🔑 免密配置
+            免密配置
           </button>
 
           <button
@@ -1594,7 +1598,7 @@ async function triggerBoardPower(
               class="pcp-cfg-btn"
               @click="openPowerConfigModal(board)"
             >
-              ⚙ 配置开关连接口
+              配置开关连接口
             </button>
           </div>
 
@@ -1606,7 +1610,7 @@ async function triggerBoardPower(
               title="通过外部智能插座/USB继电器/GPIO上电开机，或发送 WoL 唤醒包"
               @click="triggerBoardPower(board, 'on')"
             >
-              🟢 远程开机 / 上电
+              远程开机 / 上电
             </button>
 
             <button
@@ -1616,7 +1620,7 @@ async function triggerBoardPower(
               :title="`脉冲短接开发板实体 PWR_BTN / RUN / RESET 按键 (${board.hw_info?.power_control?.pulse_short_ms || 300}ms)，等效人手按一下实体按键`"
               @click="triggerBoardPower(board, 'button_short')"
             >
-              🔘 点按实体开关/复位键
+              点按实体开关/复位键
             </button>
 
             <button
@@ -1626,7 +1630,7 @@ async function triggerBoardPower(
               title="外部断电放电后再重新上电（专治极限压测死机/SSH 卡死；未配硬件开关时回退软重启）"
               @click="triggerBoardPower(board, 'cycle')"
             >
-              🔄 断电硬重启
+              断电硬重启
             </button>
 
             <button
@@ -1637,7 +1641,7 @@ async function triggerBoardPower(
               title="免外设通过 SSH 发送 sync && sudo reboot 安全软重启"
               @click="triggerBoardPower(board, 'soft_reboot')"
             >
-              🔁 SSH 软重启
+              SSH 软重启
             </button>
 
             <button
@@ -1647,7 +1651,7 @@ async function triggerBoardPower(
               title="先行 SSH sync 安全落盘（若在线），再切断外部供电或长按电源键关机"
               @click="triggerBoardPower(board, 'off')"
             >
-              🔴 关机 / 断电
+              关机 / 断电
             </button>
           </div>
 
@@ -1655,7 +1659,7 @@ async function triggerBoardPower(
             v-if="!board.hw_info?.power_control?.has_hardware_switch"
             class="pcp-hint"
           >
-            提示：树莓派等嵌入式板卡无主板 BMC，纯 SSH 关机或死机后无法靠纯软件重新开机；点击右上「⚙ 配置开关连接口」可接入<strong>智能插座 HTTP 接口、15 元 USB 继电器（串接电源或并联实体按键）或辅助板 GPIO</strong>实现随时远程上下电与点按实体键。
+            提示：树莓派等嵌入式板卡无主板 BMC，纯 SSH 关机或死机后无法靠纯软件重新开机；点击右上「配置开关连接口」可接入<strong>智能插座 HTTP 接口、USB 继电器（串接电源或并联实体按键）或辅助板 GPIO</strong>实现随时远程上下电与点按实体键。
           </div>
 
           <div
@@ -1691,7 +1695,7 @@ async function triggerBoardPower(
                   :class="{ active: showManualCmdInput }"
                   @click="showManualCmdInput = !showManualCmdInput"
                 >
-                  {{ showManualCmdInput ? '▾ 收起输入' : '⌨ 手输单条' }}
+                  {{ showManualCmdInput ? '▾ 收起输入' : '$ 手输单条' }}
                 </button>
                 <button
                   v-if="getBoardExecEntries(board.id).length > 0"
@@ -1855,7 +1859,7 @@ async function triggerBoardPower(
                   <i class="te-prompt">$</i> {{ item.cmd }}
                 </span>
                 <span class="te-meta">
-                  <template v-if="item.status === 'running'">⏳ 执行中...</template>
+                  <template v-if="item.status === 'running'">执行中...</template>
                   <template v-else>
                     {{ item.ts }} · {{ item.durationMs }}ms ·
                     <strong :class="item.status === 'ok' ? 'ok' : 'err'">
@@ -1980,7 +1984,7 @@ async function triggerBoardPower(
                     :title="dev.has_local_key ? '使用已有免密密钥直接纳管' : '输一次初始密码，自动生成并注入免密公钥、写入 ~/.ssh/config 并纳管'"
                     @click="handleAdoptDevice(dev)"
                   >
-                    {{ adoptingIp === `${dev.ip}:${dev.port}` ? '自动配置中...' : dev.has_local_key ? '一键纳管' : '⚡ 一键配免密并纳管' }}
+                    {{ adoptingIp === `${dev.ip}:${dev.port}` ? '自动配置中...' : dev.has_local_key ? '一键纳管' : '一键配免密并纳管' }}
                   </button>
                   <button
                     type="button"
@@ -2416,7 +2420,7 @@ async function triggerBoardPower(
         <div class="delete-buttons" style="margin-top: 14px">
           <button class="btn-cancel" @click="powerConfigTarget = null">取消</button>
           <button class="btn-sm btn-maint" :disabled="powerTesting || powerSaving" @click="handleTestPowerInterface">
-            {{ powerTesting ? '测试中...' : '🔍 单次测试连接口' }}
+            {{ powerTesting ? '测试中...' : '单次测试连接口' }}
           </button>
           <button class="btn-primary" :disabled="powerSaving" @click="savePowerConfigOnly(true)">
             {{ powerSaving ? '保存中...' : '保存开关接口配置' }}
@@ -2451,7 +2455,7 @@ async function triggerBoardPower(
     <!-- ===== 一键为开发板安装原生 GCC 编译环境弹窗（内置离线网线直连 SSH 隧道代理） ===== -->
     <div v-if="installGccTarget" class="modal-overlay" @click.self="installGccTarget = null">
       <div class="delete-modal" style="width: 520px; max-width: 94vw">
-        <h3 style="color: var(--rvs-accent, #1b5e4a)">📦 为板卡「{{ installGccTarget.name }}」一键安装原生 GCC</h3>
+        <h3 style="color: var(--rvs-accent, #1b5e4a)">为板卡「{{ installGccTarget.name }}」一键安装原生 GCC</h3>
         <p style="line-height: 1.55">
           说明：当前服务器<strong>已自动启用同架构交叉编译兜底</strong>，无需安装即可直接运行单板与多板压测。
           若希望在开发板本地也装上原生 <code>gcc</code> 与 <code>libc6-dev</code>，可在此一键安装（即使板卡通过网线直连本机无外网，也会自动通过服务器 SSH 隧道代理下载）。
@@ -2567,28 +2571,28 @@ async function triggerBoardPower(
 .form-submit-row { display: flex; justify-content: flex-end; }
 
 /* 板卡矩阵 */
-.board-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
-.board-card { display: flex; flex-direction: column; gap: 10px; transition: border-color 0.2s, box-shadow 0.2s; }
-.locked-me-card { border-color: #27ae60; box-shadow: 0 2px 10px rgba(39, 174, 96, 0.12); }
-.locked-other-card { border-color: #f39c12; background: #fffdf9; }
+.board-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+.board-card { display: flex; flex-direction: column; gap: 9px; transition: border-color 0.15s; }
+.locked-me-card { border-color: var(--rvs-accent); border-left: 3px solid var(--rvs-accent); box-shadow: none; }
+.locked-other-card { border-color: #d97706; border-left: 3px solid #d97706; background: #fffdf9; }
 .offline-card { opacity: 0.88; }
 
 .board-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .title-left { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.board-name { font-size: 16px; font-weight: 700; color: var(--rvs-text-main); }
-.board-id { font-size: 12px; color: #999; }
-.src-badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #f0f2f5; color: #555; }
+.board-name { font-size: 15px; font-weight: 700; color: var(--rvs-text-main); }
+.board-id { font-size: 12px; color: #64748b; font-family: 'Consolas', monospace; }
+.src-badge { font-size: 11px; padding: 1px 6px; border-radius: 2px; background: #f1f5f9; border: 1px solid #cbd5e1; color: #475569; }
 .src-badge.ssh_config { background: var(--rvs-accent-soft, #eaf7f4); color: var(--rvs-accent); font-weight: 600; }
 .src-badge.lan_scan,
 .src-badge.usb_serial { background: #e0f2f1; color: #00695c; font-weight: 600; }
 
 .status-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.hb-time { font-size: 11px; color: #8c959f; }
-.board-status { font-size: 12px; padding: 3px 10px; border-radius: 12px; font-weight: 600; }
-.status-online { background: #d4edda; color: #155724; }
-.status-offline { background: #f8d7da; color: #721c24; }
-.status-busy { background: #fff3cd; color: #856404; }
-.status-error { background: #f8d7da; color: #721c24; }
+.hb-time { font-size: 11px; color: #8c959f; font-family: 'Consolas', monospace; }
+.board-status { font-size: 11.5px; padding: 2px 7px; border-radius: 2px; font-weight: 700; }
+.status-online { background: #dcfce7; color: #166534; }
+.status-offline { background: #fee2e2; color: #991b1b; }
+.status-busy { background: #fef3c7; color: #92400e; }
+.status-error { background: #fee2e2; color: #991b1b; }
 
 .endpoint-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ssh-target { font-family: 'Consolas', monospace; font-size: 12px; background: #f3f5f8; color: #2c3e50; padding: 3px 8px; border-radius: 5px; }
@@ -2614,33 +2618,31 @@ async function triggerBoardPower(
 }
 
 /* 三格实时遥测仪表 */
-.telemetry-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.tele-cell { background: #f9fafb; border: 1px solid #eceff4; border-radius: 7px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
-.tele-label { font-size: 11px; color: #718096; }
-.tele-val { font-size: 14px; font-weight: 700; color: #2d3748; font-family: 'Consolas', monospace; }
-.tele-cell.metric-ok { background: #f2fbf5; border-color: #c6f6d5; }
-.tele-cell.metric-ok .tele-val { color: #1b5e20; }
-.tele-cell.metric-warn { background: #fffaf0; border-color: #fbd38d; }
-.tele-cell.metric-warn .tele-val { color: #c05621; }
-.tele-cell.metric-danger { background: #fff5f5; border-color: #feb2b2; }
-.tele-cell.metric-danger .tele-val { color: #c53030; }
+.telemetry-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; }
+.tele-cell { background: transparent; border-right: 1px solid #e2e8f0; padding: 6px 10px; display: flex; flex-direction: column; gap: 2px; }
+.tele-cell:last-child { border-right: none; }
+.tele-label { font-size: 11px; color: #64748b; }
+.tele-val { font-size: 13.5px; font-weight: 700; color: #1e293b; font-family: 'Consolas', monospace; }
+.tele-cell.metric-ok .tele-val { color: #166534; }
+.tele-cell.metric-warn .tele-val { color: #b45309; }
+.tele-cell.metric-danger .tele-val { color: #b91c1c; }
 
 /* 独占锁与静默状态横幅 */
-.guard-strip { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; background: #f6f8fa; font-size: 12px; }
-.guard-strip.locked { background: #fff8eb; border: 1px solid #ffe0b2; }
-.guard-strip.halted { background: #fdf2f2; border: 1px solid #fbd5d5; }
-.lock-text.me { color: #1b5e20; font-weight: 600; }
-.lock-text.other { color: #e65100; font-weight: 600; }
+.guard-strip { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; font-size: 12px; }
+.guard-strip.locked { padding: 4px 8px; border-radius: 2px; background: #fffbeb; border-left: 2px solid #d97706; }
+.guard-strip.halted { padding: 4px 8px; border-radius: 2px; background: #fef2f2; border-left: 2px solid #dc2626; }
+.lock-text.me { color: #166534; font-weight: 600; }
+.lock-text.other { color: #b45309; font-weight: 600; }
 .lock-text.halted { color: #b91c1c; font-weight: 600; }
-.lock-text.paused { color: #7f8c8d; }
-.lock-text.free { color: #57606a; }
-.booking-pill { font-size: 11px; padding: 2px 8px; border-radius: 10px; white-space: nowrap; text-decoration: none; }
-.booking-pill.ok { background: #d4edda; color: #155724; }
-.booking-pill.warn { background: #fff3cd; color: #856404; }
+.lock-text.paused { color: #64748b; }
+.lock-text.free { color: #64748b; }
+.booking-pill { font-size: 11px; padding: 1px 6px; border-radius: 2px; white-space: nowrap; text-decoration: none; }
+.booking-pill.ok { background: #dcfce7; color: #166534; }
+.booking-pill.warn { background: #fef3c7; color: #92400e; }
 
 /* 操作栏 */
-.board-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-top: 2px; }
-.btn-sm { background: #f3f4f6; border: 1px solid #dcdfe6; padding: 5px 10px; border-radius: 5px; font-size: 12px; cursor: pointer; color: #333; }
+.board-actions { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; padding-top: 2px; }
+.btn-sm { background: #f8fafc; border: 1px solid #cbd5e1; padding: 4px 9px; border-radius: 3px; font-size: 12px; cursor: pointer; color: #334155; }
 .btn-sm:hover:not(:disabled) { background: #e6e8eb; }
 .btn-sm:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-lock { background: #eef6ff; color: #1565c0; border-color: #90caf9; font-weight: 600; }
@@ -2858,7 +2860,7 @@ async function triggerBoardPower(
 
 /* 扫描弹窗 */
 .modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; justify-content: center; align-items: center; z-index: 300; }
-.scan-modal { background: #fff; padding: 24px; border-radius: 12px; width: 760px; max-width: 94vw; max-height: 82vh; overflow-y: auto; box-shadow: 0 10px 36px rgba(0, 0, 0, 0.22); }
+.scan-modal { background: #fff; padding: 20px 22px; border-radius: 4px; border: 1px solid #94a3b8; width: 760px; max-width: 94vw; max-height: 82vh; overflow-y: auto; box-shadow: none; }
 .scan-head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16px; gap: 12px; }
 .scan-head h3 { margin-bottom: 4px; }
 .scan-head p { font-size: 12px; color: #666; }
@@ -2949,7 +2951,7 @@ async function triggerBoardPower(
   margin-bottom: 8px;
 }
 
-.delete-modal { background: #fff; padding: 26px; border-radius: 12px; width: 420px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2); }
+.delete-modal { background: #fff; padding: 22px 24px; border-radius: 4px; border: 1px solid #94a3b8; width: 420px; box-shadow: none; }
 .delete-modal h3 { margin-bottom: 10px; color: #c0392b; }
 .delete-modal p { margin-bottom: 8px; font-size: 13px; color: #555; }
 .delete-input { width: 100%; padding: 9px 12px; border: 1px solid #ddd; border-radius: 6px; font-size: 14px; margin: 8px 0; }

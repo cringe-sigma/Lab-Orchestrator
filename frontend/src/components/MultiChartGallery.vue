@@ -4601,7 +4601,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
           :title="isGalleryChartPinned(activeChart) ? '取消固定对照' : '固定当前图到下方并排对照'"
           @click="togglePinGalleryChart(activeChart)"
         >
-          📌
+          {{ isGalleryChartPinned(activeChart) ? '已钉' : '钉住' }}
         </button>
         <button type="button" class="rcb-chip" :disabled="!effectiveRows.length" title="导出矢量 SVG" @click="exportCurrentChart('svg')">
           SVG
@@ -5342,7 +5342,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
           title="双击画布或点击重置 1:1 视图"
           @click.stop="resetCanvasZoom"
         >
-          🔍 已放大 · ↺ 重置
+          已框选放大 · ↺ 重置
         </button>
 
         <!-- 1. 簇状柱形 + [Min, HWM] 区间须线大图 -->
@@ -6545,7 +6545,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
         class="mcg-pinned-tray"
       >
         <div class="mpt-head">
-          <strong>📌 已固定对照图表 ({{ pinnedGalleryCharts.filter((k) => k !== activeChart).length }})</strong>
+          <strong>已固定对照图表 ({{ pinnedGalleryCharts.filter((k) => k !== activeChart).length }})</strong>
           <button type="button" class="btn-zoom" @click="pinnedGalleryCharts = []">清空固定</button>
         </div>
         <div class="quad-grid">
@@ -6555,7 +6555,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
             class="quad-card"
           >
             <div class="qc-head">
-              <strong>📌 {{ chartGroups.flatMap((g) => g.items).find((it) => it.key === pk)?.label || pk }}</strong>
+              <strong>{{ chartGroups.flatMap((g) => g.items).find((it) => it.key === pk)?.label || pk }}</strong>
               <div style="display: inline-flex; gap: 6px">
                 <button type="button" class="btn-zoom" @click="activeChart = pk">设为主图</button>
                 <button type="button" class="btn-zoom" @click="togglePinGalleryChart(pk)">✕ 取消</button>

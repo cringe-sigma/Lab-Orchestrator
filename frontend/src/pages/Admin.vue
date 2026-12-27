@@ -405,7 +405,7 @@ async function reviewRequest(reqId: number, action: string) {
 .btn-perm { background: #e3f2fd; color: #1565c0; border: 1px solid #90caf9; margin-right: 4px; }
 
 .modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); display: flex; justify-content: center; align-items: center; z-index: 300; }
-.perm-modal { background: #fff; border-radius: 12px; width: 800px; max-height: 80vh; overflow-y: auto; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2); }
+.perm-modal { background: #fff; border-radius: 4px; border: 1px solid #94a3b8; width: 800px; max-height: 80vh; overflow-y: auto; box-shadow: none; }
 .modal-header { display: flex; align-items: center; gap: 16px; padding: 20px; border-bottom: 1px solid #eee; position: sticky; top: 0; background: #fff; z-index: 1; }
 .modal-header h3 { flex: 1; }
 .close-btn { background: none; border: none; font-size: 20px; cursor: pointer; color: #888; }

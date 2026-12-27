@@ -624,9 +624,8 @@ function downloadDrilledCsv() {
 
 <template>
   <div class="mca-root">
-    <div class="mca-top-card">
-      <!-- Rapita RVS 单行紧凑归因工具与核心指标条（消除四大段说明卡片与多排标题） -->
-      <div class="mca-rvs-bar">
+    <!-- Rapita RVS 单行紧凑对比控制条（取消外层框套框） -->
+    <div class="mca-rvs-bar">
         <div class="mrb-tabs">
           <div
             v-for="tab in [
@@ -653,7 +652,7 @@ function downloadDrilledCsv() {
               :title="isPinned(tab.key) ? '取消固定' : '固定到同屏对照'"
               @click.stop="togglePin(tab.key)"
             >
-              {{ isPinned(tab.key) ? '📌' : '⊕' }}
+              {{ isPinned(tab.key) ? '已钉' : '⊕' }}
             </button>
           </div>
           <button v-if="pinnedLayers.length" type="button" class="mlb-clear" @click="pinnedLayers = []">
@@ -788,12 +787,11 @@ function downloadDrilledCsv() {
             </svg>
           </div>
 
-          <!-- 右：各类施压测试致慢对比（严格标注为测试负载名称，绝不虚构物理通道占用率或跨测试压力百分比） -->
+          <!-- 右：各类施压测试致慢对比（测试负载名称分组，特殊状态才贴标签） -->
           <div class="mca-panel">
             <div class="mp-head">
-              <strong>各类施压测试致慢对比</strong>
+              <strong title="此处名称仅代表施压测试负载类型，非物理硬件通道实际占用率">各类施压测试致慢对比</strong>
               <div class="mp-head-right">
-                <span class="mp-sub">注：标签仅代表测试负载名，非物理通道实际占用率</span>
                 <select v-model="rankSortBy" class="mp-sel-xs" title="排序口径">
                   <option value="hwm">按峰值 HWM×</option>
                   <option value="geo">按几何均值×</option>
@@ -812,10 +810,11 @@ function downloadDrilledCsv() {
                   <div class="chr-title">
                     <i class="chr-dot" :style="{ background: ch.color }" />
                     <strong>{{ ch.label }}</strong>
-                    <span class="chr-cnt">N={{ ch.count }} · {{ ch.coresSetLabel }}</span>
+                    <span class="chr-cnt">{{ ch.count }}组 · {{ ch.coresSetLabel }}</span>
+                    <span v-if="ch.pmuCount > 0" class="chr-share pmu">perf ×{{ ch.pmuCount }}</span>
                   </div>
                   <div class="chr-metrics mono">
-                    <span>几何均值 {{ ch.geoIf.toFixed(2) }}×</span>
+                    <span>均值 {{ ch.geoIf.toFixed(2) }}×</span>
                     <strong class="danger">峰值 {{ ch.maxHwmIf.toFixed(2) }}× (+{{ ch.worstNetMs.toFixed(2) }}ms)</strong>
                   </div>
                 </div>
@@ -836,12 +835,9 @@ function downloadDrilledCsv() {
                     }"
                   />
                 </div>
-                <div class="chr-hw">
-                  <span v-if="ch.worstRow">
-                    峰值来源：{{ ch.worstRow.program_name }} · {{ ch.worstRow.active_cores }}C · 总工作集 {{ ch.worstRow.total_ws_kb }}KiB ({{ (ch.worstRow.total_ws_kb / Math.max(128, ch.worstRow.board_llc_kb || 1024)).toFixed(1) }}×LLC)
-                  </span>
-                  <span class="chr-share" :class="{ pmu: ch.pmuCount > 0 }">
-                    {{ ch.pmuCount > 0 ? `✓ 含 ${ch.pmuCount} 条 perf 计数` : '仅耗时观测 (未测 PMU)' }}
+                <div v-if="ch.worstRow" class="chr-hw">
+                  <span>
+                    {{ ch.worstRow.program_name }} · {{ ch.worstRow.active_cores }}C · {{ ch.worstRow.total_ws_kb }}KiB ({{ (ch.worstRow.total_ws_kb / Math.max(128, ch.worstRow.board_llc_kb || 1024)).toFixed(1) }}×LLC)
                   </span>
                 </div>
               </div>
@@ -1019,12 +1015,12 @@ function downloadDrilledCsv() {
         <div v-if="drillFilter" class="mca-drill-card">
           <div class="mdc-head">
             <div>
-              <strong>🔍 测试分组下钻明细：{{ drillFilter.label }}</strong>
-              <span class="mdc-cnt">匹配 {{ drilledRows.length }} 条实测记录</span>
+              <strong>下钻明细：{{ drillFilter.label }}</strong>
+              <span class="mdc-cnt">{{ drilledRows.length }} 条</span>
             </div>
             <div class="mdc-actions">
               <button type="button" class="mca-xs-btn primary" @click="downloadDrilledCsv">
-                📥 一键提取此子集 CSV ({{ drilledRows.length }}条)
+                导出此子集 CSV ({{ drilledRows.length }}条)
               </button>
               <button
                 type="button"
@@ -1070,14 +1066,12 @@ function downloadDrilledCsv() {
           </div>
         </div>
       </template>
-    </div>
   </div>
 </template>
 
 <style scoped>
-.mca-root { display: flex; flex-direction: column; gap: 10px; }
-.mca-top-card { background: #fbfcfd; border: 1px solid #cfd6e0; border-top: 2px solid var(--rvs-accent, #1e6f5c); border-radius: 3px; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
-.mca-rvs-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 7px; background: #e9eff5; border: 1px solid #c6d1de; border-radius: 3px; min-height: 34px; }
+.mca-root { display: flex; flex-direction: column; gap: 14px; }
+.mca-rvs-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 5px 8px; background: #eef2f6; border: 1px solid #cbd5e1; border-radius: 3px; min-height: 34px; }
 .mrb-tabs { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .mrb-prog { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; color: #334155; background: #fff; border: 1px solid #cbd5e1; border-radius: 3px; padding: 1px 5px; }
 .mrb-prog select { border: none; background: transparent; font-size: 11.2px; font-weight: 700; color: #0f172a; cursor: pointer; }
@@ -1123,17 +1117,18 @@ function downloadDrilledCsv() {
 .mlb-pin.on { background: #fef3c7; color: #92400e; }
 .mlb-clear { margin-left: auto; background: none; border: 1px dashed #94a3b8; color: #475569; font-size: 11px; padding: 2px 8px; border-radius: 3px; cursor: pointer; }
 
-.mca-split-two { display: grid; grid-template-columns: 1fr 1.12fr; gap: 10px; align-items: stretch; }
+.mca-split-two { display: grid; grid-template-columns: 0.85fr 1.28fr; gap: 16px; align-items: start; }
 @media (max-width: 1100px) { .mca-split-two { grid-template-columns: 1fr; } }
-.mca-panel { background: #ffffff; border: 1px solid #d5dde7; border-radius: 4px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.mca-panel { background: #ffffff; border: 1px solid #d5dde7; border-top: 2px solid var(--rvs-accent, #1e6f5c); border-radius: 3px; padding: 10px 13px; display: flex; flex-direction: column; gap: 8px; }
 .mp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding-bottom: 6px; border-bottom: 1px solid #e2e8f0; }
 .mp-head strong { font-size: 13px; color: #0f172a; }
 .mp-sub { font-size: 11px; color: #64748b; }
 .mca-svg { width: 100%; height: auto; display: block; }
 
-.ch-rank-list { display: flex; flex-direction: column; gap: 7px; }
-.chr-row { padding: 7px 9px; border: 1px solid #e2e8f0; border-radius: 4px; background: #fafbfc; cursor: pointer; transition: border-color 0.14s, background 0.14s; }
-.chr-row:hover, .chr-row.active { border-color: var(--rvs-accent, #1e6f5c); background: #f2faf6; }
+.ch-rank-list { display: flex; flex-direction: column; }
+.chr-row { padding: 8px 4px; border-bottom: 1px solid #e5eaf0; background: transparent; cursor: pointer; }
+.chr-row:last-child { border-bottom: none; }
+.chr-row:hover, .chr-row.active { background: #f2faf6; padding-left: 7px; padding-right: 7px; }
 .chr-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
 .chr-title { display: inline-flex; align-items: center; gap: 6px; }
 .chr-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
@@ -1153,12 +1148,13 @@ function downloadDrilledCsv() {
 .csc-empty { font-size: 11.5px; color: #94a3b8; padding: 4px 0; }
 
 .pcore-box { display: flex; flex-direction: column; gap: 8px; }
-.pcb-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.8px; color: #1e293b; background: #f8fafc; padding: 6px 9px; border-radius: 4px; border: 1px solid #e2e8f0; }
+.pcb-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.8px; color: #1e293b; padding-bottom: 7px; border-bottom: 1px solid #e5eaf0; }
 .pcb-btns { display: inline-flex; gap: 5px; }
-.pcb-stack-bar { display: flex; height: 18px; border-radius: 3px; overflow: hidden; font-size: 10.5px; font-weight: 700; color: #fff; font-family: Consolas, monospace; }
+.pcb-stack-bar { display: flex; height: 18px; border-radius: 2px; overflow: hidden; font-size: 10.5px; font-weight: 700; color: #fff; font-family: Consolas, monospace; }
 .pcb-seg { display: flex; align-items: center; justify-content: center; white-space: nowrap; overflow: hidden; border-right: 1px solid rgba(255,255,255,0.5); }
-.pcb-core-list { display: flex; flex-direction: column; gap: 6px; }
-.pcb-core-item { border: 1px solid #e2e8f0; border-radius: 4px; padding: 6px 9px; background: #fbfdff; }
+.pcb-core-list { display: flex; flex-direction: column; }
+.pcb-core-item { border-bottom: 1px solid #e5eaf0; padding: 7px 2px; background: transparent; }
+.pcb-core-item:last-child { border-bottom: none; }
 .pci-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 11.8px; }
 .pci-cid { background: #1e293b; color: #fff; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 3px; font-family: Consolas, monospace; }
 .pci-top code { font-size: 11px; color: #475569; background: #f1f5f9; padding: 1px 5px; border-radius: 3px; }

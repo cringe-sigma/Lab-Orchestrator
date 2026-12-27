@@ -536,7 +536,7 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
             title="在下方固定或收起缓存冲突位置与复用龄引用表"
             @click="pinCrTable = !pinCrTable"
           >
-            {{ pinCrTable ? '📌 已固定引用表' : '⊕ 固定引用表' }}
+            {{ pinCrTable ? '已固定引用表' : '+ 固定引用表' }}
           </button>
         </div>
       </div>
@@ -911,7 +911,7 @@ function isBlockDimmed(blk: CfgBasicBlock): boolean {
     <!-- 视图二：争用域序列 C_s 与访存引用 r^k = (ω^k, δ^k, age^k) 构造表（支持独立查看或固定在下方对照） -->
     <div v-if="viewTab === 'cr_timeline' || pinCrTable" class="pcfg-cr-panel" :style="pinCrTable && viewTab !== 'cr_timeline' ? 'margin-top: 10px; border-top: 2px solid var(--rvs-accent)' : ''">
       <div v-if="pinCrTable && viewTab !== 'cr_timeline'" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 11.5px; color: #1e293b">
-        <strong>📌 缓存冲突引用与驱逐阈值对照表</strong>
+        <strong>缓存冲突引用与驱逐阈值对照表</strong>
         <button type="button" class="pcfg-pin-btn" @click="pinCrTable = false">✕ 取消固定</button>
       </div>
       <div class="cr-seq-row">

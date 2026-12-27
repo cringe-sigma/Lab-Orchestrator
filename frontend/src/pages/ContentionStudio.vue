@@ -588,7 +588,7 @@ const synthPreviewWsGroups = computed(() => {
       label:
         a.sourceKind === 'SCHEME'
           ? `${a.workingSetKb} KiB (已存方案: ${a.configLabel.slice(0, 12)})`
-          : `${a.workingSetKb} KiB (🔥实测 ${a.wcetSlowdown}× · ${a.sourceBadge})`,
+          : `${a.workingSetKb} KiB (实测 ${a.wcetSlowdown}× · ${a.sourceBadge})`,
     }))
 
   // 2) 用户自定义离散取值与自定义范围生成序列
@@ -668,7 +668,7 @@ const synthPreviewStrideGroups = computed(() => {
       label:
         a.sourceKind === 'SCHEME'
           ? `${a.strideBytes} B (已存方案: ${a.configLabel.slice(0, 12)})`
-          : `${a.strideBytes} B (🔥实测 ${a.wcetSlowdown}× · ${a.sourceBadge})`,
+          : `${a.strideBytes} B (实测 ${a.wcetSlowdown}× · ${a.sourceBadge})`,
     }))
 
   // 2) 用户自定义离散步长与自定义范围序列
@@ -750,7 +750,7 @@ const synthPreviewModeList = computed(() => {
     const rawLbl = hit ? hit.label.replace(/^★\s*/, '') : item.fallback
     return {
       value: item.value,
-      label: `${isRec ? '★ ' : ''}${rawLbl}${peak ? ` [🔥实测峰值 ${peak}×]` : ''}`,
+      label: `${isRec ? '★ ' : ''}${rawLbl}${peak ? ` [实测峰值 ${peak}×]` : ''}`,
     }
   })
 })
@@ -764,7 +764,7 @@ const synthPreviewDutyGroups = computed(() => {
   }
   const gMeasured = Array.from(measuredMap.values())
     .sort((a, b) => b.wcetSlowdown - a.wcetSlowdown)
-    .map((a) => ({ d: a.dutyPct, label: `${a.dutyPct}% (🔥实测 ${a.wcetSlowdown}×)` }))
+    .map((a) => ({ d: a.dutyPct, label: `${a.dutyPct}% (实测 ${a.wcetSlowdown}×)` }))
 
   const gCustomDiscrete = getAxisCustomDiscrete('duty').map((d) => ({ d, label: `★ ${d}% (自定义取值)` }))
   const gCustomRange = getAxisCustomRangeSeq('duty').map((d) => ({ d, label: `${d}% (自定义范围)` }))
@@ -5430,110 +5430,6 @@ async function removeRun(runItem: ContentionRunData) {
   }
 }
 
-// 一键载入树莓派 4 Cortex-A72 (1800MHz, LLC=1024KiB) 实测教学演示数据集（免硬件也可展示完整可视化效果）
-function loadPi4ShowcaseDemo() {
-  const mkDemo = (
-    id: number,
-    name: string,
-    soloBase: number,
-    ovh: number,
-    netBase: number,
-    jitters: number[],
-  ): ContentionRunData => {
-    const rds = jitters.map((j, idx) => {
-      const solo = Number((soloBase + j * 0.12).toFixed(3))
-      const corun = Number((solo + ovh + netBase + j).toFixed(3))
-      const net = Number(Math.max(0, corun - ovh - solo).toFixed(3))
-      return {
-        round: idx + 1,
-        solo_ms: solo,
-        idle_bg_ms: Number((solo + ovh).toFixed(3)),
-        overhead_ms: ovh,
-        corun_ms: corun,
-        net_delay_ms: net,
-        slowdown: Number((corun / solo).toFixed(3)),
-        temp_c: Number((46.2 + idx * 0.4).toFixed(1)),
-      }
-    })
-    const corunMean = Number((soloBase + ovh + netBase).toFixed(3))
-    return {
-      id,
-      user_id: 0,
-      board_id: selectedBoardId.value || 1,
-      name,
-      status: 'completed',
-      is_demo: true,
-      config: {},
-      generated_code: '',
-      log: '[教学演示数据] 采集自 Raspberry Pi 4B (4× Cortex-A72 @ 1800MHz, C_LLC=1024KiB, governor=performance)',
-      error_reason: '',
-      created_at: new Date().toISOString(),
-      completed_at: new Date().toISOString(),
-      metrics: {
-        phase: '教学演示数据集（点击「🚀 植入开发板并实测」可在真实板卡运行）',
-        rounds: rds,
-        summary: {
-          total_rounds: rds.length,
-          trimmed_rounds: rds.length,
-          dropped_round_numbers: [],
-          solo_mean_ms: soloBase,
-          overhead_mean_ms: ovh,
-          corun_mean_ms: corunMean,
-          net_delay_mean_ms: netBase,
-          net_delay_std_ms: 0.19,
-          slowdown_ratio: Number((corunMean / soloBase).toFixed(3)),
-          net_delay_pct: Number(((netBase / soloBase) * 100).toFixed(2)),
-          t_stat: 28.4,
-          p_value: 0.00012,
-          significant_3pct: true,
-          max_temp_c: 49.4,
-          thermal_safe: true,
-          slow_and_steady: {
-            sample_n: rds.length,
-            solo_p50_ms: soloBase,
-            solo_p95_ms: Number((soloBase + 0.06).toFixed(3)),
-            corun_p50_ms: corunMean,
-            corun_p90_ms: Number((corunMean + 0.25).toFixed(3)),
-            corun_p95_ms: Number((corunMean + 0.42).toFixed(3)),
-            corun_p99_ms: Number((corunMean + 0.51).toFixed(3)),
-            corun_max_ms: Number((corunMean + 0.54).toFixed(3)),
-            corun_iqr_ms: 0.16,
-            cv_pct: 1.24,
-            slowdown_p50: Number((corunMean / soloBase).toFixed(3)),
-            slowdown_p90: Number(((corunMean + 0.25) / soloBase).toFixed(3)),
-            slowdown_p95: Number(((corunMean + 0.42) / soloBase).toFixed(3)),
-            slowdown_p99: Number(((corunMean + 0.51) / soloBase).toFixed(3)),
-            slowdown_max: Number(((corunMean + 0.54) / soloBase).toFixed(3)),
-            median_ci95: [
-              Number(((corunMean - 0.18) / soloBase).toFixed(3)),
-              Number(((corunMean + 0.19) / soloBase).toFixed(3)),
-            ],
-            p95_ci95: [
-              Number(((corunMean + 0.15) / soloBase).toFixed(3)),
-              Number(((corunMean + 0.52) / soloBase).toFixed(3)),
-            ],
-            median_ci_var_pct: 0.95,
-            p95_ci_var_pct: 1.52,
-            is_steady_ci_5pct: true,
-            wilcoxon_p: 0.00781,
-            solo_ecdf: [],
-            corun_ecdf: [],
-          },
-        },
-      },
-    }
-  }
-
-  demoRuns.value = [
-    mkDemo(-101, '[参考样本] 三核异构混合干扰 (缓存+跨行+TLB)', 11.73, 0.14, 7.62, [0.05, -0.48, 0.08, -0.04, 0.11, -0.02, 0.54, 0.03]),
-    mkDemo(-102, '[参考样本] 三核共享缓存连续写入 (3×1024KiB)', 11.73, 0.14, 6.18, [0.04, -0.39, 0.09, -0.06, 0.02, 0.05, 0.44, -0.01]),
-    mkDemo(-103, '[参考样本] 双核未饱和对照 (半缓存+主存只读)', 11.73, 0.11, 3.45, [0.02, -0.26, 0.06, -0.03, 0.04, 0.01, 0.31, -0.02]),
-    mkDemo(-104, '[参考样本] 单核轻量缓存写入 (512KiB)', 11.73, 0.07, 1.52, [0.01, -0.18, 0.04, -0.02, 0.03, -0.01, 0.21, 0.02]),
-  ]
-  selectedRun.value = demoRuns.value[0]
-  overlayRunIds.value = demoRuns.value.slice(0, 3).map((r) => r.id)
-}
-
 function handleApplyTunedConfig(payload: { interferers: CoreInterfererSpec[]; label: string }) {
   const defaultSnippet = `/* buf: 该核独占缓冲区, len: 字节数, sink: 防优化累加器 */
 for (size_t i = 0; i < len; i += 64) {
@@ -6261,14 +6157,9 @@ function handleDirectoryAction(actionId: string) {
   } else if (actionId === 'open_proto_view') {
     manualStep.value = 7
     stageView.value = 'env_proto'
-  } else if (actionId === 'load_demo_run') {
-    loadPi4ShowcaseDemo()
-    stageView.value = 'timing'
-    manualStep.value = 7
   } else if (actionId === 'launch_now') {
     launchOnBoard()
   } else if (actionId === 'open_timing_cdf') {
-    if (allDisplayRuns.value.length === 0) loadPi4ShowcaseDemo()
     stageView.value = 'timing'
     splitInspectorTab.value = 'ecdf_overlay'
   } else if (actionId === 'open_charts_view') {
@@ -6383,8 +6274,7 @@ function exportSelectedCsv() {
           :class="{ active: stageView === 'env_proto' && hubNode === 'schemes' }"
           @click="selectPathNode('schemes')"
         >
-          <span>快捷方案</span>
-          <small class="dpt-opt-tag">可选</small>
+          <span>方案模板</span>
         </button>
         <button
           type="button"
@@ -6607,7 +6497,6 @@ function exportSelectedCsv() {
           @jump-view="(v) => { if (v === 'timing') selectPathNode('timing'); else if (v === 'code_cfg') openCodeStageForCore(inspectedCoreId); else switchStageView(v) }"
           @jump-tab="(t) => (studioTab = t)"
           @enqueue-batch="enqueueCurrentConfigToBatch"
-          @load-demo="loadPi4ShowcaseDemo(); selectPathNode('timing')"
           @launch-run="launchOnBoard"
         />
 
@@ -6630,8 +6519,8 @@ function exportSelectedCsv() {
           </div>
 
           <div v-if="!selectedRun && allDisplayRuns.length === 0" class="sl-empty-stage">
-            <p>左侧已就绪 {{ boardCores }} 个 CPU 核心负载部署，点击右上角 <strong>「▶ 下发实测」</strong> 获取实板时序，或先载入</p>
-            <button type="button" class="sl-link-btn" @click="loadPi4ShowcaseDemo">标准实测样本数据</button>
+            <p>当前开发板还没有单次配对实测记录 — 回到实验台点击 <strong>「▶ 开始实板测试」</strong> 即可获取第一组真实计时数据</p>
+            <button type="button" class="sl-link-btn" @click="selectPathNode('rig')">← 返回实验台开始测试</button>
           </div>
 
           <template v-else>
@@ -6858,7 +6747,7 @@ function exportSelectedCsv() {
                     title="打开包含折线图、饼图、小提琴图、热力图、热点图及 19 类图示的完整分析台，并自由挑选/添加对比数据"
                     @click="router.push({ path: '/contention', query: { tab: 'workbook', wb: 'charts' } })"
                   >
-                    📊 更多图示与自定义选数据 →
+                    更多图示与自定义选数据 →
                   </button>
                   <button
                     type="button"
@@ -7264,7 +7153,7 @@ function exportSelectedCsv() {
               <!-- 该程序在当前开发板上测得的最坏干扰锚点联动（一键跳至原语库查看触发最坏减速的干扰代码） -->
               <div v-if="activeProgMeasuredWorst" class="clp-worst-link-strip">
                 <span>
-                  🔥 <strong>{{ activeProgMeasuredWorst.sourceBadge }}最坏干扰参数</strong>：最大减速
+                  <strong>{{ activeProgMeasuredWorst.sourceBadge }}最坏干扰参数</strong>：最大减速
                   <code>{{ activeProgMeasuredWorst.wcetSlowdown }}×</code>
                   <template v-if="activeProgMeasuredWorst.hwmMs > 0">
                     (T<sub>max</sub>={{ activeProgMeasuredWorst.hwmMs }}ms · 净增 +{{ activeProgMeasuredWorst.netPct }}%)
@@ -7343,7 +7232,7 @@ function exportSelectedCsv() {
                     title="自定义每个参数的取值范围 [Min~Max, 步进/等比/均分]、添加任意离散取值，或隐藏内置写死档位"
                     @click="showSynthCustomDrawer = !showSynthCustomDrawer"
                   >
-                    ⚙ 自定义范围/取值<template v-if="activeCustomRuleCount > 0"> ({{ activeCustomRuleCount }})</template>
+                    自定义范围/取值<template v-if="activeCustomRuleCount > 0"> ({{ activeCustomRuleCount }})</template>
                   </button>
                   <button
                     v-if="synthPreviewIsModified"
@@ -7376,7 +7265,7 @@ function exportSelectedCsv() {
                   :title="primWorstAnchor.detailTip"
                   @click="applyMeasuredAnchorToPreview(primWorstAnchor)"
                 >
-                  🔥 当前原语最坏实测 ({{ primWorstAnchor.wcetSlowdown }}× · {{ primWorstAnchor.workingSetKb }}K/+{{ primWorstAnchor.strideBytes }}B)
+                  当前原语最坏实测 ({{ primWorstAnchor.wcetSlowdown }}× · {{ primWorstAnchor.workingSetKb }}K/+{{ primWorstAnchor.strideBytes }}B)
                 </button>
 
                 <button
@@ -7386,7 +7275,7 @@ function exportSelectedCsv() {
                   :title="primHighJitterAnchor.detailTip"
                   @click="applyMeasuredAnchorToPreview(primHighJitterAnchor)"
                 >
-                  📊 高抖动拐点 (CV {{ primHighJitterAnchor.cvPct }}% · {{ primHighJitterAnchor.workingSetKb }}K/+{{ primHighJitterAnchor.strideBytes }}B)
+                  高抖动拐点 (CV {{ primHighJitterAnchor.cvPct }}% · {{ primHighJitterAnchor.workingSetKb }}K/+{{ primHighJitterAnchor.strideBytes }}B)
                 </button>
 
                 <button
@@ -7396,7 +7285,7 @@ function exportSelectedCsv() {
                   :title="primMildBaselineAnchor.detailTip"
                   @click="applyMeasuredAnchorToPreview(primMildBaselineAnchor)"
                 >
-                  🟢 最低干扰对照 ({{ primMildBaselineAnchor.wcetSlowdown }}× · {{ primMildBaselineAnchor.workingSetKb }}K/+{{ primMildBaselineAnchor.strideBytes }}B)
+                  最低干扰对照 ({{ primMildBaselineAnchor.wcetSlowdown }}× · {{ primMildBaselineAnchor.workingSetKb }}K/+{{ primMildBaselineAnchor.strideBytes }}B)
                 </button>
 
                 <select
@@ -7407,7 +7296,7 @@ function exportSelectedCsv() {
                   <option value="">
                     从实测最坏干扰 / 方案库 / 自定义快照载入 ({{ allMeasuredAnchors.length + primCustomSpace.snapshots.length }} 项)...
                   </option>
-                  <optgroup v-if="primMeasuredAnchors.filter((x) => x.sourceKind !== 'SCHEME').length" label="🔥 当前原语 · 实测干扰记录 (按最坏减速降序)">
+                  <optgroup v-if="primMeasuredAnchors.filter((x) => x.sourceKind !== 'SCHEME').length" label="当前原语 · 实测干扰记录 (按最坏减速降序)">
                     <option
                       v-for="ma in primMeasuredAnchors.filter((x) => x.sourceKind !== 'SCHEME').slice(0, 12)"
                       :key="ma.uid"
@@ -7416,7 +7305,7 @@ function exportSelectedCsv() {
                       [{{ ma.sourceBadge }} {{ ma.wcetSlowdown }}×] {{ ma.workingSetKb }}KiB / +{{ ma.strideBytes }}B / {{ ma.accessMode }} / {{ ma.dutyPct }}% ({{ ma.victimName }})
                     </option>
                   </optgroup>
-                  <optgroup v-if="globalWorstMeasuredAnchors.length" label="⚡ 全库跨原语 · 实测最坏干扰 Top-8 (自动切换对应原语)">
+                  <optgroup v-if="globalWorstMeasuredAnchors.length" label="全库跨原语 · 实测最坏干扰 Top-8">
                     <option
                       v-for="(ga, gi) in globalWorstMeasuredAnchors"
                       :key="'g-' + ga.uid"
@@ -7430,7 +7319,7 @@ function exportSelectedCsv() {
                       ★ {{ sn.label }} ({{ sn.wsKb }}K / +{{ sn.strideB }}B / {{ sn.mode }} / {{ sn.dutyPct }}%)
                     </option>
                   </optgroup>
-                  <optgroup v-if="allMeasuredAnchors.filter((x) => x.sourceKind === 'SCHEME').length" label="📁 已保存自定义测试方案">
+                  <optgroup v-if="allMeasuredAnchors.filter((x) => x.sourceKind === 'SCHEME').length" label="已保存自定义测试方案">
                     <option
                       v-for="sc in allMeasuredAnchors.filter((x) => x.sourceKind === 'SCHEME')"
                       :key="sc.uid"
@@ -7615,13 +7504,13 @@ function exportSelectedCsv() {
                       <optgroup v-if="synthPreviewWsGroups.customOpt.length" label="当前手输值">
                         <option v-for="o in synthPreviewWsGroups.customOpt" :key="'cws-' + o.kb" :value="o.kb">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup v-if="synthPreviewWsGroups.gMeasured.length" label="🔥 实板测量的最坏/历史工作集">
+                      <optgroup v-if="synthPreviewWsGroups.gMeasured.length" label="实板测量的最坏/历史工作集">
                         <option v-for="o in synthPreviewWsGroups.gMeasured" :key="'mws-' + o.kb" :value="o.kb">{{ o.label }}</option>
                       </optgroup>
                       <optgroup v-if="synthPreviewWsGroups.gCustomDiscrete.length" label="★ 我的自定义取值">
                         <option v-for="o in synthPreviewWsGroups.gCustomDiscrete" :key="'dws-' + o.kb" :value="o.kb">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup v-if="synthPreviewWsGroups.gCustomRange.length" :label="`📐 自定义范围序列 (${primCustomSpace.axes.ws.min}~${primCustomSpace.axes.ws.max} KiB)`">
+                      <optgroup v-if="synthPreviewWsGroups.gCustomRange.length" :label="`自定义范围序列 (${primCustomSpace.axes.ws.min}~${primCustomSpace.axes.ws.max} KiB)`">
                         <option v-for="o in synthPreviewWsGroups.gCustomRange" :key="'rws-' + o.kb" :value="o.kb">{{ o.label }}</option>
                       </optgroup>
                       <optgroup v-if="synthPreviewWsGroups.g1.length" label="L1 / L2 私有缓存内小工作集">
@@ -7677,13 +7566,13 @@ function exportSelectedCsv() {
                       <optgroup v-if="synthPreviewStrideGroups.customOpt.length" label="当前手输步长">
                         <option v-for="o in synthPreviewStrideGroups.customOpt" :key="'cst-' + o.b" :value="o.b">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup v-if="synthPreviewStrideGroups.gMeasured.length" label="🔥 实板测量的最坏/历史步长">
+                      <optgroup v-if="synthPreviewStrideGroups.gMeasured.length" label="实板测量的最坏/历史步长">
                         <option v-for="o in synthPreviewStrideGroups.gMeasured" :key="'mst-' + o.b" :value="o.b">{{ o.label }}</option>
                       </optgroup>
                       <optgroup v-if="synthPreviewStrideGroups.gCustomDiscrete.length" label="★ 我的自定义取值">
                         <option v-for="o in synthPreviewStrideGroups.gCustomDiscrete" :key="'dst-' + o.b" :value="o.b">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup v-if="synthPreviewStrideGroups.gCustomRange.length" :label="`📐 自定义范围序列 (${primCustomSpace.axes.stride.min}~${primCustomSpace.axes.stride.max} B)`">
+                      <optgroup v-if="synthPreviewStrideGroups.gCustomRange.length" :label="`自定义范围序列 (${primCustomSpace.axes.stride.min}~${primCustomSpace.axes.stride.max} B)`">
                         <option v-for="o in synthPreviewStrideGroups.gCustomRange" :key="'rst-' + o.b" :value="o.b">{{ o.label }}</option>
                       </optgroup>
                       <optgroup v-if="synthPreviewStrideGroups.gElem.length" label="缓存行内元素级 (<64B · 含行内局部复用)">
@@ -7748,13 +7637,13 @@ function exportSelectedCsv() {
                       <optgroup v-if="synthPreviewDutyGroups.customOpt.length" label="当前手输">
                         <option v-for="o in synthPreviewDutyGroups.customOpt" :key="'cd0-' + o.d" :value="o.d">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup v-if="synthPreviewDutyGroups.gMeasured.length" label="🔥 实板测量占空比">
+                      <optgroup v-if="synthPreviewDutyGroups.gMeasured.length" label="实板测量占空比">
                         <option v-for="o in synthPreviewDutyGroups.gMeasured" :key="'md-' + o.d" :value="o.d">{{ o.label }}</option>
                       </optgroup>
                       <optgroup v-if="synthPreviewDutyGroups.gCustomDiscrete.length" label="★ 自定义取值">
                         <option v-for="o in synthPreviewDutyGroups.gCustomDiscrete" :key="'dd-' + o.d" :value="o.d">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup v-if="synthPreviewDutyGroups.gCustomRange.length" label="📐 自定义范围">
+                      <optgroup v-if="synthPreviewDutyGroups.gCustomRange.length" label="自定义占空比范围">
                         <option v-for="o in synthPreviewDutyGroups.gCustomRange" :key="'rd-' + o.d" :value="o.d">{{ o.label }}</option>
                       </optgroup>
                       <optgroup v-if="synthPreviewDutyGroups.gBuiltin.length" label="参考占空比">
@@ -7806,7 +7695,7 @@ function exportSelectedCsv() {
                       <optgroup v-if="synthPreviewIterGroups.gCustomDiscrete.length" label="★ 自定义取值">
                         <option v-for="o in synthPreviewIterGroups.gCustomDiscrete" :key="'di-' + o.it" :value="o.it">{{ o.label }}</option>
                       </optgroup>
-                      <optgroup v-if="synthPreviewIterGroups.gCustomRange.length" label="📐 自定义范围">
+                      <optgroup v-if="synthPreviewIterGroups.gCustomRange.length" label="自定义轮数范围">
                         <option v-for="o in synthPreviewIterGroups.gCustomRange" :key="'ri-' + o.it" :value="o.it">{{ o.label }}</option>
                       </optgroup>
                       <optgroup v-if="synthPreviewIterGroups.gBuiltin.length" label="参考轮数">
@@ -7922,7 +7811,7 @@ function exportSelectedCsv() {
                   title="通过只读 SSH 探测当前开发板的 sysfs / getconf / device-tree 缓存与页表规格并自动补全拓扑"
                   @click="handleProbeSelectedBoard"
                 >
-                  {{ probingBoardTelemetry ? '探测中...' : '🔄 探测当前板卡补全' }}
+                  {{ probingBoardTelemetry ? '探测中...' : '探测当前板卡补全' }}
                 </button>
                 <button
                   type="button"
@@ -7931,7 +7820,7 @@ function exportSelectedCsv() {
                   title="自动搜索本机 ~/.ssh/config、直连局域网/mDNS SSH 开发板与 USB 串口开发板并补全存储拓扑"
                   @click="handleDiscoverBoardsForTopology"
                 >
-                  {{ discoveringTopoBoards ? '搜索中...' : '📡 搜索本机/网段板卡' }}
+                  {{ discoveringTopoBoards ? '搜索中...' : '搜索本机/网段板卡' }}
                 </button>
                 <button
                   type="button"
@@ -7941,7 +7830,7 @@ function exportSelectedCsv() {
                   title="查看或手动校订/补全未能自动暴露的自定义硬件规格"
                   @click="openTopoOverrideEditor"
                 >
-                  ✏️ 校订规格
+                  校订规格
                 </button>
               </div>
             </div>
@@ -8843,7 +8732,7 @@ function exportSelectedCsv() {
 .lane-meta strong { font-family: 'Consolas', monospace; font-size: 10.5px; color: #1f2937; }
 .lane-meta small { font-size: 10px; color: #64748b; }
 .trace-ruler .lane-meta { font-family: 'Consolas', monospace; font-size: 9.5px; font-weight: 700; color: #526071; padding: 4px 10px; }
-.lane-canvas { position: relative; padding: 6px 14px; display: flex; align-items: center; min-height: 34px; background-image: linear-gradient(to right, rgba(195, 205, 218, 0.45) 1px, transparent 1px); background-size: 25% 100%; }
+.lane-canvas { position: relative; padding: 6px 14px; display: flex; align-items: center; min-height: 34px; }
 .ruler-canvas { min-height: 22px; padding: 0 14px; }
 .ruler-tick { position: absolute; top: 4px; transform: translateX(-50%); font-family: 'Consolas', monospace; font-size: 9.5px; color: #526071; }
 .ruler-tick:first-child { transform: none; }
@@ -8851,7 +8740,7 @@ function exportSelectedCsv() {
 .tbar { height: 19px; display: inline-flex; align-items: center; padding: 0 6px; font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; color: #ffffff; white-space: nowrap; overflow: hidden; }
 .tbar.solo { background: var(--rvs-accent); }
 .tbar.ovh { background: #7b8794; }
-.tbar.net { background: repeating-linear-gradient(135deg, #c46d56, #c46d56 6px, #d4826c 6px, #d4826c 12px); }
+.tbar.net { background: #c46d56; }
 .tbar-note { margin-left: 8px; font-family: 'Consolas', monospace; font-size: 10px; color: #526071; }
 .caliper { position: absolute; top: 2px; bottom: 2px; width: 2px; pointer-events: auto; }
 .caliper.p95 { border-left: 1.5px dashed #85603f; }
@@ -10069,8 +9958,8 @@ function exportSelectedCsv() {
   color: var(--rvs-text-muted);
   background: var(--rvs-bg-sub);
   border: 1px solid var(--rvs-border);
-  padding: 3px 9px;
-  border-radius: 999px;
+  padding: 2px 8px;
+  border-radius: 3px;
   white-space: nowrap;
   text-decoration: none;
 }
@@ -10249,8 +10138,8 @@ function exportSelectedCsv() {
   color: var(--rvs-ramp-darker, var(--rvs-accent));
   font-size: 11.4px;
   font-weight: 700;
-  padding: 2px 9px;
-  border-radius: 999px;
+  padding: 2px 8px;
+  border-radius: 3px;
 }
 .sl-notice button.sl-notice-jump-btn:hover {
   border-color: var(--rvs-accent);
@@ -11665,7 +11554,7 @@ function exportSelectedCsv() {
 .clp-compat-chip {
   font-size: 9.5px;
   padding: 0.5px 5px;
-  border-radius: 999px;
+  border-radius: 2px;
   font-weight: 700;
 }
 .clp-compat-chip.verified {
@@ -11733,8 +11622,8 @@ function exportSelectedCsv() {
   color: #ffffff;
   font-size: 12.2px;
   font-weight: 700;
-  padding: 6px 14px;
-  border-radius: 999px;
+  padding: 6px 13px;
+  border-radius: 3px;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
@@ -11752,20 +11641,19 @@ function exportSelectedCsv() {
   gap: 7px;
   background: var(--rvs-bg-sub, #eff4f1);
   border: 1px solid var(--rvs-border, #d6e1db);
-  padding: 4px 11px;
-  border-radius: 999px;
+  padding: 4px 10px;
+  border-radius: 3px;
   cursor: help;
 }
 .dpt-board-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: #94a3b8;
   flex-shrink: 0;
 }
 .dpt-board-dot.online {
   background: var(--rvs-ok, #1e7f5c);
-  box-shadow: 0 0 0 3px rgba(30, 127, 92, 0.14);
 }
 .dpt-board-dot.busy {
   background: #d97706;
@@ -11773,7 +11661,7 @@ function exportSelectedCsv() {
 .dpt-board-sel {
   border: none;
   background: transparent;
-  font-size: 12.8px;
+  font-size: 12.6px;
   font-weight: 700;
   color: var(--rvs-text-main, #182a23);
   cursor: pointer;
@@ -11790,39 +11678,38 @@ function exportSelectedCsv() {
 .dpt-center-track {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   background: var(--rvs-bg-sub, #f0f5f2);
-  border: 1px solid var(--rvs-border, #d8e2dc);
-  padding: 4px 8px;
-  border-radius: 999px;
+  border: 1px solid var(--rvs-border-strong, #cbd5e1);
+  padding: 2px;
+  border-radius: 3px;
 }
 .dpt-track-line {
   width: 14px;
   height: 2px;
   background: var(--rvs-border-strong, #c5d3cb);
-  border-radius: 2px;
+  border-radius: 1px;
 }
 .dpt-step-node {
   border: none;
   background: transparent;
   color: var(--rvs-text-muted);
-  padding: 5px 13px;
-  border-radius: 999px;
-  font-size: 12.6px;
+  padding: 5px 12px;
+  border-radius: 2px;
+  font-size: 12.4px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  transition: all 0.14s ease;
   white-space: nowrap;
 }
 .dpt-opt-tag {
   font-size: 10px;
   font-weight: 600;
   opacity: 0.78;
-  padding: 0 5px;
-  border-radius: 999px;
+  padding: 0 4px;
+  border-radius: 2px;
   border: 1px solid currentColor;
 }
 .dpt-data-dot {
@@ -11836,11 +11723,11 @@ function exportSelectedCsv() {
   background: var(--rvs-accent-soft);
 }
 .dpt-step-idx {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+  border-radius: 2px;
   background: var(--rvs-bg-panel, #ffffff);
-  border: 1.5px solid var(--rvs-border-strong);
+  border: 1px solid var(--rvs-border-strong);
   color: var(--rvs-text-muted);
   font-family: 'Consolas', monospace;
   font-size: 11px;
@@ -11856,7 +11743,6 @@ function exportSelectedCsv() {
 .dpt-step-node.active {
   background: var(--rvs-accent);
   color: #ffffff;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
 }
 .dpt-step-node.active .dpt-step-idx {
   background: rgba(255, 255, 255, 0.2);
@@ -11866,20 +11752,17 @@ function exportSelectedCsv() {
 
 .dpt-subtab-badge {
   justify-self: center;
-  background: var(--rvs-accent-soft, #e8f3ee);
-  color: var(--rvs-accent, #1f6f54);
-  border: 1px solid var(--rvs-accent-border, #bdd7cb);
-  padding: 5px 16px;
-  border-radius: 999px;
-  font-size: 13px;
+  color: var(--rvs-text-main);
+  font-size: 13.5px;
+  font-weight: 800;
 }
 
 .dpt-name-inp {
   width: 192px;
   background: var(--rvs-bg-sub, #eff4f1);
   border: 1px solid var(--rvs-border, #d6e1db);
-  border-radius: 999px;
-  padding: 5px 24px 5px 12px;
+  border-radius: 3px;
+  padding: 5px 24px 5px 10px;
   font-size: 12px;
   color: var(--rvs-text-main, #182a23);
   outline: none;
@@ -11892,8 +11775,8 @@ function exportSelectedCsv() {
   background: var(--rvs-bg-sub, #eff4f1);
   border: 1px solid var(--rvs-border, #d6e1db);
   color: var(--rvs-text-main, #253830);
-  padding: 5px 12px;
-  border-radius: 999px;
+  padding: 5px 11px;
+  border-radius: 3px;
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
@@ -11907,11 +11790,11 @@ function exportSelectedCsv() {
 }
 .dpt-back-btn {
   background: var(--rvs-bg-panel, #ffffff);
-  border: 1.5px solid var(--rvs-accent, #1f6f54);
+  border: 1px solid var(--rvs-accent, #1f6f54);
   color: var(--rvs-accent, #1f6f54);
-  padding: 5px 13px;
-  border-radius: 999px;
-  font-size: 12.2px;
+  padding: 5px 12px;
+  border-radius: 3px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
@@ -11922,11 +11805,11 @@ function exportSelectedCsv() {
 .dpt-deep-jumps {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   background: var(--rvs-bg-sub, #eff4f1);
-  border: 1px solid var(--rvs-border, #d6e1db);
-  padding: 2px 4px;
-  border-radius: 999px;
+  border: 1px solid var(--rvs-border-strong, #cbd5e1);
+  padding: 2px;
+  border-radius: 3px;
 }
 .dpt-deep-jumps button {
   border: none;
@@ -11935,7 +11818,7 @@ function exportSelectedCsv() {
   font-size: 11.8px;
   font-weight: 600;
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: 2px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -11943,10 +11826,9 @@ function exportSelectedCsv() {
   color: var(--rvs-text-main, #182a23);
 }
 .dpt-deep-jumps button.active {
-  background: var(--rvs-bg-panel, #ffffff);
-  color: var(--rvs-accent, #1f6f54);
+  background: var(--rvs-accent, #1f6f54);
+  color: #ffffff;
   font-weight: 700;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
 .charts-stage-tierbar {
@@ -11986,8 +11868,8 @@ function exportSelectedCsv() {
 .cst-badge {
   font-family: 'Consolas', monospace;
   font-size: 10.5px;
-  padding: 0 6px;
-  border-radius: 999px;
+  padding: 0 5px;
+  border-radius: 2px;
   background: var(--rvs-accent-soft, #e8f3ee);
   color: var(--rvs-accent, #1f6f54);
 }
@@ -12683,9 +12565,9 @@ function exportSelectedCsv() {
   gap: 10px;
   padding: 8px 12px;
   margin-bottom: 8px;
-  background: linear-gradient(90deg, #f3f9f6 0%, #f8fafc 100%);
+  background: #f4f8f6;
   border: 1px solid #cfe2da;
-  border-radius: 4px;
+  border-radius: 3px;
 }
 .tab-main {
   display: flex;
@@ -12763,11 +12645,11 @@ function exportSelectedCsv() {
   color: #334155;
 }
 .tcs-chip {
-  padding: 3px 9px;
+  padding: 3px 8px;
   font-size: 11.3px;
   font-weight: 600;
   border: 1px solid #cbd5e1;
-  border-radius: 999px;
+  border-radius: 2px;
   background: #ffffff;
   color: #334155;
   cursor: pointer;

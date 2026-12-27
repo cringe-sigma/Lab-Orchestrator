@@ -400,7 +400,7 @@ onUnmounted(() => {
       @click="clearButtonSpotlight"
     >
       <div class="abs-callout" :class="buttonSpotlight.top > 56 ? 'above' : 'below'">
-        <strong>📍 {{ buttonSpotlight.label }}（点击「{{ buttonSpotlight.buttonText }}」）</strong>
+        <strong>{{ buttonSpotlight.label }}（点击「{{ buttonSpotlight.buttonText }}」）</strong>
         <span>{{ buttonSpotlight.tip }}</span>
       </div>
     </div>
@@ -471,7 +471,7 @@ onUnmounted(() => {
                   class="gbl-locate"
                   @click="locateAndHighlightButton(btn)"
                 >
-                  📍 定位
+                  定位
                 </button>
               </div>
             </div>
@@ -524,7 +524,7 @@ onUnmounted(() => {
             title="前往接入或切换 Gemini / DeepSeek / Qwen / 本地 Ollama 模型"
             @click="router.push('/ai-agent'); emit('update:open', false)"
           >
-            ⚙️ 模型
+            模型设置
           </button>
           <button
             v-if="messages.length > 0"
@@ -542,16 +542,16 @@ onUnmounted(() => {
             <p>我是运行在 <strong>只读子用户 (<code>ai_analyst</code>)</strong> 权限下的分析助手，可随时读取平台实测数据或提示按钮配置（不会改库或操作开发板）：</p>
             <div class="acs-quick-chips">
               <button type="button" @click="sendQuestion('提示当前页面的核心按钮位置与推荐配置步骤')">
-                📍 提示本页按钮与配置
+                提示本页按钮与配置
               </button>
               <button type="button" @click="sendQuestion('分析最近一次多核干扰实测的耗时分布、同步开销与波动情况')">
-                ⏱️ 分析最近实测耗时数据
+                分析最近实测耗时数据
               </button>
               <button type="button" @click="sendQuestion('解读最新实测记录中的 PMU 硬件性能计数器与缓存/TLB 缺失率')">
-                📊 解读 PMU 硬件计数比率
+                解读 PMU 硬件计数比率
               </button>
               <button type="button" @click="sendQuestion('查询最坏干扰搜索 Top 候选并说明如何在多板协同中套用')">
-                🔍 查看最坏干扰搜索结果
+                查看最坏干扰搜索结果
               </button>
             </div>
           </div>
@@ -583,7 +583,7 @@ onUnmounted(() => {
                 class="am-loc-pill"
                 @click="locateAndHighlightButton(b)"
               >
-                📍 定位「{{ b.button_text }}」
+                定位「{{ b.button_text }}」
               </button>
             </div>
           </div>
@@ -687,20 +687,9 @@ onUnmounted(() => {
   z-index: 3450;
   pointer-events: auto;
   cursor: pointer;
-  border: 2.5px solid #d97706;
-  border-radius: 6px;
-  background: rgba(245, 158, 11, 0.14);
-  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.25), 0 8px 24px rgba(15, 23, 42, 0.22);
-  animation: aiPulseRing 1.3s ease-in-out infinite;
-}
-
-@keyframes aiPulseRing {
-  0%, 100% {
-    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.28), 0 6px 20px rgba(15, 23, 42, 0.18);
-  }
-  50% {
-    box-shadow: 0 0 0 8px rgba(245, 158, 11, 0.12), 0 8px 24px rgba(15, 23, 42, 0.24);
-  }
+  border: 2px solid #d97706;
+  border-radius: 3px;
+  background: rgba(245, 158, 11, 0.1);
 }
 
 .abs-callout {
@@ -710,13 +699,13 @@ onUnmounted(() => {
   max-width: 340px;
   background: #1e293b;
   color: #f8fafc;
-  border-left: 3.5px solid #f59e0b;
-  border-radius: 5px;
+  border-left: 3px solid #f59e0b;
+  border-radius: 3px;
   padding: 6px 10px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.3);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
 }
 
 .abs-callout.above {
@@ -740,17 +729,17 @@ onUnmounted(() => {
 
 .ai-copilot-shell {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
+  right: 16px;
+  bottom: 16px;
   z-index: 3380;
-  width: 425px;
+  width: 420px;
   max-width: calc(100vw - 24px);
-  height: min(630px, calc(100vh - 76px));
+  height: min(620px, calc(100vh - 76px));
   background: #ffffff;
   border: 1px solid #b8c9c3;
-  border-top: 3.5px solid var(--rvs-accent, #1e6f5c);
-  border-radius: 10px;
-  box-shadow: 0 16px 42px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.08);
+  border-top: 2px solid var(--rvs-accent, #1e6f5c);
+  border-radius: 4px;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14);
   display: flex;
   flex-direction: column;
   overflow: hidden;

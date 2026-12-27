@@ -48,7 +48,7 @@ async function send() {
     <div class="bar">
       <button @click="router.push('/boards')">← 返回</button>
       <span class="title">
-        🌐 远程桥接终端 — {{ board ? `${board.name} (#${boardId})` : `#${boardId}` }}
+        远程桥接终端 — {{ board ? `${board.name} (#${boardId})` : `#${boardId}` }}
       </span>
       <span v-if="board" class="st" :class="board.status">{{ board.status }}</span>
     </div>

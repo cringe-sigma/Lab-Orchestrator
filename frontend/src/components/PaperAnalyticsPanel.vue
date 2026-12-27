@@ -65,19 +65,11 @@ function selectPaLayer(k: PaLayerKey) {
 }
 
 const panelHeaderTitle = computed(() => {
-  if (paLayer.value === 'pmu_attribution') {
-    return 'PMU 硬件性能计数器（仅展示实板 Linux perf 采集的硬件事件计数与算术比率）'
-  }
-  if (paLayer.value === 'channel_coupling') {
-    return '施压测试占空比响应与单类 vs 多类混合施压对比 (η)'
-  }
-  if (paLayer.value === 'steady_ecdf') {
-    return '经验累积分布 (ECDF) 与 Bootstrap 95% 置信区间稳态检验'
-  }
-  if (paLayer.value === 'mechanisms') {
-    return '多类最坏干扰搜索机制指标与减速敏感区间对比'
-  }
-  return '单核与多核并发执行耗时分布（直方图、分位数与实测最大耗时）'
+  if (paLayer.value === 'pmu_attribution') return 'PMU 硬件性能计数器 (Linux perf)'
+  if (paLayer.value === 'channel_coupling') return '施压测试占空比与组合对比'
+  if (paLayer.value === 'steady_ecdf') return '累积分布 (ECDF) 与 95% 置信区间'
+  if (paLayer.value === 'mechanisms') return '搜索机制对比'
+  return '执行耗时分布'
 })
 
 const availablePaLayers = computed<Array<{ key: PaLayerKey; label: string; tip: string }>>(() => {
@@ -506,7 +498,7 @@ function onPaDutyLeave() {
             :title="isPaLayerPinned(ly.key) ? '取消固定' : '固定到同屏对照'"
             @click.stop="togglePinPaLayer(ly.key)"
           >
-            {{ isPaLayerPinned(ly.key) ? '📌' : '⊕' }}
+            {{ isPaLayerPinned(ly.key) ? '已钉' : '⊕' }}
           </button>
         </div>
         <button
@@ -528,7 +520,7 @@ function onPaDutyLeave() {
 
       <div class="rpr-actions">
         <select
-          v-if="dataSourceMode === 'live' && payload?.available_runs && payload.available_runs.length > 1"
+          v-if="payload?.available_runs && payload.available_runs.length > 1"
           v-model.number="selectedTimingRunId"
           class="src-select"
           title="切换单次运行记录"
@@ -536,11 +528,6 @@ function onPaDutyLeave() {
           <option v-for="ar in payload.available_runs" :key="ar.run_id" :value="ar.run_id">
             #{{ ar.run_id }} {{ ar.run_name.slice(0, 20) }} ({{ ar.slowdown_ratio.toFixed(2) }}×)
           </option>
-        </select>
-
-        <select v-model="dataSourceMode" class="src-select" title="切换实板数据或参考集">
-          <option value="live">实板数据</option>
-          <option value="reference">参考集</option>
         </select>
 
         <div v-if="payload?.exports" class="rpr-exp-wrap" @click.stop>
@@ -589,11 +576,11 @@ function onPaDutyLeave() {
     <div v-if="loading && !payload" class="card">加载中...</div>
 
     <template v-if="payload">
-      <div v-if="payload.source === 'empty_live'" class="card" style="padding: 14px; text-align: center">
-        <strong style="font-size: 13px; color: #1f2937">当前开发板暂无实测数据</strong>
+      <div v-if="payload.source === 'empty_live'" class="card" style="padding: 16px; text-align: center">
+        <strong style="font-size: 13px; color: #1f2937">当前开发板还没有实测记录 — 前往实验台运行一轮测试后即可在此查看耗时分布与 PMU 计数</strong>
         <div style="margin-top: 8px">
-          <button type="button" class="btn-exp dark" @click="dataSourceMode = 'reference'">
-            查看参考样本集
+          <button type="button" class="btn-exp dark" @click="router.push('/contention')">
+            前往多核干扰实验台 →
           </button>
         </div>
       </div>
@@ -878,7 +865,7 @@ function onPaDutyLeave() {
         class="card"
       >
         <div v-if="paLayer !== 'pmu_attribution'" class="pa-sub-bar">
-          <strong>📌 PMU 性能计数</strong>
+          <strong>PMU 性能计数</strong>
           <button
             type="button"
             class="pal-clear"

@@ -665,7 +665,7 @@ async function copyCsvTable() {
             :title="isPinned(cm.key) ? `取消固定「${cm.label}」` : `固定「${cm.label}」到下方并排对照`"
             @click.stop="togglePin(cm.key)"
           >
-            {{ isPinned(cm.key) ? '📌' : '⊕' }}
+            {{ isPinned(cm.key) ? '已钉' : '⊕' }}
           </button>
         </div>
         <button
@@ -737,7 +737,7 @@ async function copyCsvTable() {
       :class="{ 'is-pinned': viewKey !== activeMode }"
     >
       <div v-if="viewKey !== activeMode" class="pcp-pin-head">
-        <strong>📌 {{ modeLabelOf(viewKey) }}</strong>
+        <strong>{{ modeLabelOf(viewKey) }}</strong>
         <div class="pcp-pin-acts">
           <button type="button" class="pcp-tool-btn" @click="activeMode = viewKey">设为主图</button>
           <button type="button" class="pcp-tool-btn" @click="togglePin(viewKey)">✕ 取消固定</button>

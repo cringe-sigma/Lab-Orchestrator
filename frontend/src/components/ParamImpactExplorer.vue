@@ -2160,7 +2160,7 @@ function exportExplorerPng() {
             :data-hover-tip="isDimPinned(dm.key) ? '取消固定此图' : '固定此图到下方对照区'"
             @click.stop="togglePinDim(dm.key)"
           >
-            {{ isDimPinned(dm.key) ? '📌' : '⊕' }}
+            {{ isDimPinned(dm.key) ? '已钉' : '⊕' }}
           </button>
         </div>
       </div>
@@ -2473,7 +2473,7 @@ function exportExplorerPng() {
               :class="{ on: isDimPinned('stride') }"
               @click="togglePinDim('stride')"
             >
-              {{ isDimPinned('stride') ? '📌 已固定' : '⊕ 固定对照' }}
+              {{ isDimPinned('stride') ? '已固定' : '+ 固定对照' }}
             </button>
             <button type="button" class="btn-back-ov" @click="activeDimTab = 'overview'">← 五维总览</button>
             <button
@@ -2663,7 +2663,7 @@ function exportExplorerPng() {
               :class="{ on: isDimPinned('ws') }"
               @click="togglePinDim('ws')"
             >
-              {{ isDimPinned('ws') ? '📌 已固定' : '⊕ 固定对照' }}
+              {{ isDimPinned('ws') ? '已固定' : '+ 固定对照' }}
             </button>
             <button type="button" class="btn-back-ov" @click="activeDimTab = 'overview'">← 五维总览</button>
             <button
@@ -2814,7 +2814,7 @@ function exportExplorerPng() {
               :class="{ on: isDimPinned('duty') }"
               @click="togglePinDim('duty')"
             >
-              {{ isDimPinned('duty') ? '📌 已固定' : '⊕ 固定对照' }}
+              {{ isDimPinned('duty') ? '已固定' : '+ 固定对照' }}
             </button>
             <button type="button" class="btn-back-ov" @click="activeDimTab = 'overview'">← 五维总览</button>
             <button
@@ -2970,7 +2970,7 @@ function exportExplorerPng() {
               :class="{ on: isDimPinned('cores') }"
               @click="togglePinDim('cores')"
             >
-              {{ isDimPinned('cores') ? '📌 已固定' : '⊕ 固定对照' }}
+              {{ isDimPinned('cores') ? '已固定' : '+ 固定对照' }}
             </button>
             <button type="button" class="btn-back-ov" @click="activeDimTab = 'overview'">← 五维总览</button>
             <button
@@ -3109,7 +3109,7 @@ function exportExplorerPng() {
               :class="{ on: isDimPinned('mode') }"
               @click="togglePinDim('mode')"
             >
-              {{ isDimPinned('mode') ? '📌 已固定' : '⊕ 固定对照' }}
+              {{ isDimPinned('mode') ? '已固定' : '+ 固定对照' }}
             </button>
             <button type="button" class="btn-back-ov" @click="activeDimTab = 'overview'">← 五维总览</button>
             <button
@@ -3433,7 +3433,7 @@ function exportExplorerPng() {
     <div v-if="viewLayout === 'single' && visiblePinnedDims.length > 0" class="pie-pinned-tray">
       <div class="ppt-head">
         <div class="ppt-left">
-          <strong>📌 已固定对照图表 ({{ visiblePinnedDims.length }})</strong>
+          <strong>已固定对照图表 ({{ visiblePinnedDims.length }})</strong>
         </div>
         <div class="ppt-right">
           <div class="metric-toggle">
@@ -3448,7 +3448,7 @@ function exportExplorerPng() {
         <div v-for="pKey in visiblePinnedDims" :key="'pin-card-' + pKey" class="pie-card">
           <div class="pc-hd">
             <div class="pc-hd-left">
-              <strong>📌 {{ dimTabDefs.find((d) => d.key === pKey)?.label }}</strong>
+              <strong>{{ dimTabDefs.find((d) => d.key === pKey)?.label }}</strong>
               <button type="button" class="btn-focus-one" @click="activeDimTab = pKey">设为主图</button>
             </div>
             <button type="button" class="btn-back-ov" @click="togglePinDim(pKey)">✕ 取消固定</button>

@@ -1303,9 +1303,6 @@ function downloadExportFile() {
       >
         ★ 星标 ({{ workbookSummary.starredTotal }})
       </button>
-      <label class="ref-chk">
-        <input type="checkbox" v-model="includeReference" /> 含参考集
-      </label>
       <button v-if="hasActiveFilters" type="button" class="rwr-btn danger" @click="resetFilters">
         重置
       </button>
@@ -1401,7 +1398,7 @@ function downloadExportFile() {
       <div v-if="selectedUids.length > 0" class="batch-curate-bar">
         <strong class="bcb-count">已勾选 {{ selectedUids.length }} 条记录：</strong>
         <button type="button" class="btn-xs primary" @click="sendSelectedToCharts">
-          📊 添加到图示分析 (折线/饼图/小提琴/热力/热点) →
+          添加到图示分析 →
         </button>
         <button
           type="button"
@@ -2179,12 +2176,12 @@ function downloadExportFile() {
           </div>
         </div>
         <label class="insp-field">
-          <span>所属课题实验分组标签（如 RQ1-核数梯度 / RQ2-通道正交 / 主表精选）：</span>
-          <input v-model="editGroupVal" list="preset-rq-groups" placeholder="输入分组名称，留空表示未分组" />
+          <span>实验分组</span>
+          <input v-model="editGroupVal" list="preset-rq-groups" placeholder="留空表示未分组" />
         </label>
         <label class="insp-field">
-          <span>研究员实验批注（记录环境条件、参数掩蔽现象或异常原因）：</span>
-          <textarea v-model="editNoteVal" rows="3" placeholder="输入实验现象或复核备注..."></textarea>
+          <span>实验备注</span>
+          <textarea v-model="editNoteVal" rows="2" placeholder="记录实验条件或复核备注..."></textarea>
         </label>
         <div class="mb-foot">
           <button type="button" class="btn-xs" @click="detailRow = null">取消</button>
@@ -2271,7 +2268,7 @@ function downloadExportFile() {
   border: 1px solid #cbd5e1;
   color: #334155;
   padding: 3.5px 8.5px;
-  border-radius: 12px;
+  border-radius: 3px;
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
