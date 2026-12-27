@@ -4,6 +4,8 @@ import type { DataLedgerRow } from '../api/client'
 
 export type GalleryChartKind =
   | 'quad_overview'
+  | 'pie_donut'
+  | 'hotspot_map'
   | 'ccdf_tail'
   | 'dumbbell_span'
   | 'jitter_quadrant'
@@ -24,9 +26,17 @@ export type GalleryChartKind =
 
 const props = defineProps<{
   rows: DataLedgerRow[]
+  allCandidateRows?: DataLedgerRow[]
+  customUids?: string[]
+  forceCustomScope?: boolean
   title?: string
   compact?: boolean
   initialChart?: GalleryChartKind
+}>()
+
+const emit = defineEmits<{
+  (e: 'update:customUids', uids: string[]): void
+  (e: 'update:forceCustomScope', val: boolean): void
 }>()
 
 type ChartKind = GalleryChartKind
@@ -34,6 +44,7 @@ type ChartKind = GalleryChartKind
 type MetricKey = 'if_trim' | 'hwm_if' | 'p95_ms' | 'net_pct' | 'mean_ms' | 'cv_pct'
 type GroupDimKey = 'dominant_channel' | 'program_name' | 'active_cores' | 'dataset_group'
 type LineXAxisKey =
+  | 'selected_items'
   | 'active_cores'
   | 'per_core_ws_kb'
   | 'stride_bytes'
@@ -42,7 +53,7 @@ type LineXAxisKey =
   | 'total_ws_kb'
   | 'rank'
 
-const activeChart = ref<ChartKind>(props.initialChart || 'ccdf_tail')
+const activeChart = ref<ChartKind>(props.initialChart || 'scaling_line')
 watch(
   () => props.initialChart,
   (v) => {
@@ -50,9 +61,74 @@ watch(
   },
 )
 const layoutMode = ref<'split' | 'canvas'>('canvas')
-const quadPack = ref<'realtime' | 'classic'>('realtime')
+const quadPack = ref<'classic' | 'realtime'>('classic')
+const showMoreExpertCharts = ref<boolean>(false)
 const empParamFocus = ref<'ranking' | 'stride' | 'ws' | 'duty' | 'cores' | 'mode' | 'quad'>('ranking')
 const pinnedGalleryCharts = ref<ChartKind[]>([])
+
+// ===== 自定义添加到图示中的数据篮 + 手动录入对比数据点 =====
+const dataScope = ref<'all' | 'custom'>(props.forceCustomScope ? 'custom' : 'all')
+const basketUids = ref<string[]>(props.customUids ? [...props.customUids] : [])
+const manualCustomRows = ref<DataLedgerRow[]>([])
+const showDataPicker = ref<boolean>(false)
+const showManualForm = ref<boolean>(false)
+const pickerSearch = ref<string>('')
+const pickerProg = ref<string>('ALL')
+const pickerChan = ref<string>('ALL')
+
+const manualDraft = ref({
+  program_name: '自定义对比程序',
+  config_label: '对照方案 A',
+  dominant_channel: 'cache',
+  active_cores: 3,
+  total_ws_kb: 2048,
+  solo_ms: 10.0,
+  mean_ms: 16.4,
+  hwm_ms: 19.2,
+})
+const manualPasteText = ref<string>('')
+const showPasteBox = ref<boolean>(false)
+
+watch(
+  () => props.customUids,
+  (v) => {
+    if (v) basketUids.value = [...v]
+  },
+  { deep: true },
+)
+watch(
+  () => props.forceCustomScope,
+  (v) => {
+    if (v !== undefined) dataScope.value = v ? 'custom' : 'all'
+  },
+)
+
+function syncBasketEmit() {
+  emit('update:customUids', [...basketUids.value])
+}
+function setDataScope(sc: 'all' | 'custom') {
+  dataScope.value = sc
+  emit('update:forceCustomScope', sc === 'custom')
+  if (sc === 'custom' && activeChart.value === 'scaling_line') {
+    lineXMode.value = 'selected_items'
+  }
+}
+
+// 饼图 / 热点图 / 小提琴图 / 热力图 专属交互参数
+type PieModeKey = 'channel_delay' | 'channel_count' | 'severity_band' | 'program_share' | 'time_4stage'
+const pieMode = ref<PieModeKey>('channel_delay')
+const pieDonutRing = ref<boolean>(true)
+const pieHoverIdx = ref<number | null>(null)
+
+type HotspotPlaneKey = 'ws_stride' | 'cores_ws' | 'if_jitter' | 'solo_hwm'
+const hotspotPlane = ref<HotspotPlaneKey>('ws_stride')
+
+const violinStyle = ref<'symmetric' | 'raincloud'>('symmetric')
+
+type HeatmapAxisKey = 'program_name' | 'dominant_channel' | 'active_cores' | 'ws_tier' | 'stride_tier' | 'dataset_group'
+const heatmapRowAxis = ref<HeatmapAxisKey>('program_name')
+const heatmapColAxis = ref<HeatmapAxisKey>('dominant_channel')
+const heatmapCellAgg = ref<'mean' | 'peak'>('peak')
 
 // 嵌入式实时性专家图表专属交互参数
 const deadlineMult = ref<number>(2.0)
@@ -79,7 +155,7 @@ function togglePinGalleryChart(k: ChartKind) {
 }
 const metricKey = ref<MetricKey>('hwm_if')
 const groupDim = ref<GroupDimKey>('dominant_channel')
-const lineXMode = ref<LineXAxisKey>('stride_bytes')
+const lineXMode = ref<LineXAxisKey>('selected_items')
 const stackedNormalized = ref<boolean>(false)
 const bubbleXKey = ref<'total_ws_kb' | 'if_trim' | 'solo_ms' | 'cv_pct'>('total_ws_kb')
 const showValueLabels = ref<boolean>(true)
@@ -98,77 +174,54 @@ watch(groupDim, () => {
   focusedSeriesKey.value = null
 })
 
-type ChartGroupKey = 'realtime' | 'dist' | 'param' | 'multi' | 'overview'
+// 一级直达常用核心图示（热力图 / 热点图 / 折线图 / 饼图 / 小提琴图 / 柱状图 / 箱线图 / 雷达图，带微缩图标）
+const coreVisualCharts: Array<{ key: ChartKind; label: string; icon: string; tip: string }> = [
+  { key: 'scaling_line', label: '折线图', icon: 'line', tip: '支持按所选数据逐条对比（单核/均值/P95/最坏同图折线）或按参数梯度观察变化趋势' },
+  { key: 'pie_donut', label: '饼图 / 环形图', icon: 'pie', tip: '直观展示各干扰通道延迟贡献占比、样本分布占比、严重度分级占比或四段物理耗时构成占比' },
+  { key: 'violin_raincloud', label: '小提琴图', icon: 'violin', tip: '支持标准垂直对称核密度小提琴图与横向云雨半小提琴图一键切换，识别单峰/双峰分布形态' },
+  { key: 'heatmap_2d', label: '热力图', icon: 'heatmap', tip: '任意双维度（程序/通道/核数/工作集/步长）交叉色阶矩阵热力图' },
+  { key: 'hotspot_map', label: '热点图', icon: 'hotspot', tip: '二维连续高斯核密度热力场与极值热点定位图（自动标注 Top 1~3 🔥 高争用热点坐标）' },
+  { key: 'grouped_bar', label: '柱状图', icon: 'bar', tip: '分组簇状柱形图（柱顶附带单轮最坏高水位 HWM 误差须线）' },
+  { key: 'boxplot_strip', label: '箱线图', icon: 'box', tip: '四分位箱线与离散样本抖动散点分布图' },
+  { key: 'radar_spider', label: '雷达图', icon: 'radar', tip: '多通道/多维敏感度蜘蛛雷达包络图' },
+]
 
+// 二级专业实时性与高维分析图示（点击「更多专业图示」展开，或选中时自动保持展开）
+const expertExtraCharts: Array<{ key: ChartKind; label: string; badge: string; tip: string }> = [
+  { key: 'ccdf_tail', label: '尾部超越 pWCET', badge: '实时', tip: '对数坐标互补超越概率 P(Y > x) = 1 - F(x) 与目标时限超限率' },
+  { key: 'dumbbell_span', label: '单核→最坏哑铃图', badge: '实时', tip: '单核基线 ● → 并发均值 ■ → P95 ▲ → 单轮最坏 ◆ 区间连杆与时限裕度' },
+  { key: 'jitter_quadrant', label: '减速-抖动四象限', badge: '实时', tip: '稳态平均减速 × 尾部抖动确定性四象限工程诊断分区' },
+  { key: 'sched_headroom', label: '时限达标与利用率', badge: '实时', tip: '时限预算倍率达标率曲线及 RM(69.3%)/EDF(100%) CPU 利用率膨胀图' },
+  { key: 'parallel_coords', label: '七维平行坐标图', badge: '高维', tip: '4维干扰参数 → 3维时序响应贯穿轨迹图（支持高亮 Top 25% 最坏轨迹）' },
+  { key: 'contour_surface', label: '双参耦合热力面', badge: '参数', tip: '双施压参数（如 步长 × 工作集）二维耦合悬崖响应矩阵' },
+  { key: 'param_impact', label: '五维参数敏感度', badge: '参数', tip: '实测五维干扰参数主效应箱线排行与单因子剖面' },
+  { key: 'lollipop_rank', label: '棒棒糖排序图', badge: '排序', tip: 'Top 15 最严重或最轻微实验配置偏离棒棒糖排行' },
+  { key: 'stacked_decomp', label: '四段耗时堆叠图', badge: '构成', tip: '单核计算 + 同步开销 + 稳态争用 + 最坏尾部波动水平堆叠分解' },
+  { key: 'ecdf_multi', label: '累积分布 CDF', badge: '分布', tip: '多分组经验累积分布阶梯曲线对比' },
+  { key: 'bubble_pareto', label: '帕累托气泡图', badge: '前沿', tip: '多维气泡散点与最坏减速帕累托上包络前沿' },
+  { key: 'quad_overview', label: '四图并排总览', badge: '总览', tip: '2×2 四宫格联排总览（支持经典统计套组与实时确定性套组切换）' },
+]
+
+const isExpertChartActive = computed(() =>
+  expertExtraCharts.some((c) => c.key === activeChart.value),
+)
+
+type ChartGroupKey = 'core' | 'expert'
 const chartGroups: Array<{
   key: ChartGroupKey
   label: string
   items: Array<{ key: ChartKind; label: string }>
 }> = [
-  {
-    key: 'realtime',
-    label: '实时与时限',
-    items: [
-      { key: 'ccdf_tail', label: '尾部超越概率 pWCET' },
-      { key: 'dumbbell_span', label: '单核→最坏哑铃区间' },
-      { key: 'jitter_quadrant', label: '减速-抖动四象限' },
-      { key: 'sched_headroom', label: '时限达标与利用率' },
-    ],
-  },
-  {
-    key: 'dist',
-    label: '对比与分布',
-    items: [
-      { key: 'violin_raincloud', label: '云雨小提琴图' },
-      { key: 'grouped_bar', label: '分组柱状图' },
-      { key: 'boxplot_strip', label: '箱线散点图' },
-      { key: 'lollipop_rank', label: '棒棒糖排序图' },
-      { key: 'ecdf_multi', label: '累积分布 CDF' },
-    ],
-  },
-  {
-    key: 'param',
-    label: '参数规律',
-    items: [
-      { key: 'scaling_line', label: '单参趋势线' },
-      { key: 'contour_surface', label: '双参交互热力面' },
-      { key: 'param_impact', label: '五维参数敏感度' },
-    ],
-  },
-  {
-    key: 'multi',
-    label: '多维剖析',
-    items: [
-      { key: 'parallel_coords', label: '多维平行坐标图' },
-      { key: 'heatmap_2d', label: '二维热力图' },
-      { key: 'radar_spider', label: '通道雷达图' },
-      { key: 'stacked_decomp', label: '耗时堆叠图' },
-      { key: 'bubble_pareto', label: '帕累托散点' },
-    ],
-  },
-  {
-    key: 'overview',
-    label: '多图并排',
-    items: [{ key: 'quad_overview', label: '四图总览' }],
-  },
+  { key: 'core', label: '常用核心图示', items: coreVisualCharts.map((c) => ({ key: c.key, label: c.label })) },
+  { key: 'expert', label: '专业实时与高维图示', items: expertExtraCharts.map((c) => ({ key: c.key, label: c.label })) },
 ]
 
-const activeChartGroup = computed<ChartGroupKey>(() => {
-  for (const g of chartGroups) {
-    if (g.items.some((it) => it.key === activeChart.value)) return g.key
-  }
-  return 'realtime'
-})
-
-const currentGroupCharts = computed(() => {
-  return chartGroups.find((g) => g.key === activeChartGroup.value)?.items || chartGroups[0].items
-})
-
-function selectChartGroup(gk: ChartGroupKey) {
-  const grp = chartGroups.find((g) => g.key === gk)
-  if (grp && !grp.items.some((it) => it.key === activeChart.value)) {
-    activeChart.value = grp.items[0].key
-  }
+function chartTitleOf(k: ChartKind): string {
+  return (
+    coreVisualCharts.find((c) => c.key === k)?.label ||
+    expertExtraCharts.find((c) => c.key === k)?.label ||
+    k
+  )
 }
 
 const metricMeta: Record<MetricKey, { label: string; unit: string }> = {
@@ -220,10 +273,248 @@ function companionDimMode(): GroupDimKey {
   return groupDim.value
 }
 
+// ===== 候选实验池与自定义数据篮操作方法 =====
+const candidatePool = computed<DataLedgerRow[]>(() => {
+  const base = props.allCandidateRows && props.allCandidateRows.length > 0 ? props.allCandidateRows : props.rows
+  const seen = new Set<string>()
+  const out: DataLedgerRow[] = []
+  for (const r of [...manualCustomRows.value, ...base]) {
+    if (!seen.has(r.uid)) {
+      seen.add(r.uid)
+      out.push(r)
+    }
+  }
+  return out
+})
+
+const baseAvailableRows = computed<DataLedgerRow[]>(() => {
+  const seen = new Set<string>()
+  const out: DataLedgerRow[] = []
+  for (const r of [...manualCustomRows.value, ...props.rows]) {
+    if (!seen.has(r.uid)) {
+      seen.add(r.uid)
+      out.push(r)
+    }
+  }
+  return out
+})
+
+const customBasketRows = computed<DataLedgerRow[]>(() => {
+  const byUid = new Map(candidatePool.value.map((r) => [r.uid, r]))
+  return basketUids.value.map((u) => byUid.get(u)).filter((x): x is DataLedgerRow => Boolean(x))
+})
+
+const scopedSourceRows = computed<DataLedgerRow[]>(() => {
+  if (dataScope.value === 'custom') {
+    return customBasketRows.value
+  }
+  return baseAvailableRows.value
+})
+
+const pickerProgramOptions = computed(() =>
+  Array.from(new Set(candidatePool.value.map((r) => r.program_name))).sort(),
+)
+const pickerChannelOptions = computed(() =>
+  Array.from(new Set(candidatePool.value.map((r) => r.dominant_channel))).sort(),
+)
+
+const pickerFilteredCandidates = computed<DataLedgerRow[]>(() => {
+  const kw = pickerSearch.value.trim().toLowerCase()
+  return candidatePool.value.filter((r) => {
+    if (pickerProg.value !== 'ALL' && r.program_name !== pickerProg.value) return false
+    if (pickerChan.value !== 'ALL' && r.dominant_channel !== pickerChan.value) return false
+    if (kw) {
+      const hay = `${r.program_name} ${r.config_label} ${r.board_name} ${r.dominant_channel} ${r.core_summary || ''}`.toLowerCase()
+      if (!hay.includes(kw)) return false
+    }
+    return true
+  })
+})
+
+function isRowInBasket(uid: string): boolean {
+  return basketUids.value.includes(uid)
+}
+
+function toggleBasketRow(uid: string) {
+  const idx = basketUids.value.indexOf(uid)
+  if (idx >= 0) {
+    basketUids.value.splice(idx, 1)
+  } else {
+    basketUids.value.push(uid)
+    setDataScope('custom')
+  }
+  syncBasketEmit()
+}
+
+function addBatchToBasket(mode: 'top6' | 'gradient6' | 'filtered_all') {
+  const pool = pickerFilteredCandidates.value
+  if (!pool.length) return
+  let pick: DataLedgerRow[] = []
+  if (mode === 'top6') {
+    pick = [...pool].sort((a, b) => b.hwm_if - a.hwm_if).slice(0, 6)
+  } else if (mode === 'gradient6') {
+    const sorted = [...pool].sort((a, b) => a.hwm_if - b.hwm_if)
+    const k = Math.min(6, sorted.length)
+    for (let i = 0; i < k; i++) {
+      const idx = Math.min(sorted.length - 1, Math.round((i / Math.max(1, k - 1)) * (sorted.length - 1)))
+      pick.push(sorted[idx])
+    }
+  } else {
+    pick = pool.slice(0, 40)
+  }
+  const set = new Set(basketUids.value)
+  for (const r of pick) set.add(r.uid)
+  basketUids.value = Array.from(set)
+  setDataScope('custom')
+  syncBasketEmit()
+}
+
+function moveBasketItem(idx: number, dir: -1 | 1) {
+  const target = idx + dir
+  if (target < 0 || target >= basketUids.value.length) return
+  const arr = [...basketUids.value]
+  const tmp = arr[idx]
+  arr[idx] = arr[target]
+  arr[target] = tmp
+  basketUids.value = arr
+  syncBasketEmit()
+}
+
+function clearBasket() {
+  basketUids.value = []
+  syncBasketEmit()
+}
+
+function addManualDataPoint() {
+  const d = manualDraft.value
+  const solo = Math.max(0.01, Number(d.solo_ms) || 10)
+  const mean = Math.max(0.01, Number(d.mean_ms) || solo)
+  const hwm = Math.max(mean, Number(d.hwm_ms) || mean * 1.05)
+  const p95 = Number(((mean + hwm) / 2).toFixed(3))
+  const net = Math.max(0, mean - solo)
+  const uid = `manual:${Date.now()}:${manualCustomRows.value.length + 1}`
+  const newRow: DataLedgerRow = {
+    uid,
+    source_kind: 'IMPORT',
+    source_id: 0,
+    source_title: '手动自定义添加',
+    board_id: 0,
+    board_name: '自定义数据',
+    program_key: `manual_prog_${manualCustomRows.value.length + 1}`,
+    program_name: (d.program_name || '自定义程序').trim(),
+    config_label: (d.config_label || `自定义点 #${manualCustomRows.value.length + 1}`).trim(),
+    dominant_channel: d.dominant_channel || 'cache',
+    active_cores: Math.max(0, Math.min(16, Number(d.active_cores) || 1)),
+    total_ws_kb: Math.max(16, Number(d.total_ws_kb) || 1024),
+    core_summary: `手动录入 (${d.active_cores}C · ${d.total_ws_kb}KiB)`,
+    interferers: [],
+    rounds_n: 1,
+    solo_ms: Number(solo.toFixed(3)),
+    overhead_ms: 0,
+    min_ms: Number((mean * 0.98).toFixed(3)),
+    mean_ms: Number(mean.toFixed(3)),
+    p50_ms: Number(mean.toFixed(3)),
+    p95_ms: p95,
+    hwm_ms: Number(hwm.toFixed(3)),
+    net_delay_ms: Number(net.toFixed(3)),
+    net_pct: Number(((net / solo) * 100).toFixed(2)),
+    if_trim: Number((mean / solo).toFixed(3)),
+    p95_if: Number((p95 / solo).toFixed(3)),
+    hwm_if: Number((hwm / solo).toFixed(3)),
+    cv_pct: Number((((hwm - mean) / Math.max(0.01, mean)) * 45).toFixed(2)),
+    p_value: null,
+    significant_3pct: (net / solo) * 100 >= 3,
+    temp_c: null,
+    created_at: new Date().toISOString(),
+    starred: true,
+    archived: false,
+    dataset_group: '手动添加对比集',
+    note: '用户手动录入图示数据点',
+  }
+  manualCustomRows.value = [newRow, ...manualCustomRows.value]
+  if (dataScope.value === 'custom' || basketUids.value.length > 0) {
+    basketUids.value.push(uid)
+    setDataScope('custom')
+    syncBasketEmit()
+  }
+  hoveredTip.value = `已添加自定义数据「${newRow.program_name} · ${newRow.config_label}」(Mean=${newRow.if_trim.toFixed(2)}×, Max=${newRow.hwm_if.toFixed(2)}×)`
+}
+
+function importPastedManualLines() {
+  const lines = manualPasteText.value
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+  if (!lines.length) return
+  let addedCnt = 0
+  for (const ln of lines) {
+    const parts = ln.split(/[,\t;]+/).map((s) => s.trim())
+    if (parts.length < 3) continue
+    // 格式: 程序名, 配置名, 单核ms, 并发均值ms, [最坏ms], [通道], [核数]
+    const prog = parts[0] || '自定义程序'
+    const cfg = parts[1] || `粘贴项 #${addedCnt + 1}`
+    const solo = Math.max(0.01, parseFloat(parts[2]) || 10)
+    const mean = Math.max(0.01, parseFloat(parts[3] ?? String(solo)) || solo)
+    const hwm = Math.max(mean, parseFloat(parts[4] ?? String(mean * 1.05)) || mean * 1.05)
+    const chan = parts[5] || 'hetero'
+    const cores = Math.max(0, parseInt(parts[6] || '3', 10) || 3)
+    const p95 = Number(((mean + hwm) / 2).toFixed(3))
+    const net = Math.max(0, mean - solo)
+    const uid = `manual:paste:${Date.now()}:${addedCnt}`
+    manualCustomRows.value.push({
+      uid,
+      source_kind: 'IMPORT',
+      source_id: 0,
+      source_title: '批量粘贴添加',
+      board_id: 0,
+      board_name: '自定义粘贴',
+      program_key: `paste_${addedCnt}`,
+      program_name: prog,
+      config_label: cfg,
+      dominant_channel: chan,
+      active_cores: cores,
+      total_ws_kb: 2048,
+      core_summary: `粘贴录入 (${cores}C)`,
+      interferers: [],
+      rounds_n: 1,
+      solo_ms: Number(solo.toFixed(3)),
+      overhead_ms: 0,
+      min_ms: 0,
+      mean_ms: Number(mean.toFixed(3)),
+      p50_ms: Number(mean.toFixed(3)),
+      p95_ms: p95,
+      hwm_ms: Number(hwm.toFixed(3)),
+      net_delay_ms: Number(net.toFixed(3)),
+      net_pct: Number(((net / solo) * 100).toFixed(2)),
+      if_trim: Number((mean / solo).toFixed(3)),
+      p95_if: Number((p95 / solo).toFixed(3)),
+      hwm_if: Number((hwm / solo).toFixed(3)),
+      cv_pct: 1.5,
+      p_value: null,
+      significant_3pct: (net / solo) * 100 >= 3,
+      temp_c: null,
+      created_at: new Date().toISOString(),
+      starred: true,
+      archived: false,
+      dataset_group: '手动添加对比集',
+      note: '批量粘贴录入',
+    })
+    basketUids.value.push(uid)
+    addedCnt++
+  }
+  if (addedCnt > 0) {
+    manualPasteText.value = ''
+    showPasteBox.value = false
+    setDataScope('custom')
+    syncBasketEmit()
+    hoveredTip.value = `已批量粘贴并添加 ${addedCnt} 条自定义数据到当前图示`
+  }
+}
+
 const companionSeriesRows = computed(() => {
   const mode = companionDimMode()
   const map = new Map<string, DataLedgerRow[]>()
-  for (const r of props.rows) {
+  for (const r of scopedSourceRows.value) {
     const k = dimValOf(r, mode)
     const arr = map.get(k) || []
     arr.push(r)
@@ -288,10 +579,11 @@ function isolateSingleSeries(key: string) {
 }
 
 const effectiveRows = computed(() => {
-  if (!hiddenSeriesKeys.value.length) return props.rows
+  const src = scopedSourceRows.value
+  if (!hiddenSeriesKeys.value.length) return src
   const mode = companionDimMode()
-  const filtered = props.rows.filter((r) => !hiddenSeriesKeys.value.includes(dimValOf(r, mode)))
-  return filtered.length > 0 ? filtered : props.rows
+  const filtered = src.filter((r) => !hiddenSeriesKeys.value.includes(dimValOf(r, mode)))
+  return filtered.length > 0 ? filtered : src
 })
 
 const globalMeanValue = computed(() => {
@@ -468,16 +760,241 @@ const groupedBarData = computed(() => {
 const scalingLineData = computed(() => {
   const data = effectiveRows.value
   if (!data.length) return null
-  const progs = Array.from(new Set(data.map((r) => r.program_name))).slice(0, 6)
 
   const W = 720
-  const H = 265
+  const H = 268
   const padL = 54
   const padR = 22
   const padT = 26
-  const padB = 42
+  const padB = 46
   const innerW = W - padL - padR
   const innerH = H - padT - padB
+
+  // 模式 0: 按当前所选实验数据逐条绘制多指标折线图 (最适合自定义挑选的 N 条数据直观对比)
+  if (lineXMode.value === 'selected_items') {
+    const items = data.slice(0, 18)
+    const xLabels = items.map(
+      (r, idx) => `#${idx + 1} ${r.program_name.slice(0, 5)}·${r.config_label.slice(0, 6)}`,
+    )
+    const unit = metricMeta[metricKey.value].unit
+    let rawLines: Array<{
+      progName: string
+      shortName: string
+      color: string
+      shapeIdx: number
+      pts: Array<{ xi: number; xLabel: string; val: number; fullTip: string }>
+    }> = []
+
+    if (unit === 'ms') {
+      rawLines = [
+        {
+          progName: '最坏单轮耗时 HWM (ms)',
+          shortName: '最坏耗时 HWM',
+          color: '#8c3f39',
+          shapeIdx: 3,
+          pts: items.map((r, i) => ({
+            xi: i,
+            xLabel: `${r.program_name} · ${r.config_label}`,
+            val: r.hwm_ms,
+            fullTip: `#${i + 1} ${r.program_name} · ${r.config_label}: 最坏耗时=${r.hwm_ms.toFixed(2)}ms`,
+          })),
+        },
+        {
+          progName: 'P95 分位耗时 (ms)',
+          shortName: 'P95 分位耗时',
+          color: '#b07d3b',
+          shapeIdx: 2,
+          pts: items.map((r, i) => ({
+            xi: i,
+            xLabel: `${r.program_name} · ${r.config_label}`,
+            val: r.p95_ms,
+            fullTip: `#${i + 1} ${r.program_name} · ${r.config_label}: P95=${r.p95_ms.toFixed(2)}ms`,
+          })),
+        },
+        {
+          progName: '多核并发均值 Mean (ms)',
+          shortName: '并发均值 Mean',
+          color: '#2b4c7e',
+          shapeIdx: 1,
+          pts: items.map((r, i) => ({
+            xi: i,
+            xLabel: `${r.program_name} · ${r.config_label}`,
+            val: r.mean_ms,
+            fullTip: `#${i + 1} ${r.program_name} · ${r.config_label}: 并发均值=${r.mean_ms.toFixed(2)}ms`,
+          })),
+        },
+        {
+          progName: '单核隔离基线 T_solo (ms)',
+          shortName: '单核基线 Solo',
+          color: '#3d6b66',
+          shapeIdx: 0,
+          pts: items.map((r, i) => ({
+            xi: i,
+            xLabel: `${r.program_name} · ${r.config_label}`,
+            val: r.solo_ms,
+            fullTip: `#${i + 1} ${r.program_name} · ${r.config_label}: 单核基线=${r.solo_ms.toFixed(2)}ms`,
+          })),
+        },
+      ]
+    } else if (unit === '×') {
+      rawLines = [
+        {
+          progName: '单轮最坏减速比 HWM_IF (×)',
+          shortName: '最坏减速 HWM×',
+          color: '#8c3f39',
+          shapeIdx: 3,
+          pts: items.map((r, i) => ({
+            xi: i,
+            xLabel: `${r.program_name} · ${r.config_label}`,
+            val: r.hwm_if,
+            fullTip: `#${i + 1} ${r.program_name} · ${r.config_label}: 最坏减速=${r.hwm_if.toFixed(2)}×`,
+          })),
+        },
+        {
+          progName: 'P95 分位减速比 (×)',
+          shortName: 'P95 减速比×',
+          color: '#b07d3b',
+          shapeIdx: 2,
+          pts: items.map((r, i) => ({
+            xi: i,
+            xLabel: `${r.program_name} · ${r.config_label}`,
+            val: r.p95_if,
+            fullTip: `#${i + 1} ${r.program_name} · ${r.config_label}: P95减速=${r.p95_if.toFixed(2)}×`,
+          })),
+        },
+        {
+          progName: '平均减速比 Mean IF (×)',
+          shortName: '平均减速 IF×',
+          color: '#2b4c7e',
+          shapeIdx: 0,
+          pts: items.map((r, i) => ({
+            xi: i,
+            xLabel: `${r.program_name} · ${r.config_label}`,
+            val: r.if_trim,
+            fullTip: `#${i + 1} ${r.program_name} · ${r.config_label}: 平均减速=${r.if_trim.toFixed(2)}×`,
+          })),
+        },
+      ]
+    } else {
+      rawLines = [
+        {
+          progName: metricMeta[metricKey.value].label,
+          shortName: metricMeta[metricKey.value].label.slice(0, 14),
+          color: '#2b4c7e',
+          shapeIdx: 0,
+          pts: items.map((r, i) => ({
+            xi: i,
+            xLabel: `${r.program_name} · ${r.config_label}`,
+            val: metricValOf(r),
+            fullTip: `#${i + 1} ${r.program_name} · ${r.config_label}: ${fmtMetric(metricValOf(r))}`,
+          })),
+        },
+      ]
+    }
+
+    const allVals = rawLines.flatMap((s) => s.pts.map((p) => p.val))
+    const loY = yZeroBase.value ? 0 : unit === '×' ? Math.min(0.95, Math.min(...allVals) * 0.92) : Math.max(0, Math.min(...allVals) * 0.88)
+    const hiY = Math.max(loY + 0.35, Math.max(...allVals) * 1.12)
+    const xOf = (xi: number) =>
+      xLabels.length <= 1 ? padL + innerW / 2 : padL + 22 + (xi / (xLabels.length - 1)) * (innerW - 44)
+    const yOf = (v: number) => padT + innerH - ((v - loY) / (hiY - loY)) * innerH
+
+    const mappedSeries = rawLines.map((s) => {
+      const coords = s.pts.map((p) => ({ ...p, cx: xOf(p.xi), cy: yOf(p.val) }))
+      const path = coords.map((c, i) => `${i === 0 ? 'M' : 'L'}${c.cx.toFixed(1)},${c.cy.toFixed(1)}`).join(' ')
+      return { ...s, coords, path }
+    })
+
+    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => {
+      const v = loY + r * (hiY - loY)
+      return { y: yOf(v), label: fmtMetric(v) }
+    })
+    const xTicks = xLabels.map((lbl, idx) => ({
+      x: xOf(idx),
+      label: items.length > 10 ? `#${idx + 1}` : lbl.slice(0, 11),
+      fullLabel: `#${idx + 1} ${items[idx].program_name} · ${items[idx].config_label}`,
+      idx,
+    }))
+
+    let crosshair: null | {
+      cx: number
+      cy: number
+      color: string
+      xHeader: string
+      xShort: string
+      yShort: string
+      xPillX: number
+      yPillY: number
+      boxX: number
+      boxY: number
+      boxW: number
+      boxH: number
+      points: Array<{ id: string; label: string; yFmt: string; cy: number; color: string; isPrimary: boolean }>
+    } = null
+
+    if (mcgHover.value?.chart === 'scaling_line' && xTicks.length > 0) {
+      const { vx, vy } = mcgHover.value
+      if (vx >= padL && vx <= W - padR) {
+        let bestTick = xTicks[0]
+        for (const tk of xTicks) {
+          if (Math.abs(vx - tk.x) < Math.abs(vx - bestTick.x)) bestTick = tk
+        }
+        const rawPts = mappedSeries.map((s) => {
+          const hit = s.coords[bestTick.idx]
+          return {
+            id: s.progName,
+            label: s.shortName.slice(0, 11),
+            yFmt: fmtMetric(hit.val),
+            cy: hit.cy,
+            color: s.color,
+          }
+        })
+        let best = rawPts[0]
+        for (const p of rawPts) {
+          if (Math.abs(p.cy - vy) < Math.abs(best.cy - vy)) best = p
+        }
+        const points = rawPts.map((p) => ({ ...p, isPrimary: p.id === best.id }))
+        const boxW = 192
+        const boxH = 22 + points.length * 13.5
+        const boxX = bestTick.x + 10 + boxW > W - padR ? Math.max(padL + 4, bestTick.x - boxW - 10) : bestTick.x + 10
+        const boxY = Math.min(padT + innerH - boxH - 3, Math.max(padT + 3, best.cy - boxH / 2))
+        crosshair = {
+          cx: bestTick.x,
+          cy: best.cy,
+          color: best.color,
+          xHeader: bestTick.fullLabel.slice(0, 24),
+          xShort: `#${bestTick.idx + 1}`,
+          yShort: best.yFmt,
+          xPillX: Math.min(W - padR - 72, Math.max(padL, bestTick.x - 36)),
+          yPillY: Math.min(padT + innerH - 14, Math.max(padT, best.cy - 7)),
+          boxX,
+          boxY,
+          boxW,
+          boxH,
+          points,
+        }
+      }
+    }
+
+    return {
+      W,
+      H,
+      padL,
+      padR,
+      padT,
+      padB,
+      innerW,
+      innerH,
+      mappedSeries,
+      xTicks,
+      yTicks,
+      meanY: yOf(globalMeanValue.value),
+      meanLabel: fmtMetric(globalMeanValue.value),
+      crosshair,
+    }
+  }
+
+  const progs = Array.from(new Set(data.map((r) => r.program_name))).slice(0, 6)
 
   let xBuckets: Array<{ key: string | number; label: string }> = []
   if (lineXMode.value === 'active_cores') {
@@ -750,45 +1267,56 @@ const boxplotStripData = computed(() => {
 // ================================================================
 //  4. 二维色阶热力图 SVG (2D Color-Scale Heatmap with Colorbar)
 // ================================================================
+function heatmapDimValOf(r: DataLedgerRow, ax: HeatmapAxisKey): string {
+  if (ax === 'program_name') return r.program_name
+  if (ax === 'dominant_channel') return channelShort[r.dominant_channel] || r.dominant_channel
+  if (ax === 'active_cores') return `${r.active_cores}C (${r.active_cores}核)`
+  if (ax === 'dataset_group') return r.dataset_group || '未分组'
+  const ep = extractRowParams(r)
+  if (ax === 'ws_tier') {
+    return ep.perCoreWsKb >= 1024 ? `${(ep.perCoreWsKb / 1024).toFixed(0)}MiB` : `${ep.perCoreWsKb}KiB`
+  }
+  return ep.strideBytes >= 1024 ? `${ep.strideBytes / 1024}KiB步长` : `${ep.strideBytes}B步长`
+}
+
 const heatmapSvgData = computed(() => {
   const data = effectiveRows.value
   if (!data.length) return null
-  const rowNames = Array.from(new Set(data.map((r) => r.program_name))).slice(0, 8)
-  const colNames = Array.from(
-    new Set(
-      data.map((r) =>
-        groupDim.value === 'program_name'
-          ? channelShort[r.dominant_channel] || r.dominant_channel
-          : dimValOf(r, groupDim.value),
-      ),
-    ),
-  ).slice(0, 10)
+  const rAxis = heatmapRowAxis.value
+  const cAxis: HeatmapAxisKey =
+    heatmapColAxis.value === rAxis
+      ? rAxis === 'program_name'
+        ? 'dominant_channel'
+        : 'program_name'
+      : heatmapColAxis.value
+
+  const rowNames = Array.from(new Set(data.map((r) => heatmapDimValOf(r, rAxis)))).slice(0, 10)
+  const colNames = Array.from(new Set(data.map((r) => heatmapDimValOf(r, cAxis)))).slice(0, 10)
 
   const padL = 152
   const padR = 58
   const padT = 46
   const padB = 24
-  const cellW = Math.max(46, Math.min(76, Math.floor(490 / Math.max(1, colNames.length))))
-  const cellH = 28
+  const cellW = Math.max(48, Math.min(82, Math.floor(500 / Math.max(1, colNames.length))))
+  const cellH = 29
   const W = padL + colNames.length * cellW + padR
   const H = padT + rowNames.length * cellH + padB
 
   let minV = Infinity
   let maxV = -Infinity
-  const grid: Array<Array<{ val: number | null; text: string }>> = rowNames.map((rn) =>
+  const grid: Array<Array<{ val: number | null; text: string; count: number }>> = rowNames.map((rn) =>
     colNames.map((cn) => {
-      const sub = data.filter((r) => {
-        const cKey =
-          groupDim.value === 'program_name'
-            ? channelShort[r.dominant_channel] || r.dominant_channel
-            : dimValOf(r, groupDim.value)
-        return r.program_name === rn && cKey === cn
-      })
-      if (!sub.length) return { val: null, text: '—' }
-      const v = sub.reduce((s, x) => s + metricValOf(x), 0) / sub.length
+      const sub = data.filter(
+        (r) => heatmapDimValOf(r, rAxis) === rn && heatmapDimValOf(r, cAxis) === cn,
+      )
+      if (!sub.length) return { val: null, text: '—', count: 0 }
+      const v =
+        heatmapCellAgg.value === 'peak'
+          ? Math.max(...sub.map((x) => metricValOf(x)))
+          : sub.reduce((s, x) => s + metricValOf(x), 0) / sub.length
       minV = Math.min(minV, v)
       maxV = Math.max(maxV, v)
-      return { val: v, text: fmtMetric(v) }
+      return { val: v, text: fmtMetric(v), count: sub.length }
     }),
   )
 
@@ -801,13 +1329,13 @@ const heatmapSvgData = computed(() => {
   const colorOf = (v: number | null) => {
     if (v === null) return { fill: '#f3f5f8', fg: '#94a3b8' }
     const t = Math.min(1, Math.max(0, (v - minV) / span))
-    // 单色调灰蓝顺序热力色阶 (#f4f7fb -> #a9bed8 -> #2b4c7e)，低眩光不刺眼
-    const r = Math.round(244 - t * 201)
-    const g = Math.round(247 - t * 171)
-    const b = Math.round(251 - t * 125)
+    // 青灰 -> 松墨绿 -> 深赭红高对比热力色阶
+    const r = t < 0.5 ? Math.round(240 - (t / 0.5) * 182) : Math.round(58 + ((t - 0.5) / 0.5) * 98)
+    const g = t < 0.5 ? Math.round(246 - (t / 0.5) * 138) : Math.round(108 - ((t - 0.5) / 0.5) * 52)
+    const b = t < 0.5 ? Math.round(244 - (t / 0.5) * 142) : Math.round(102 - ((t - 0.5) / 0.5) * 48)
     return {
       fill: `rgb(${r},${g},${b})`,
-      fg: t > 0.62 ? '#ffffff' : '#1f2937',
+      fg: t > 0.38 ? '#ffffff' : '#1f2937',
     }
   }
 
@@ -818,6 +1346,7 @@ const heatmapSvgData = computed(() => {
         key: `${ri}_${ci}`,
         rowLabel: rowNames[ri],
         colLabel: colNames[ci],
+        count: c.count,
         x: padL + ci * cellW,
         y: padT + ri * cellH,
         fill: st.fill,
@@ -2642,6 +3171,551 @@ const parallelCoordsData = computed(() => {
 })
 
 // ================================================================
+//  18. 饼图 / 环形构成占比图 (Pie & Donut Composition Chart)
+// ================================================================
+const pieDonutData = computed(() => {
+  const data = effectiveRows.value
+  if (!data.length) return null
+
+  interface RawSlice {
+    key: string
+    label: string
+    value: number
+    valFmt: string
+    color?: string
+  }
+  let rawSlices: RawSlice[] = []
+  let centerTitle = ''
+  let centerValue = ''
+
+  if (pieMode.value === 'channel_delay') {
+    const map = new Map<string, number>()
+    for (const r of data) {
+      const k = channelShort[r.dominant_channel] || r.dominant_channel
+      map.set(k, (map.get(k) || 0) + Math.max(0.02, r.net_delay_ms))
+    }
+    const tot = Array.from(map.values()).reduce((s, v) => s + v, 0)
+    rawSlices = Array.from(map.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, v], i) => ({
+        key: k,
+        label: k,
+        value: v,
+        valFmt: `${v.toFixed(1)} ms`,
+        color: PALETTE[i % PALETTE.length],
+      }))
+    centerTitle = '总净争用延迟'
+    centerValue = `${tot.toFixed(1)} ms`
+  } else if (pieMode.value === 'channel_count') {
+    const map = new Map<string, number>()
+    for (const r of data) {
+      const k = dimValOf(r, groupDim.value)
+      map.set(k, (map.get(k) || 0) + 1)
+    }
+    rawSlices = Array.from(map.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, v], i) => ({
+        key: k,
+        label: k,
+        value: v,
+        valFmt: `${v} 条`,
+        color: PALETTE[i % PALETTE.length],
+      }))
+    centerTitle = '图示实验样本'
+    centerValue = `${data.length} 条`
+  } else if (pieMode.value === 'severity_band') {
+    const bands = [
+      { key: 'mild', label: '轻度干扰 (<1.4×)', cnt: 0, color: '#3d6b66' },
+      { key: 'mid', label: '中度争用 (1.4~2.2×)', cnt: 0, color: '#2b4c7e' },
+      { key: 'high', label: '高压减速 (2.2~3.2×)', cnt: 0, color: '#b07d3b' },
+      { key: 'extreme', label: '极端恶化 (≥3.2×)', cnt: 0, color: '#8c3f39' },
+    ]
+    for (const r of data) {
+      const v = r.hwm_if
+      if (v < 1.4) bands[0].cnt++
+      else if (v < 2.2) bands[1].cnt++
+      else if (v < 3.2) bands[2].cnt++
+      else bands[3].cnt++
+    }
+    rawSlices = bands
+      .filter((b) => b.cnt > 0)
+      .map((b) => ({
+        key: b.key,
+        label: b.label,
+        value: b.cnt,
+        valFmt: `${b.cnt} 条`,
+        color: b.color,
+      }))
+    centerTitle = '最坏减速分级'
+    centerValue = `${data.length} 条`
+  } else if (pieMode.value === 'program_share') {
+    const map = new Map<string, number>()
+    for (const r of data) {
+      const k = r.program_name.slice(0, 15)
+      map.set(k, (map.get(k) || 0) + Math.max(0.05, r.hwm_if - 1.0))
+    }
+    rawSlices = Array.from(map.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 7)
+      .map(([k, v], i) => ({
+        key: k,
+        label: k,
+        value: v,
+        valFmt: `累计+${v.toFixed(2)}×`,
+        color: PALETTE[i % PALETTE.length],
+      }))
+    centerTitle = '受测程序分布'
+    centerValue = `${rawSlices.length} 类`
+  } else {
+    // 物理四段总耗时构成占比 (T_solo / O_sync / ΔT_steady / ΔT_tail)
+    let sumSolo = 0
+    let sumOvh = 0
+    let sumSteady = 0
+    let sumTail = 0
+    for (const r of data) {
+      sumSolo += Math.max(0.01, r.solo_ms)
+      sumOvh += Math.max(0, r.overhead_ms)
+      sumSteady += Math.max(0, r.net_delay_ms)
+      sumTail += Math.max(0, r.hwm_ms - r.solo_ms - r.overhead_ms - r.net_delay_ms)
+    }
+    const stages = [
+      { key: 'solo', label: '单核有效计算 T_solo', value: sumSolo, color: '#3d6b66' },
+      { key: 'steady', label: '稳态共享争用 ΔT_net', value: sumSteady, color: '#2b4c7e' },
+      { key: 'tail', label: '长尾突发抖动 ΔT_tail', value: sumTail, color: '#8c3f39' },
+      { key: 'ovh', label: '线程同步开销 O_sync', value: sumOvh, color: '#7b8794' },
+    ]
+    const totMs = sumSolo + sumOvh + sumSteady + sumTail
+    rawSlices = stages
+      .filter((s) => s.value > 0.001)
+      .map((s) => ({
+        key: s.key,
+        label: s.label,
+        value: s.value,
+        valFmt: `${(s.value / data.length).toFixed(2)} ms/均`,
+        color: s.color,
+      }))
+    centerTitle = '平均最坏总耗时'
+    centerValue = `${(totMs / data.length).toFixed(1)} ms`
+  }
+
+  const totalVal = Math.max(1e-9, rawSlices.reduce((s, x) => s + x.value, 0))
+  const W = 720
+  const H = 276
+  const cx = 205
+  const cy = 138
+  const R = 94
+  const rIn = pieDonutRing.value ? 48 : 0
+
+  let curAngle = -Math.PI / 2
+  const sectors = rawSlices.map((sl, idx) => {
+    const frac = sl.value / totalVal
+    const sweep = Math.min(Math.PI * 2 - 0.0004, Math.max(0.002, frac * Math.PI * 2))
+    const a0 = curAngle
+    const a1 = curAngle + sweep
+    const mid = (a0 + a1) / 2
+    curAngle += frac * Math.PI * 2
+
+    const largeArc = sweep > Math.PI ? 1 : 0
+    const x0 = cx + Math.cos(a0) * R
+    const y0 = cy + Math.sin(a0) * R
+    const x1 = cx + Math.cos(a1) * R
+    const y1 = cy + Math.sin(a1) * R
+
+    let path = ''
+    if (rIn > 0) {
+      const ix1 = cx + Math.cos(a1) * rIn
+      const iy1 = cy + Math.sin(a1) * rIn
+      const ix0 = cx + Math.cos(a0) * rIn
+      const iy0 = cy + Math.sin(a0) * rIn
+      path = `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 ${largeArc} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} L ${ix1.toFixed(2)} ${iy1.toFixed(2)} A ${rIn} ${rIn} 0 ${largeArc} 0 ${ix0.toFixed(2)} ${iy0.toFixed(2)} Z`
+    } else {
+      path = `M ${cx} ${cy} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 ${largeArc} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`
+    }
+
+    const lx1 = cx + Math.cos(mid) * (R + 4)
+    const ly1 = cy + Math.sin(mid) * (R + 4)
+    const lx2 = cx + Math.cos(mid) * (R + 17)
+    const ly2 = cy + Math.sin(mid) * (R + 17)
+    const isRight = Math.cos(mid) >= 0
+
+    return {
+      idx,
+      key: sl.key,
+      label: sl.label,
+      valFmt: sl.valFmt,
+      pct: Number((frac * 100).toFixed(1)),
+      color: sl.color || PALETTE[idx % PALETTE.length],
+      path,
+      showCallout: frac >= 0.055,
+      lx1,
+      ly1,
+      lx2,
+      ly2,
+      tx: lx2 + (isRight ? 5 : -5),
+      anchor: (isRight ? 'start' : 'end') as 'start' | 'end',
+      dxHover: Math.cos(mid) * 5,
+      dyHover: Math.sin(mid) * 5,
+    }
+  })
+
+  return { W, H, cx, cy, R, rIn, centerTitle, centerValue, sectors }
+})
+
+// ================================================================
+//  19. 二维连续核密度热力热点图 (2D Gaussian Thermal Hotspot Map)
+// ================================================================
+const hotspotMapData = computed(() => {
+  const data = effectiveRows.value
+  if (!data.length) return null
+
+  const W = 720
+  const H = 278
+  const padL = 58
+  const padR = 62
+  const padT = 26
+  const padB = 38
+  const innerW = W - padL - padR
+  const innerH = H - padT - padB
+
+  const getCoords = (r: DataLedgerRow): { x: number; y: number } => {
+    const ep = extractRowParams(r)
+    if (hotspotPlane.value === 'ws_stride') {
+      return {
+        x: Math.log2(Math.max(4, ep.perCoreWsKb)),
+        y: Math.log2(Math.max(1, ep.strideBytes)),
+      }
+    }
+    if (hotspotPlane.value === 'cores_ws') {
+      return {
+        x: Math.max(0, r.active_cores),
+        y: Math.log2(Math.max(16, r.total_ws_kb || ep.perCoreWsKb)),
+      }
+    }
+    if (hotspotPlane.value === 'if_jitter') {
+      return {
+        x: r.if_trim,
+        y: r.cv_pct,
+      }
+    }
+    return {
+      x: r.solo_ms,
+      y: r.hwm_ms,
+    }
+  }
+
+  const fmtX = (v: number): string => {
+    if (hotspotPlane.value === 'ws_stride') {
+      const kb = Math.round(Math.pow(2, v))
+      return kb >= 1024 ? `${(kb / 1024).toFixed(0)}MiB` : `${kb}KiB`
+    }
+    if (hotspotPlane.value === 'cores_ws') return `${v.toFixed(1)}C`
+    if (hotspotPlane.value === 'if_jitter') return `${v.toFixed(2)}×`
+    return `${v.toFixed(1)}ms`
+  }
+
+  const fmtY = (v: number): string => {
+    if (hotspotPlane.value === 'ws_stride') {
+      const b = Math.round(Math.pow(2, v))
+      return b >= 1024 ? `${Math.round(b / 1024)}KiB` : `${b}B`
+    }
+    if (hotspotPlane.value === 'cores_ws') {
+      const kb = Math.round(Math.pow(2, v))
+      return kb >= 1024 ? `${(kb / 1024).toFixed(0)}MiB` : `${kb}KiB`
+    }
+    if (hotspotPlane.value === 'if_jitter') return `${v.toFixed(1)}%`
+    return `${v.toFixed(1)}ms`
+  }
+
+  const planeAxisNames: Record<HotspotPlaneKey, { xName: string; yName: string }> = {
+    ws_stride: { xName: '单核工作集容量 (KiB/MiB)', yName: '访问步长 Stride (B/KiB)' },
+    cores_ws: { xName: '并发干扰核数 (Cores)', yName: '后台总工作集容量' },
+    if_jitter: { xName: '稳态平均减速比 IF (×)', yName: '运行波动率 CV (%)' },
+    solo_hwm: { xName: '单核基线耗时 T_solo (ms)', yName: '多核最坏耗时 HWM (ms)' },
+  }
+
+  const ptsRaw = data.map((r) => {
+    const c = getCoords(r)
+    const w = Math.max(0.05, metricValOf(r))
+    return { row: r, x: c.x, y: c.y, w }
+  })
+
+  const xs = ptsRaw.map((p) => p.x)
+  const ys = ptsRaw.map((p) => p.y)
+  const rawMinX = Math.min(...xs)
+  const rawMaxX = Math.max(...xs)
+  const rawMinY = Math.min(...ys)
+  const rawMaxY = Math.max(...ys)
+  const padSpanX = Math.max(0.6, (rawMaxX - rawMinX) * 0.14)
+  const padSpanY = Math.max(0.6, (rawMaxY - rawMinY) * 0.14)
+  const minX = rawMinX - padSpanX
+  const maxX = rawMaxX + padSpanX
+  const minY = rawMinY - padSpanY
+  const maxY = rawMaxY + padSpanY
+
+  const xOf = (v: number) => padL + ((v - minX) / Math.max(1e-6, maxX - minX)) * innerW
+  const yOf = (v: number) => padT + innerH - ((v - minY) / Math.max(1e-6, maxY - minY)) * innerH
+
+  // 计算 34 × 20 连续高斯核密度加权热点场
+  const NX = 34
+  const NY = 20
+  const sigX = Math.max(0.15, (maxX - minX) * 0.11)
+  const sigY = Math.max(0.15, (maxY - minY) * 0.12)
+  const tileW = innerW / NX + 0.8
+  const tileH = innerH / NY + 0.8
+
+  const rawGrid: Array<{ gx: number; gy: number; px: number; py: number; heat: number }> = []
+  let maxHeat = 1e-6
+  let minHeat = Infinity
+  for (let iy = 0; iy < NY; iy++) {
+    const yv = maxY - ((iy + 0.5) / NY) * (maxY - minY)
+    for (let ix = 0; ix < NX; ix++) {
+      const xv = minX + ((ix + 0.5) / NX) * (maxX - minX)
+      let hSum = 0
+      for (const p of ptsRaw) {
+        const dx = (xv - p.x) / sigX
+        const dy = (yv - p.y) / sigY
+        const d2 = dx * dx + dy * dy
+        if (d2 < 11) {
+          hSum += p.w * Math.exp(-0.5 * d2)
+        }
+      }
+      if (hSum > maxHeat) maxHeat = hSum
+      if (hSum < minHeat) minHeat = hSum
+      rawGrid.push({
+        gx: ix,
+        gy: iy,
+        px: padL + (ix / NX) * innerW,
+        py: padT + (iy / NY) * innerH,
+        heat: hSum,
+      })
+    }
+  }
+
+  const heatColor = (t: number): string => {
+    // 连续红外热点色谱：清透冰蓝 -> 翡翠绿 -> 琥珀黄 -> 炽热深红热点核
+    if (t < 0.22) {
+      const k = t / 0.22
+      return `rgb(${Math.round(238 - k * 54)},${Math.round(246 - k * 24)},${Math.round(250 - k * 14)})`
+    }
+    if (t < 0.5) {
+      const k = (t - 0.22) / 0.28
+      return `rgb(${Math.round(184 - k * 110)},${Math.round(222 - k * 36)},${Math.round(236 - k * 96)})`
+    }
+    if (t < 0.78) {
+      const k = (t - 0.5) / 0.28
+      return `rgb(${Math.round(74 + k * 158)},${Math.round(186 - k * 32)},${Math.round(140 - k * 82)})`
+    }
+    const k = (t - 0.78) / 0.22
+    return `rgb(${Math.round(232 - k * 52)},${Math.round(154 - k * 102)},${Math.round(58 - k * 14)})`
+  }
+
+  const tiles = rawGrid.map((g, idx) => {
+    const norm = Math.min(1, Math.max(0, (g.heat - minHeat) / Math.max(1e-6, maxHeat - minHeat)))
+    return {
+      id: idx,
+      x: g.px,
+      y: g.py,
+      w: tileW,
+      h: tileH,
+      fill: heatColor(norm),
+    }
+  })
+
+  const sampleDots = ptsRaw.map((p) => ({
+    row: p.row,
+    cx: xOf(p.x),
+    cy: yOf(p.y),
+    valFmt: fmtMetric(p.w),
+    tip: `[样本] ${p.row.program_name} · ${p.row.config_label}: (${fmtX(p.x)}, ${fmtY(p.y)}) → ${fmtMetric(p.w)}`,
+  }))
+
+  // 识别空间互不重叠的 Top-3 极值热点核心坐标 (Hotspot Peaks)
+  const sortedByMetric = [...sampleDots].sort((a, b) => metricValOf(b.row) - metricValOf(a.row))
+  const peaks: Array<{
+    rank: number
+    cx: number
+    cy: number
+    label: string
+    valFmt: string
+    boxX: number
+    boxY: number
+  }> = []
+  for (const cand of sortedByMetric) {
+    if (peaks.length >= 3) break
+    const tooClose = peaks.some((pk) => Math.hypot(pk.cx - cand.cx, pk.cy - cand.cy) < 48)
+    if (!tooClose) {
+      const rank = peaks.length + 1
+      const boxW = 132
+      const boxX = cand.cx + 10 + boxW > W - padR ? Math.max(padL + 3, cand.cx - boxW - 8) : cand.cx + 9
+      const boxY = Math.min(padT + innerH - 22, Math.max(padT + 4, cand.cy - 11))
+      peaks.push({
+        rank,
+        cx: cand.cx,
+        cy: cand.cy,
+        label: `#${rank} ${cand.row.program_name.slice(0, 7)}`,
+        valFmt: cand.valFmt,
+        boxX,
+        boxY,
+      })
+    }
+  }
+
+  const xTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+    const v = minX + t * (maxX - minX)
+    return { x: xOf(v), label: fmtX(v) }
+  })
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+    const v = minY + t * (maxY - minY)
+    return { y: yOf(v), label: fmtY(v) }
+  })
+
+  const legendStops = Array.from({ length: 12 }, (_, i) => ({
+    y: padT + (i / 12) * innerH,
+    h: innerH / 12 + 0.6,
+    fill: heatColor(1 - i / 11),
+  }))
+
+  return {
+    W,
+    H,
+    padL,
+    padR,
+    padT,
+    padB,
+    innerW,
+    innerH,
+    xName: planeAxisNames[hotspotPlane.value].xName,
+    yName: planeAxisNames[hotspotPlane.value].yName,
+    tiles,
+    sampleDots,
+    peaks,
+    xTicks,
+    yTicks,
+    legendX: padL + innerW + 12,
+    legendStops,
+  }
+})
+
+// ================================================================
+//  20. 标准垂直对称核密度小提琴图 (Classic Vertical Symmetric Violin Plot)
+// ================================================================
+const symmetricViolinData = computed(() => {
+  const data = effectiveRows.value
+  if (!data.length) return null
+  const buckets = new Map<string, number[]>()
+  for (const r of data) {
+    const gk = dimValOf(r, groupDim.value)
+    const arr = buckets.get(gk) || []
+    arr.push(metricValOf(r))
+    buckets.set(gk, arr)
+  }
+
+  const keys = Array.from(buckets.keys()).slice(0, 8)
+  const W = 720
+  const H = 276
+  const padL = 56
+  const padR = 20
+  const padT = 24
+  const padB = 46
+  const innerW = W - padL - padR
+  const innerH = H - padT - padB
+
+  const allVals = data.map((r) => metricValOf(r))
+  const loY = yZeroBase.value ? 0 : Math.max(0, Math.min(...allVals) * 0.88)
+  const hiY = Math.max(loY + 0.35, Math.max(...allVals) * 1.12)
+  const spanY = Math.max(0.2, hiY - loY)
+  const yOf = (v: number) => padT + innerH - ((Math.min(hiY, Math.max(loY, v)) - loY) / spanY) * innerH
+
+  const slotW = innerW / Math.max(1, keys.length)
+  const maxHalfW = Math.min(34, slotW * 0.38)
+  const kdeSteps = 34
+
+  const violins = keys.map((k, ki) => {
+    const vals = (buckets.get(k) || []).slice().sort((a, b) => a - b)
+    const n = vals.length
+    const cx = padL + ki * slotW + slotW / 2
+    const minV = vals[0]
+    const q1 = quantile(vals, 0.25)
+    const med = quantile(vals, 0.5)
+    const q3 = quantile(vals, 0.75)
+    const maxV = vals[n - 1]
+    const meanV = vals.reduce((s, v) => s + v, 0) / n
+    const variance = vals.reduce((s, v) => s + (v - meanV) ** 2, 0) / Math.max(1, n)
+    const std = Math.max(spanY * 0.04, Math.sqrt(variance))
+    const bw = Math.max(spanY * 0.045, 1.06 * std * Math.pow(Math.max(2, n), -0.2))
+
+    const vLo = Math.max(loY, minV - bw * 1.35)
+    const vHi = Math.min(hiY, maxV + bw * 1.35)
+    const gridYs = Array.from({ length: kdeSteps + 1 }, (_, i) => vLo + (i / kdeSteps) * Math.max(0.05, vHi - vLo))
+
+    const densities = gridYs.map((gy) => {
+      let s = 0
+      for (const v of vals) {
+        const u = (gy - v) / bw
+        s += Math.exp(-0.5 * u * u)
+      }
+      return s / (n * bw)
+    })
+    const peakD = Math.max(1e-9, ...densities)
+
+    const rightSide = gridYs.map((gy, gi) => {
+      const hw = (densities[gi] / peakD) * maxHalfW
+      return `${(cx + hw).toFixed(1)},${yOf(gy).toFixed(1)}`
+    })
+    const leftSide = [...gridYs].reverse().map((gy, rgi) => {
+      const gi = gridYs.length - 1 - rgi
+      const hw = (densities[gi] / peakD) * maxHalfW
+      return `${(cx - hw).toFixed(1)},${yOf(gy).toFixed(1)}`
+    })
+    const violinPath = `M ${rightSide[0]} L ${rightSide.join(' L ')} L ${leftSide.join(' L ')} Z`
+
+    const dots = vals.map((v, vi) => ({
+      cx: cx + (((vi * 19 + ki * 7) % 9) - 4) * 1.4,
+      cy: yOf(v),
+    }))
+
+    return {
+      key: k,
+      color: PALETTE[ki % PALETTE.length],
+      n,
+      cx,
+      minV,
+      q1,
+      med,
+      q3,
+      maxV,
+      yMin: yOf(minV),
+      yQ1: yOf(q1),
+      yMed: yOf(med),
+      yQ3: yOf(q3),
+      yMax: yOf(maxV),
+      violinPath,
+      dots,
+    }
+  })
+
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+    const v = loY + t * spanY
+    return { y: yOf(v), label: fmtMetric(v) }
+  })
+
+  return {
+    W,
+    H,
+    padL,
+    padR,
+    padT,
+    padB,
+    innerW,
+    innerH,
+    violins,
+    yTicks,
+    meanY: yOf(globalMeanValue.value),
+    meanLabel: fmtMetric(globalMeanValue.value),
+  }
+})
+
+// ================================================================
 //  一键导出当前图表为矢量 SVG 或高清 2× DPI PNG
 // ================================================================
 function exportCurrentChart(format: 'svg' | 'png') {
@@ -2713,7 +3787,12 @@ function exportCurrentChart(format: 'svg' | 'png') {
     <!-- 顶部停靠式拉丝石板灰窗口标题栏 (Docked Pane Chrome) -->
     <div class="mcg-dock-titlebar">
       <div class="mcg-title-left">
-        <h4>{{ title || `实验数据可视化分析台（样本 ${effectiveRows.length}/${rows.length} 条）` }}</h4>
+        <h4>
+          {{ title || '多维可视化图示与自定义数据分析台' }}
+          <span class="mcg-scope-badge">
+            {{ dataScope === 'custom' ? `自定义已选 ${effectiveRows.length} 条` : `筛选集 ${effectiveRows.length} 条` }} · 当前：{{ chartTitleOf(activeChart) }}
+          </span>
+        </h4>
       </div>
       <div class="mcg-export-btns">
         <div class="mcg-layout-switch" title="切换左表右图同步分屏或单画布全宽视图">
@@ -2732,47 +3811,245 @@ function exportCurrentChart(format: 'svg' | 'png') {
             全宽画布
           </button>
         </div>
-        <button type="button" class="btn-fig" :disabled="!rows.length" @click="fullscreenOpen = !fullscreenOpen">
+        <button type="button" class="btn-fig" :disabled="!effectiveRows.length" @click="fullscreenOpen = !fullscreenOpen">
           {{ fullscreenOpen ? '✕ 退出全屏' : '⊕ 全屏检视' }}
         </button>
-        <button type="button" class="btn-fig" :disabled="!rows.length" @click="exportCurrentChart('svg')">
+        <button type="button" class="btn-fig" :disabled="!effectiveRows.length" @click="exportCurrentChart('svg')">
           导出 SVG
         </button>
-        <button type="button" class="btn-fig primary" :disabled="!rows.length" @click="exportCurrentChart('png')">
+        <button type="button" class="btn-fig primary" :disabled="!effectiveRows.length" @click="exportCurrentChart('png')">
           导出 PNG (2×)
         </button>
       </div>
     </div>
 
-    <!-- 图表类型切换与坐标/图层控制器 -->
+    <!-- 图表类型切换、自定义选数据与坐标控制器 -->
     <div class="mcg-toolbar">
-      <!-- 两级图表分层切换：一级图表大类 ▸ 二级具体图表 -->
-      <div class="chart-hierarchy-bar">
-        <div class="chb-groups" role="tablist" aria-label="图表分类">
+      <!-- 第 1 排：自定义添加到图示中的数据源控制舱 -->
+      <div class="mcg-data-bar">
+        <span class="mdb-lbl">图示数据：</span>
+        <div class="mdb-scope-pills">
           <button
-            v-for="grp in chartGroups"
-            :key="grp.key"
             type="button"
-            class="chb-grp-btn"
-            :class="{ active: activeChartGroup === grp.key }"
-            @click="selectChartGroup(grp.key)"
+            class="mdb-pill"
+            :class="{ active: dataScope === 'all' }"
+            @click="setDataScope('all')"
           >
-            {{ grp.label }}
+            当前筛选集 ({{ baseAvailableRows.length }} 条)
+          </button>
+          <button
+            type="button"
+            class="mdb-pill"
+            :class="{ active: dataScope === 'custom' }"
+            @click="setDataScope('custom'); if (!customBasketRows.length) showDataPicker = true"
+          >
+            自定义已选数据 ({{ customBasketRows.length }} 条)
           </button>
         </div>
-        <span class="chb-sep" aria-hidden="true">▸</span>
+
+        <button
+          type="button"
+          class="btn-fig primary"
+          @click="showDataPicker = !showDataPicker"
+        >
+          {{ showDataPicker ? '▴ 收起选数据面板' : '➕ 自定义挑选/添加数据到图示' }}
+        </button>
+        <button
+          type="button"
+          class="btn-fig"
+          @click="showDataPicker = true; showManualForm = !showManualForm"
+        >
+          ✍️ 手动录入对比数据点
+        </button>
+        <button
+          v-if="customBasketRows.length > 0"
+          type="button"
+          class="btn-fig"
+          @click="clearBasket(); setDataScope('all')"
+        >
+          清空已选 ({{ customBasketRows.length }})
+        </button>
+      </div>
+
+      <!-- 可展开的「自定义挑选已有记录 + 手动录入数据点」双栏工作面板 -->
+      <div v-if="showDataPicker" class="mcg-picker-drawer">
+        <!-- 左栏：从全平台历史实验池自由勾选加入当前图示 -->
+        <div class="mpd-col">
+          <div class="mpd-hd">
+            <strong>① 从已有实验记录中勾选添加到图示 ({{ pickerFilteredCandidates.length }} 条可选)</strong>
+            <div class="mpd-quick-btns">
+              <button type="button" class="btn-pane-xs" @click="addBatchToBasket('top6')">+ 最慢 Top 6</button>
+              <button type="button" class="btn-pane-xs" @click="addBatchToBasket('gradient6')">+ 轻中重梯度 6 条</button>
+              <button type="button" class="btn-pane-xs" @click="addBatchToBasket('filtered_all')">+ 当前列表全加</button>
+            </div>
+          </div>
+          <div class="mpd-filters">
+            <input v-model="pickerSearch" placeholder="搜索程序 / 配置 / 板卡 / 通道..." class="mpd-inp" />
+            <select v-model="pickerProg" class="mpd-sel">
+              <option value="ALL">全部程序 ({{ pickerProgramOptions.length }})</option>
+              <option v-for="p in pickerProgramOptions" :key="p" :value="p">{{ p }}</option>
+            </select>
+            <select v-model="pickerChan" class="mpd-sel">
+              <option value="ALL">全部通道</option>
+              <option v-for="ch in pickerChannelOptions" :key="ch" :value="ch">{{ channelShort[ch] || ch }}</option>
+            </select>
+          </div>
+          <div class="mpd-list">
+            <div
+              v-for="cand in pickerFilteredCandidates.slice(0, 80)"
+              :key="cand.uid"
+              class="mpd-item"
+              :class="{ picked: isRowInBasket(cand.uid) }"
+              @click="toggleBasketRow(cand.uid)"
+            >
+              <button type="button" class="mpd-add-btn" :class="{ on: isRowInBasket(cand.uid) }">
+                {{ isRowInBasket(cand.uid) ? '✓ 已入图' : '+ 加入' }}
+              </button>
+              <div class="mpd-meta">
+                <strong>{{ cand.program_name }} · {{ cand.config_label }}</strong>
+                <small>{{ cand.board_name }} · {{ cand.active_cores }}C · {{ channelShort[cand.dominant_channel] || cand.dominant_channel }}</small>
+              </div>
+              <span class="mpd-num">
+                {{ cand.solo_ms.toFixed(1) }}→{{ cand.mean_ms.toFixed(1) }}ms
+                <b>({{ cand.hwm_if.toFixed(2) }}×)</b>
+              </span>
+            </div>
+            <div v-if="!pickerFilteredCandidates.length" class="mpd-empty">没有匹配该搜索条件的候选记录</div>
+          </div>
+        </div>
+
+        <!-- 右栏：当前图示数据篮（可上下调整顺序/移除）+ 手动录入/粘贴自定义数据点 -->
+        <div class="mpd-col">
+          <div class="mpd-hd">
+            <strong>② 当前图示已选数据篮 ({{ customBasketRows.length }} 条 · 按此顺序绘图)</strong>
+            <div class="mpd-quick-btns">
+              <button type="button" class="btn-pane-xs" @click="showManualForm = !showManualForm">
+                {{ showManualForm ? '收起手动录入' : '+ 手动输入新数据' }}
+              </button>
+              <button v-if="customBasketRows.length > 0" type="button" class="btn-pane-xs" @click="clearBasket">清空</button>
+            </div>
+          </div>
+
+          <!-- 手动新增自定义数据点表单 -->
+          <div v-if="showManualForm" class="mpd-manual-box">
+            <div class="mmb-grid">
+              <label>程序名<input v-model="manualDraft.program_name" /></label>
+              <label>方案标签<input v-model="manualDraft.config_label" /></label>
+              <label>
+                干扰类型
+                <select v-model="manualDraft.dominant_channel">
+                  <option v-for="(lbl, ck) in channelShort" :key="ck" :value="ck">{{ lbl }}</option>
+                </select>
+              </label>
+              <label>核数<input type="number" min="0" max="16" v-model.number="manualDraft.active_cores" /></label>
+              <label>单核 Solo(ms)<input type="number" step="0.1" min="0.01" v-model.number="manualDraft.solo_ms" /></label>
+              <label>并发均值(ms)<input type="number" step="0.1" min="0.01" v-model.number="manualDraft.mean_ms" /></label>
+              <label>最坏 HWM(ms)<input type="number" step="0.1" min="0.01" v-model.number="manualDraft.hwm_ms" /></label>
+              <div class="mmb-btns">
+                <button type="button" class="btn-fig primary" @click="addManualDataPoint">➕ 添加进图</button>
+                <button type="button" class="btn-fig" @click="showPasteBox = !showPasteBox">批量粘贴</button>
+              </div>
+            </div>
+            <div v-if="showPasteBox" class="mmb-paste">
+              <textarea
+                v-model="manualPasteText"
+                rows="3"
+                placeholder="每行一条，逗号或Tab分隔：程序名, 方案名, 单核ms, 并发均值ms, 最坏ms&#10;示例：姿态解算, RTOS隔离前, 8.2, 15.4, 19.6"
+              ></textarea>
+              <button type="button" class="btn-fig primary" @click="importPastedManualLines">导入粘贴内容入图</button>
+            </div>
+          </div>
+
+          <div class="mpd-list">
+            <div v-if="!customBasketRows.length" class="mpd-empty">
+              尚未单独勾选数据。点击左侧记录「+ 加入」或「+ 最慢 Top 6」，即可自由组合专属对比图示！
+            </div>
+            <div
+              v-for="(br, bi) in customBasketRows"
+              :key="br.uid"
+              class="mpd-item basket-row"
+            >
+              <span class="mpd-rank">#{{ bi + 1 }}</span>
+              <div class="mpd-meta">
+                <strong>{{ br.program_name }} · {{ br.config_label }}</strong>
+                <small>{{ channelShort[br.dominant_channel] || br.dominant_channel }} · 平均 {{ br.if_trim.toFixed(2) }}× / 最坏 {{ br.hwm_if.toFixed(2) }}×</small>
+              </div>
+              <div class="mpd-order-btns">
+                <button type="button" title="上移顺序" :disabled="bi === 0" @click="moveBasketItem(bi, -1)">↑</button>
+                <button type="button" title="下移顺序" :disabled="bi === customBasketRows.length - 1" @click="moveBasketItem(bi, 1)">↓</button>
+                <button type="button" class="rm" title="从图示移除" @click="toggleBasketRow(br.uid)">✕</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 第 2 排：一目了然的八大常用核心图示直达排（附带矢量微缩图标） + 更多专业实时图示 -->
+      <div class="chart-hierarchy-bar">
+        <span class="mdb-lbl">常用图示：</span>
         <div class="chart-type-strip">
           <button
-            v-for="ct in currentGroupCharts"
+            v-for="ct in coreVisualCharts"
             :key="ct.key"
             type="button"
-            class="ct-btn"
+            class="ct-btn visual-pill"
             :class="{ active: activeChart === ct.key }"
+            :title="ct.tip"
             @click="activeChart = ct.key"
           >
+            <!-- 精致矢量微缩图示图标 -->
+            <svg viewBox="0 0 16 16" class="core-icon-svg" aria-hidden="true">
+              <template v-if="ct.icon === 'line'">
+                <polyline points="1.5,12.5 5.5,7.5 10,9.5 14.5,3" fill="none" stroke="currentColor" stroke-width="1.7" />
+                <circle cx="5.5" cy="7.5" r="1.5" fill="currentColor" />
+                <circle cx="10" cy="9.5" r="1.5" fill="currentColor" />
+                <circle cx="14.5" cy="3" r="1.5" fill="currentColor" />
+              </template>
+              <template v-else-if="ct.icon === 'pie'">
+                <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" />
+                <path d="M8,8 L8,2 A6,6 0 0,1 13.5,10.4 Z" fill="currentColor" opacity="0.65" />
+              </template>
+              <template v-else-if="ct.icon === 'violin'">
+                <path d="M8,1.5 C11.5,4.2 12.2,6.5 10.2,8.5 C12,10.5 10.5,13 8,14.5 C5.5,13 4,10.5 5.8,8.5 C3.8,6.5 4.5,4.2 8,1.5 Z" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1.4" />
+                <line x1="8" y1="4.5" x2="8" y2="11.5" stroke="currentColor" stroke-width="1.6" />
+              </template>
+              <template v-else-if="ct.icon === 'heatmap'">
+                <rect x="1.5" y="2" width="5.8" height="5.5" fill="currentColor" opacity="0.9" />
+                <rect x="8.7" y="2" width="5.8" height="5.5" fill="currentColor" opacity="0.35" />
+                <rect x="1.5" y="8.6" width="5.8" height="5.5" fill="currentColor" opacity="0.45" />
+                <rect x="8.7" y="8.6" width="5.8" height="5.5" fill="currentColor" opacity="0.78" />
+              </template>
+              <template v-else-if="ct.icon === 'hotspot'">
+                <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.1" opacity="0.45" />
+                <circle cx="8" cy="8" r="3.8" fill="currentColor" opacity="0.35" />
+                <circle cx="8" cy="8" r="1.9" fill="currentColor" />
+              </template>
+              <template v-else-if="ct.icon === 'bar'">
+                <rect x="2" y="8.5" width="3" height="5.5" fill="currentColor" opacity="0.65" />
+                <rect x="6.5" y="3.5" width="3" height="10.5" fill="currentColor" />
+                <rect x="11" y="6" width="3" height="8" fill="currentColor" opacity="0.8" />
+              </template>
+              <template v-else-if="ct.icon === 'box'">
+                <line x1="8" y1="1.8" x2="8" y2="14.2" stroke="currentColor" stroke-width="1.4" />
+                <rect x="4.5" y="5" width="7" height="6" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1.4" />
+                <line x1="4.5" y1="8.2" x2="11.5" y2="8.2" stroke="currentColor" stroke-width="1.6" />
+              </template>
+              <template v-else>
+                <polygon points="8,1.8 14,6.2 11.7,13.5 4.3,13.5 2,6.2" fill="currentColor" fill-opacity="0.24" stroke="currentColor" stroke-width="1.4" />
+              </template>
+            </svg>
             <span>{{ ct.label }}</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          class="ct-btn"
+          :class="{ active: showMoreExpertCharts || isExpertChartActive }"
+          @click="showMoreExpertCharts = !showMoreExpertCharts"
+        >
+          更多专业实时图示 (12类) {{ showMoreExpertCharts || isExpertChartActive ? '▴' : '▾' }}
+        </button>
 
         <button
           v-if="activeChart !== 'quad_overview'"
@@ -2783,6 +4060,23 @@ function exportCurrentChart(format: 'svg' | 'png') {
           @click="togglePinGalleryChart(activeChart)"
         >
           {{ isGalleryChartPinned(activeChart) ? '📌 已固定对照' : '⊕ 固定当前图' }}
+        </button>
+      </div>
+
+      <!-- 按需展开的第 3 排：12 类嵌入式实时确定性与高维科研图示 -->
+      <div v-if="showMoreExpertCharts || isExpertChartActive" class="expert-chart-strip">
+        <span class="mdb-lbl">专业实时与高维：</span>
+        <button
+          v-for="ec in expertExtraCharts"
+          :key="ec.key"
+          type="button"
+          class="ct-btn"
+          :class="{ active: activeChart === ec.key }"
+          :title="ec.tip"
+          @click="activeChart = ec.key"
+        >
+          <small class="ec-badge">{{ ec.badge }}</small>
+          <span>{{ ec.label }}</span>
         </button>
       </div>
 
@@ -2900,16 +4194,79 @@ function exportCurrentChart(format: 'svg' | 'png') {
             <option value="all">全量等权显示所有轨迹</option>
           </select>
         </label>
+        <template v-if="activeChart === 'pie_donut'">
+          <label>
+            饼图占比口径：
+            <select v-model="pieMode">
+              <option value="channel_delay">各干扰通道总净延迟贡献占比 (ΣΔT)</option>
+              <option value="channel_count">当前分组实验样本数量占比 (N)</option>
+              <option value="severity_band">最坏减速严重度四级占比 (轻/中/高/极)</option>
+              <option value="program_share">各受测程序受扰慢化份额占比</option>
+              <option value="time_4stage">物理四段总耗时构成占比 (Solo/Sync/争用/尾抖)</option>
+            </select>
+          </label>
+          <label class="chk-inline">
+            <input type="checkbox" v-model="pieDonutRing" />
+            环形图样式
+          </label>
+        </template>
+        <label v-if="activeChart === 'hotspot_map'">
+          二维热点空间平面：
+          <select v-model="hotspotPlane">
+            <option value="ws_stride">单核工作集 × 访问步长 (存储层次热点)</option>
+            <option value="cores_ws">并发干扰核数 × 总工作集 (多核容量热点)</option>
+            <option value="if_jitter">稳态平均减速 × 波动率 CV% (慢化-抖动热点)</option>
+            <option value="solo_hwm">单核耗时 T_solo × 最坏耗时 HWM (绝对时延热点)</option>
+          </select>
+        </label>
+        <label v-if="activeChart === 'violin_raincloud'">
+          小提琴图形态：
+          <select v-model="violinStyle">
+            <option value="symmetric">标准垂直对称小提琴图 (Symmetric Violin)</option>
+            <option value="raincloud">横向云雨半小提琴+样本雨点图 (Raincloud)</option>
+          </select>
+        </label>
+        <template v-if="activeChart === 'heatmap_2d'">
+          <label>
+            热力图行维度：
+            <select v-model="heatmapRowAxis">
+              <option value="program_name">受测程序 (Program)</option>
+              <option value="dominant_channel">干扰通道 (Channel)</option>
+              <option value="ws_tier">单核工作集分档 (WS)</option>
+              <option value="active_cores">并发干扰核数 (Cores)</option>
+              <option value="dataset_group">课题实验分组</option>
+            </select>
+          </label>
+          <label>
+            热力图列维度：
+            <select v-model="heatmapColAxis">
+              <option value="dominant_channel">干扰通道 (Channel)</option>
+              <option value="active_cores">并发干扰核数 (Cores)</option>
+              <option value="stride_tier">访问步长分档 (Stride)</option>
+              <option value="ws_tier">单核工作集分档 (WS)</option>
+              <option value="program_name">受测程序 (Program)</option>
+              <option value="dataset_group">课题实验分组</option>
+            </select>
+          </label>
+          <label>
+            格内聚合：
+            <select v-model="heatmapCellAgg">
+              <option value="peak">峰值最坏上界</option>
+              <option value="mean">样本平均值</option>
+            </select>
+          </label>
+        </template>
         <label v-if="activeChart === 'scaling_line'">
-          横轴参数变量：
+          折线图横轴模式：
           <select v-model="lineXMode">
-            <option value="stride_bytes">访问步长梯度 Stride (1B → 32KiB)</option>
-            <option value="per_core_ws_kb">单核工作集容量 (KiB)</option>
-            <option value="duty_pct">注入占空比梯度 Duty (10% → 100%)</option>
-            <option value="active_cores">并发干扰核数梯度 (1C → 3C)</option>
-            <option value="access_mode">访存读写模式 (READ / WRITE / RMW / RANDOM)</option>
-            <option value="total_ws_kb">后台总工作集容量 (KiB)</option>
-            <option value="rank">配置施压强度排序分档</option>
+            <option value="selected_items">所选实验逐条多指标对比折线 (#1→#N)</option>
+            <option value="stride_bytes">按访问步长趋势 Stride (1B → 32KiB)</option>
+            <option value="per_core_ws_kb">按单核工作集容量趋势 (KiB)</option>
+            <option value="duty_pct">按注入占空比趋势 Duty (10% → 100%)</option>
+            <option value="active_cores">按并发干扰核数趋势 (1C → 3C)</option>
+            <option value="access_mode">按访存读写模式对比 (READ / WRITE / RMW / RANDOM)</option>
+            <option value="total_ws_kb">按后台总工作集趋势 (KiB)</option>
+            <option value="rank">按施压强度分档趋势</option>
           </select>
         </label>
         <label v-if="activeChart === 'stacked_decomp'" class="chk-inline">
@@ -2951,8 +4308,24 @@ function exportCurrentChart(format: 'svg' | 'png') {
       </div>
     </div>
 
-    <div v-if="!rows.length" class="mcg-empty">
-      当前筛选子集无数据点，请放宽筛选条件或加载实验实测样本集。
+    <div v-if="!effectiveRows.length" class="mcg-empty">
+      <template v-if="dataScope === 'custom'">
+        <strong>当前「自定义已选图示数据篮」中还没有添加数据。</strong>
+        <div style="margin-top: 8px; display: inline-flex; gap: 8px; flex-wrap: wrap">
+          <button type="button" class="btn-fig primary" @click="showDataPicker = true; addBatchToBasket('top6')">
+            一键载入最慢 Top 6 条体验
+          </button>
+          <button type="button" class="btn-fig" @click="showDataPicker = true">
+            展开候选实验池自由勾选
+          </button>
+          <button type="button" class="btn-fig" @click="setDataScope('all')">
+            切回查看全部筛选数据 ({{ baseAvailableRows.length }} 条)
+          </button>
+        </div>
+      </template>
+      <template v-else>
+        当前筛选子集无数据点，请放宽筛选条件、点击上方「✍️ 手动录入对比数据点」或加载实测样本集。
+      </template>
     </div>
 
     <!-- 主工作区：支持 [左表右图同步分屏] 与 [全宽画布] -->
@@ -4126,8 +5499,42 @@ function exportCurrentChart(format: 'svg' | 'png') {
           </template>
         </template>
 
-        <!-- 13. 云雨小提琴密度图 (Raincloud: Half-Violin KDE + Boxplot + Raindrop Jitter) -->
-        <template v-else-if="activeChart === 'violin_raincloud' && violinRaincloudData">
+        <!-- 13. 小提琴图 (支持 标准垂直对称小提琴图 与 横向云雨半小提琴图 切换) -->
+        <template v-else-if="activeChart === 'violin_raincloud' && violinRaincloudData && symmetricViolinData">
+          <template v-if="violinStyle === 'symmetric'">
+            <div class="mini-legend">
+              <span>左右对称轮廓 = 高斯核密度分布包络 (宽度越大该区间样本越集中，双鼓包代表双峰跳跃)</span>
+              <span>内部黑柱 = 四分位区间 [Q1, Q3] · 白圆点 = 中位数 P50 · ◆ 红菱形 = 最坏极值 Max</span>
+            </div>
+            <svg :viewBox="`0 0 ${symmetricViolinData.W} ${symmetricViolinData.H}`" class="chart-svg large">
+              <rect :x="symmetricViolinData.padL" :y="symmetricViolinData.padT" :width="symmetricViolinData.innerW" :height="symmetricViolinData.innerH" fill="#f9fbfd" stroke="#c5ceda" />
+              <g v-for="(yt, yi) in symmetricViolinData.yTicks" :key="yi">
+                <line v-if="showGridLines" :x1="symmetricViolinData.padL" :y1="yt.y" :x2="symmetricViolinData.W - symmetricViolinData.padR" :y2="yt.y" stroke="#e2e8f0" />
+                <text :x="symmetricViolinData.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="9.8" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+              </g>
+              <g v-if="showMeanRefLine">
+                <line :x1="symmetricViolinData.padL" :y1="symmetricViolinData.meanY" :x2="symmetricViolinData.W - symmetricViolinData.padR" :y2="symmetricViolinData.meanY" stroke="#526071" stroke-width="1.2" stroke-dasharray="4 3" />
+                <text :x="symmetricViolinData.W - symmetricViolinData.padR - 4" :y="symmetricViolinData.meanY - 4" text-anchor="end" font-size="9" font-weight="700" fill="#334155" font-family="Consolas, monospace">Mean {{ symmetricViolinData.meanLabel }}</text>
+              </g>
+              <g
+                v-for="vl in symmetricViolinData.violins"
+                :key="vl.key"
+                :opacity="focusedSeriesKey && focusedSeriesKey !== vl.key ? 0.28 : 1"
+                @mouseenter="hoveredTip = `[对称小提琴图] ${vl.key} (n=${vl.n}): Min=${fmtMetric(vl.minV)} | Q1=${fmtMetric(vl.q1)} | 中位数P50=${fmtMetric(vl.med)} | Q3=${fmtMetric(vl.q3)} | Max=${fmtMetric(vl.maxV)}`"
+              >
+                <path :d="vl.violinPath" :fill="vl.color" fill-opacity="0.28" :stroke="vl.color" stroke-width="1.8" />
+                <circle v-for="(d, di) in vl.dots" :key="di" :cx="d.cx" :cy="d.cy" r="2.0" :fill="vl.color" opacity="0.52" />
+                <!-- 内部极值细须线 + 四分位粗黑柱 + 中位数白圆点 -->
+                <line :x1="vl.cx" :y1="vl.yMax" :x2="vl.cx" :y2="vl.yMin" stroke="#1e293b" stroke-width="1.3" />
+                <rect :x="vl.cx - 3.2" :y="vl.yQ3" width="6.4" :height="Math.max(4, vl.yQ1 - vl.yQ3)" rx="2" fill="#1e293b" />
+                <circle :cx="vl.cx" :cy="vl.yMed" r="2.6" fill="#ffffff" stroke="#0f172a" stroke-width="1.1" />
+                <polygon :points="`${vl.cx},${vl.yMax - 4.2} ${vl.cx + 4.2},${vl.yMax} ${vl.cx},${vl.yMax + 4.2} ${vl.cx - 4.2},${vl.yMax}`" fill="#8c3f39" stroke="#ffffff" stroke-width="0.9" />
+                <text v-if="showValueLabels" :x="vl.cx" :y="Math.max(symmetricViolinData.padT + 10, vl.yMax - 6)" text-anchor="middle" font-size="8.6" font-weight="700" fill="#1e293b" font-family="Consolas, monospace">{{ fmtMetric(vl.maxV) }}</text>
+                <text :x="vl.cx" :y="symmetricViolinData.H - 14" text-anchor="middle" font-size="9.8" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ vl.key }} (n={{ vl.n }})</text>
+              </g>
+            </svg>
+          </template>
+          <template v-else>
           <div class="mini-legend">
             <span>上半轨 = 高斯核密度半小提琴云 (识别单峰/双峰跳跃)</span>
             <span>中轴 = 四分位箱线 [Q1, P50, Q3] + ◆ Max</span>
@@ -4150,18 +5557,173 @@ function exportCurrentChart(format: 'svg' | 'png') {
               @mouseenter="hoveredTip = `[云雨分布] ${ln.key} (n=${ln.n}): Min=${fmtMetric(ln.minV)} | Q1=${fmtMetric(ln.q1)} | P50=${fmtMetric(ln.med)} | Q3=${fmtMetric(ln.q3)} | Max=${fmtMetric(ln.maxV)}`"
             >
               <text :x="violinRaincloudData.padL - 8" :y="ln.baseY + 2" text-anchor="end" font-size="9.8" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ ln.key }} (n={{ ln.n }})</text>
-              <!-- 半小提琴密度云 -->
               <polygon :points="ln.cloudPolygon" :fill="ln.color" fill-opacity="0.22" />
               <path :d="ln.cloudStroke" fill="none" :stroke="ln.color" stroke-width="1.7" />
-              <!-- 瘦长四分位箱与须线 -->
               <line :x1="ln.xMin" :y1="ln.baseY + 2" :x2="ln.xMax" :y2="ln.baseY + 2" stroke="#475569" stroke-width="1.2" />
               <rect :x="ln.xQ1" :y="ln.baseY - 1.5" :width="Math.max(3, ln.xQ3 - ln.xQ1)" height="7" rx="1.5" fill="#ffffff" :stroke="ln.color" stroke-width="1.5" />
               <line :x1="ln.xMed" :y1="ln.baseY - 2" :x2="ln.xMed" :y2="ln.baseY + 6" stroke="#0f172a" stroke-width="2.2" />
               <polygon :points="`${ln.xMax},${ln.baseY - 2} ${ln.xMax + 3.8},${ln.baseY + 2} ${ln.xMax},${ln.baseY + 6} ${ln.xMax - 3.8},${ln.baseY + 2}`" fill="#8c3f39" />
-              <!-- 雨点抖动散点 -->
               <circle v-for="(d, di) in ln.drops" :key="di" :cx="d.cx" :cy="d.cy" r="2.2" :fill="ln.color" opacity="0.74" />
               <text v-if="showValueLabels" :x="violinRaincloudData.W - violinRaincloudData.padR + 7" :y="ln.baseY + 4" font-size="9" font-weight="700" fill="#334155" font-family="Consolas, monospace">{{ ln.summary }}</text>
             </g>
+          </svg>
+          </template>
+        </template>
+
+        <!-- 17. 饼图 / 环形构成占比图 (Pie & Donut Chart) -->
+        <template v-else-if="activeChart === 'pie_donut' && pieDonutData">
+          <div class="mini-legend">
+            <span>悬停任意扇区可突出查看精确占比与累计贡献 · 右侧内置完整占比排行表（随 SVG/PNG 一并导出）</span>
+          </div>
+          <svg :viewBox="`0 0 ${pieDonutData.W} ${pieDonutData.H}`" class="chart-svg large">
+            <!-- 饼图 / 环形图主体扇区 -->
+            <g
+              v-for="sc in pieDonutData.sectors"
+              :key="sc.key"
+              :transform="pieHoverIdx === sc.idx ? `translate(${sc.dxHover.toFixed(1)}, ${sc.dyHover.toFixed(1)})` : undefined"
+              style="cursor: pointer; transition: transform 0.14s ease"
+              @mouseenter="pieHoverIdx = sc.idx; hoveredTip = `[饼图占比] ${sc.label}: ${sc.valFmt} (占总体的 ${sc.pct}%)`"
+              @mouseleave="pieHoverIdx = null"
+            >
+              <path
+                :d="sc.path"
+                :fill="sc.color"
+                :opacity="pieHoverIdx !== null && pieHoverIdx !== sc.idx ? 0.65 : 0.92"
+                stroke="#ffffff"
+                stroke-width="1.8"
+              />
+              <template v-if="showValueLabels && sc.showCallout">
+                <polyline
+                  :points="`${sc.lx1.toFixed(1)},${sc.ly1.toFixed(1)} ${sc.lx2.toFixed(1)},${sc.ly2.toFixed(1)}`"
+                  fill="none"
+                  :stroke="sc.color"
+                  stroke-width="1.2"
+                />
+                <text
+                  :x="sc.tx"
+                  :y="sc.ly2 + 3.5"
+                  :text-anchor="sc.anchor"
+                  font-size="9.5"
+                  font-weight="700"
+                  fill="#0f172a"
+                  font-family="Consolas, 'Microsoft YaHei', sans-serif"
+                >
+                  {{ sc.pct }}%
+                </text>
+              </template>
+            </g>
+
+            <!-- 环形图中心汇总读数 -->
+            <g v-if="pieDonutData.rIn > 0" style="pointer-events: none">
+              <text :x="pieDonutData.cx" :y="pieDonutData.cy - 5" text-anchor="middle" font-size="9.2" font-weight="600" fill="#64748b" font-family="Consolas, 'Microsoft YaHei', sans-serif">
+                {{ pieDonutData.centerTitle }}
+              </text>
+              <text :x="pieDonutData.cx" :y="pieDonutData.cy + 12" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">
+                {{ pieDonutData.centerValue }}
+              </text>
+            </g>
+
+            <!-- 右侧内置排行与比例条图例 -->
+            <rect x="382" y="20" width="318" :height="Math.max(70, pieDonutData.sectors.length * 28 + 18)" rx="3" fill="#f8fafc" stroke="#d5dee8" />
+            <g
+              v-for="(sc, si) in pieDonutData.sectors.slice(0, 8)"
+              :key="'plg-' + sc.key"
+              style="cursor: pointer"
+              @mouseenter="pieHoverIdx = sc.idx; hoveredTip = `[饼图占比] ${sc.label}: ${sc.valFmt} (${sc.pct}%)`"
+              @mouseleave="pieHoverIdx = null"
+            >
+              <rect x="394" :y="32 + si * 28" width="11" height="11" rx="2" :fill="sc.color" />
+              <text x="411" :y="41.5 + si * 28" font-size="10" font-weight="700" fill="#1e293b" font-family="Consolas, 'Microsoft YaHei', sans-serif">
+                {{ sc.label.slice(0, 15) }}
+              </text>
+              <rect x="554" :y="31.5 + si * 28" width="66" height="11" rx="2" fill="#e2e8f0" />
+              <rect x="554" :y="31.5 + si * 28" :width="Math.max(3, (sc.pct / 100) * 66)" height="11" rx="2" :fill="sc.color" opacity="0.78" />
+              <text x="690" :y="41.5 + si * 28" text-anchor="end" font-size="9.5" font-weight="700" fill="#0f172a" font-family="Consolas, monospace">
+                {{ sc.pct }}% ({{ sc.valFmt }})
+              </text>
+            </g>
+          </svg>
+        </template>
+
+        <!-- 18. 二维连续核密度热力热点图 (2D Gaussian Thermal Hotspot Map) -->
+        <template v-else-if="activeChart === 'hotspot_map' && hotspotMapData">
+          <div class="mini-legend">
+            <span>横轴 X = <strong>{{ hotspotMapData.xName }}</strong> · 纵轴 Y = <strong>{{ hotspotMapData.yName }}</strong></span>
+            <span class="whisker-hint">连续核密度热力场自动聚合高争用聚集区，并标注 Top 1~3 🔥 极值热点核心</span>
+          </div>
+          <svg :viewBox="`0 0 ${hotspotMapData.W} ${hotspotMapData.H}`" class="chart-svg large">
+            <defs>
+              <clipPath id="mcgHotspotClip">
+                <rect :x="hotspotMapData.padL" :y="hotspotMapData.padT" :width="hotspotMapData.innerW" :height="hotspotMapData.innerH" />
+              </clipPath>
+              <filter id="mcgHotspotBlur" x="-10%" y="-10%" width="120%" height="120%">
+                <feGaussianBlur stdDeviation="7.5" />
+              </filter>
+            </defs>
+
+            <rect :x="hotspotMapData.padL" :y="hotspotMapData.padT" :width="hotspotMapData.innerW" :height="hotspotMapData.innerH" fill="#eef6fa" />
+
+            <!-- 平滑高斯模糊连续热力热点场 -->
+            <g clip-path="url(#mcgHotspotClip)" filter="url(#mcgHotspotBlur)">
+              <rect
+                v-for="tl in hotspotMapData.tiles"
+                :key="tl.id"
+                :x="tl.x"
+                :y="tl.y"
+                :width="tl.w"
+                :height="tl.h"
+                :fill="tl.fill"
+              />
+            </g>
+
+            <!-- 坐标网格与外框 -->
+            <rect :x="hotspotMapData.padL" :y="hotspotMapData.padT" :width="hotspotMapData.innerW" :height="hotspotMapData.innerH" fill="none" stroke="#94a3b8" stroke-width="1.2" />
+            <g v-for="(yt, yi) in hotspotMapData.yTicks" :key="yi">
+              <line v-if="showGridLines" :x1="hotspotMapData.padL" :y1="yt.y" :x2="hotspotMapData.padL + hotspotMapData.innerW" :y2="yt.y" stroke="rgba(30,41,59,0.13)" stroke-dasharray="3 3" />
+              <text :x="hotspotMapData.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="9.6" fill="#334155" font-family="Consolas, monospace">{{ yt.label }}</text>
+            </g>
+            <g v-for="(xt, xi) in hotspotMapData.xTicks" :key="xi">
+              <line v-if="showGridLines" :x1="xt.x" :y1="hotspotMapData.padT" :x2="xt.x" :y2="hotspotMapData.padT + hotspotMapData.innerH" stroke="rgba(30,41,59,0.13)" stroke-dasharray="3 3" />
+              <text :x="xt.x" :y="hotspotMapData.H - 11" text-anchor="middle" font-size="9.6" fill="#334155" font-family="Consolas, monospace">{{ xt.label }}</text>
+            </g>
+
+            <!-- 实测样本锚点 -->
+            <circle
+              v-for="(sd, si) in hotspotMapData.sampleDots"
+              :key="si"
+              :cx="sd.cx"
+              :cy="sd.cy"
+              r="3.3"
+              fill="#0f172a"
+              fill-opacity="0.72"
+              stroke="#ffffff"
+              stroke-width="1.1"
+              @mouseenter="hoveredTip = sd.tip"
+            />
+
+            <!-- 自动定位的 Top 1~3 极值热点靶标环与读数签 -->
+            <g v-for="pk in hotspotMapData.peaks" :key="pk.rank" style="pointer-events: none">
+              <circle :cx="pk.cx" :cy="pk.cy" r="13" fill="none" stroke="#991b1b" stroke-width="1.3" stroke-dasharray="3 2" />
+              <circle :cx="pk.cx" :cy="pk.cy" r="5.5" fill="none" stroke="#ffffff" stroke-width="1.6" />
+              <rect :x="pk.boxX" :y="pk.boxY" width="130" height="19" rx="3" fill="rgba(15, 23, 42, 0.88)" stroke="#fca5a5" stroke-width="0.9" />
+              <text :x="pk.boxX + 6" :y="pk.boxY + 13" font-size="8.9" font-weight="700" fill="#fef2f2" font-family="Consolas, 'Microsoft YaHei', monospace">
+                热点{{ pk.label }} {{ pk.valFmt }}
+              </text>
+            </g>
+
+            <!-- 右侧热点强度色阶尺 -->
+            <rect
+              v-for="(st, si) in hotspotMapData.legendStops"
+              :key="'hsb-' + si"
+              :x="hotspotMapData.legendX"
+              :y="st.y"
+              width="12"
+              :height="st.h"
+              :fill="st.fill"
+            />
+            <rect :x="hotspotMapData.legendX" :y="hotspotMapData.padT" width="12" :height="hotspotMapData.innerH" fill="none" stroke="#64748b" />
+            <text :x="hotspotMapData.legendX + 16" :y="hotspotMapData.padT + 9" font-size="9" font-weight="700" fill="#991b1b" font-family="Consolas, 'Microsoft YaHei', sans-serif">强热点</text>
+            <text :x="hotspotMapData.legendX + 16" :y="hotspotMapData.padT + hotspotMapData.innerH" font-size="9" fill="#475569" font-family="Consolas, 'Microsoft YaHei', sans-serif">冷基线</text>
           </svg>
         </template>
 
@@ -4430,13 +5992,23 @@ function exportCurrentChart(format: 'svg' | 'png') {
               <path :d="schedHeadroomData.meanPath" fill="none" stroke="#3d6b66" stroke-width="1.8" stroke-dasharray="4 2" />
               <path :d="schedHeadroomData.hwmPath" fill="none" stroke="#8c3f39" stroke-width="2.2" />
             </svg>
-            <svg v-else-if="pk === 'violin_raincloud' && violinRaincloudData" :viewBox="`0 0 ${violinRaincloudData.W} ${violinRaincloudData.H}`" class="chart-svg">
-              <rect :x="violinRaincloudData.padL" :y="violinRaincloudData.padT" :width="violinRaincloudData.innerW" :height="violinRaincloudData.H - violinRaincloudData.padT - violinRaincloudData.padB" fill="#fbfdff" stroke="#cbd5e1" />
-              <g v-for="ln in violinRaincloudData.lanes" :key="ln.key">
-                <text :x="violinRaincloudData.padL - 6" :y="ln.baseY + 2" text-anchor="end" font-size="9" fill="#1e293b">{{ ln.key }}</text>
-                <polygon :points="ln.cloudPolygon" :fill="ln.color" fill-opacity="0.24" />
-                <path :d="ln.cloudStroke" fill="none" :stroke="ln.color" stroke-width="1.4" />
-                <line :x1="ln.xMin" :y1="ln.baseY + 2" :x2="ln.xMax" :y2="ln.baseY + 2" stroke="#475569" />
+            <svg v-else-if="pk === 'pie_donut' && pieDonutData" :viewBox="`0 0 ${pieDonutData.W} ${pieDonutData.H}`" class="chart-svg">
+              <path v-for="sc in pieDonutData.sectors" :key="sc.key" :d="sc.path" :fill="sc.color" stroke="#ffffff" stroke-width="1.4" />
+              <g v-for="(sc, si) in pieDonutData.sectors.slice(0, 6)" :key="'pp-' + sc.key">
+                <rect x="390" :y="34 + si * 26" width="10" height="10" :fill="sc.color" />
+                <text x="406" :y="43 + si * 26" font-size="9.5" fill="#1e293b">{{ sc.label.slice(0, 14) }} ({{ sc.pct }}%)</text>
+              </g>
+            </svg>
+            <svg v-else-if="pk === 'hotspot_map' && hotspotMapData" :viewBox="`0 0 ${hotspotMapData.W} ${hotspotMapData.H}`" class="chart-svg">
+              <rect v-for="tl in hotspotMapData.tiles" :key="tl.id" :x="tl.x" :y="tl.y" :width="tl.w" :height="tl.h" :fill="tl.fill" />
+              <circle v-for="(sd, si) in hotspotMapData.sampleDots" :key="si" :cx="sd.cx" :cy="sd.cy" r="2.6" fill="#0f172a" stroke="#fff" stroke-width="0.8" />
+            </svg>
+            <svg v-else-if="pk === 'violin_raincloud' && symmetricViolinData" :viewBox="`0 0 ${symmetricViolinData.W} ${symmetricViolinData.H}`" class="chart-svg">
+              <rect :x="symmetricViolinData.padL" :y="symmetricViolinData.padT" :width="symmetricViolinData.innerW" :height="symmetricViolinData.innerH" fill="#fbfdff" stroke="#cbd5e1" />
+              <g v-for="vl in symmetricViolinData.violins" :key="vl.key">
+                <path :d="vl.violinPath" :fill="vl.color" fill-opacity="0.28" :stroke="vl.color" stroke-width="1.5" />
+                <rect :x="vl.cx - 2.4" :y="vl.yQ3" width="4.8" :height="Math.max(3, vl.yQ1 - vl.yQ3)" fill="#1e293b" />
+                <text :x="vl.cx" :y="symmetricViolinData.H - 12" text-anchor="middle" font-size="9" fill="#1e293b">{{ vl.key }}</text>
               </g>
             </svg>
             <svg v-else-if="pk === 'lollipop_rank' && lollipopRankData" :viewBox="`0 0 ${lollipopRankData.W} ${lollipopRankData.H}`" class="chart-svg">
@@ -4878,4 +6450,285 @@ function exportCurrentChart(format: 'svg' | 'png') {
 .pit-span { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; color: #1e3a5f; white-space: nowrap; }
 .pit-best { font-size: 10.5px; color: #334155; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1120px) { .pit-row { grid-template-columns: 1fr; } }
+
+/* 自定义图示数据源控制舱与双栏挑选/手动录入抽屉 */
+.mcg-scope-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--rvs-accent, #1f6f54);
+  background: #e6f0ec;
+  border: 1px solid #b8d1c7;
+  border-radius: 3px;
+}
+.mcg-data-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed #cbd5e1;
+}
+.mdb-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  color: #334155;
+  white-space: nowrap;
+}
+.mdb-scope-pills {
+  display: inline-flex;
+  border: 1px solid #b6c4d4;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #ffffff;
+}
+.mdb-pill {
+  border: none;
+  border-right: 1px solid #cbd5e1;
+  background: transparent;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #334155;
+  cursor: pointer;
+}
+.mdb-pill:last-child { border-right: none; }
+.mdb-pill.active {
+  background: var(--rvs-accent, #1f6f54);
+  color: #ffffff;
+}
+
+.mcg-picker-drawer {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 10px;
+  background: #fbfdff;
+  border: 1px solid #b9c7d8;
+  border-left: 3px solid var(--rvs-accent, #1f6f54);
+  border-radius: 3px;
+  padding: 9px 10px;
+  margin: 2px 0 4px;
+}
+@media (max-width: 1100px) {
+  .mcg-picker-drawer { grid-template-columns: 1fr; }
+}
+.mpd-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.mpd-hd {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mpd-hd strong {
+  font-size: 11.3px;
+  color: #0f172a;
+}
+.mpd-quick-btns {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.mpd-filters {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.mpd-inp {
+  flex: 1;
+  min-width: 140px;
+  padding: 3px 7px;
+  font-size: 11px;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+}
+.mpd-sel {
+  padding: 2px 6px;
+  font-size: 11px;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  background: #ffffff;
+}
+.mpd-list {
+  max-height: 196px;
+  overflow-y: auto;
+  border: 1px solid #d5dee8;
+  border-radius: 2px;
+  background: #ffffff;
+}
+.mpd-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 7px;
+  border-bottom: 1px solid #eef2f7;
+  cursor: pointer;
+  font-size: 11px;
+}
+.mpd-item:last-child { border-bottom: none; }
+.mpd-item:hover { background: #f1f6fa; }
+.mpd-item.picked { background: #edf6f2; }
+.mpd-item.basket-row { cursor: default; }
+.mpd-add-btn {
+  padding: 2px 7px;
+  font-size: 10.2px;
+  font-weight: 700;
+  border: 1px solid #94a3b8;
+  border-radius: 2px;
+  background: #f8fafc;
+  color: #1e293b;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mpd-add-btn.on {
+  background: var(--rvs-accent, #1f6f54);
+  border-color: var(--rvs-accent, #1f6f54);
+  color: #ffffff;
+}
+.mpd-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.mpd-meta strong {
+  font-size: 11px;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mpd-meta small {
+  font-size: 10px;
+  color: #64748b;
+}
+.mpd-num {
+  font-family: 'Consolas', monospace;
+  font-size: 10.5px;
+  color: #334155;
+  white-space: nowrap;
+}
+.mpd-num b { color: #8c3f39; margin-left: 2px; }
+.mpd-rank {
+  font-family: 'Consolas', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--rvs-accent, #1f6f54);
+  min-width: 22px;
+}
+.mpd-order-btns {
+  display: inline-flex;
+  gap: 3px;
+}
+.mpd-order-btns button {
+  padding: 1px 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.mpd-order-btns button:hover:not(:disabled) {
+  background: #e2e8f0;
+}
+.mpd-order-btns button.rm {
+  color: #991b1b;
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+.mpd-empty {
+  padding: 18px 10px;
+  text-align: center;
+  font-size: 11px;
+  color: #64748b;
+}
+.mpd-manual-box {
+  background: #f4f8f6;
+  border: 1px solid #c3d8cf;
+  border-radius: 3px;
+  padding: 7px 8px;
+}
+.mmb-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  align-items: end;
+}
+@media (max-width: 760px) {
+  .mmb-grid { grid-template-columns: repeat(2, 1fr); }
+}
+.mmb-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #334155;
+}
+.mmb-grid input,
+.mmb-grid select {
+  padding: 2px 5px;
+  font-size: 10.8px;
+  border: 1px solid #b8c7d6;
+  border-radius: 2px;
+  background: #ffffff;
+}
+.mmb-btns {
+  display: flex;
+  gap: 4px;
+}
+.mmb-paste {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.mmb-paste textarea {
+  width: 100%;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 11px;
+  padding: 4px 6px;
+  border: 1px solid #b8c7d6;
+  border-radius: 2px;
+}
+
+/* 常用图示按钮矢量微缩图标与二级专业图示条 */
+.visual-pill {
+  padding: 3.5px 9px;
+}
+.core-icon-svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.expert-chart-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 5px 7px;
+  background: #e7edf4;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+}
+.ec-badge {
+  font-size: 9px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: rgba(31, 111, 84, 0.14);
+  color: var(--rvs-accent, #1f6f54);
+  font-weight: 700;
+}
+.ct-btn.active .ec-badge {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
 </style>

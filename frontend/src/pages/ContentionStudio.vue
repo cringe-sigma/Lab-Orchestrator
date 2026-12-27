@@ -317,8 +317,14 @@ watch(
 async function refreshMeasuredParamAnchors() {
   loadingMeasuredAnchors.value = true
   try {
-    const res = await contentionApi.getDataLedger(selectedBoardId.value || undefined, true)
-    measuredLedgerRows.value = res.data.rows || []
+    // 跨开发板拉取全平台实板测量记录，确保切换到新板卡 (如 pi5) 时已有历史实测数据依然可在图示库中查看与挑选
+    const res = await contentionApi.getDataLedger(undefined, false)
+    if (res.data.rows && res.data.rows.length > 0) {
+      measuredLedgerRows.value = res.data.rows
+    } else {
+      const refRes = await contentionApi.getDataLedger(undefined, true)
+      measuredLedgerRows.value = refRes.data.rows || []
+    }
   } catch {
     // 保持已有内存 runs / savedSchemes 兜底可用
   } finally {
@@ -5026,6 +5032,22 @@ const studioLedgerRows = computed<DataLedgerRow[]>(() => {
   })
 })
 
+const studioGalleryRows = computed<DataLedgerRow[]>(() =>
+  studioLedgerRows.value.length > 0 ? studioLedgerRows.value : measuredLedgerRows.value,
+)
+
+const allStudioChartCandidates = computed<DataLedgerRow[]>(() => {
+  const seen = new Set<string>()
+  const out: DataLedgerRow[] = []
+  for (const r of [...studioLedgerRows.value, ...measuredLedgerRows.value]) {
+    if (!seen.has(r.uid)) {
+      seen.add(r.uid)
+      out.push(r)
+    }
+  }
+  return out
+})
+
 function buildDefaultInterferers(totalCores: number, llcKb: number, vicCid = 0): CoreInterfererSpec[] {
   const bgIds: number[] = []
   for (let cid = 0; cid < Math.max(2, totalCores); cid++) {
@@ -6918,10 +6940,10 @@ function exportSelectedCsv() {
                   <button
                     type="button"
                     class="sl-link-btn"
-                    title="打开包含 pWCET 超越概率、云雨小提琴、减速-抖动四象限、时限达标曲线、双参交互热力面与七维平行坐标在内的 17 类完整图表库"
+                    title="打开包含折线图、饼图、小提琴图、热力图、热点图及 19 类图示的完整分析台，并自由挑选/添加对比数据"
                     @click="router.push({ path: '/contention', query: { tab: 'workbook', wb: 'charts' } })"
                   >
-                    17类图表库 →
+                    📊 更多图示与自定义选数据 →
                   </button>
                   <button
                     type="button"
@@ -8415,13 +8437,13 @@ function exportSelectedCsv() {
                 :class="{ active: chartsStageLayer === 'ledger_gallery' }"
                 @click="chartsStageLayer = 'ledger_gallery'"
               >
-                历史实测图表
-                <span v-if="studioLedgerRows.length > 0" class="cst-badge">{{ studioLedgerRows.length }}</span>
+                多维图示与选数据
+                <span v-if="studioGalleryRows.length > 0" class="cst-badge">{{ studioGalleryRows.length }}</span>
               </button>
             </div>
             <span
               class="rvs-info-dot"
-              data-hover-tip="按「大类 → 总览 → 单维图表」三级分层展示，避免一次性堆叠多张图表。"
+              data-hover-tip="支持折线图、饼图、小提琴图、热力图、热点图等 19 类图示，并可自由勾选或手动录入对比数据。"
             >
               分层说明
             </span>
@@ -8432,16 +8454,17 @@ function exportSelectedCsv() {
             :llc-kb="boardLlcKb"
             :bg-cores="Math.max(1, boardCores - 1)"
             :active-interferers="interferers"
-            :measured-rows="studioLedgerRows"
+            :measured-rows="studioGalleryRows"
             @apply-recommended="handleApplyRecommendedFromChart"
             @send-param-sweep="handleSendParamSweepToBatch"
           />
           <MultiChartGallery
             v-else
-            :rows="studioLedgerRows"
+            :rows="studioGalleryRows"
+            :all-candidate-rows="allStudioChartCandidates"
             initial-chart="scaling_line"
             compact
-            title="历史实测记录图表库"
+            title="历史实测图示库（支持自定义挑选与手动添加对比数据）"
           />
         </div>
 

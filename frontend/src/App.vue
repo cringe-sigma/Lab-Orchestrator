@@ -280,7 +280,7 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
       },
       {
         id: 'wb_charts',
-        label: '多维对比图表库 (17类)',
+        label: '多维图示与自定义选数据',
         to: { path: '/contention', query: { tab: 'workbook', wb: 'charts' } },
         match: () =>
           route.path === '/contention' &&

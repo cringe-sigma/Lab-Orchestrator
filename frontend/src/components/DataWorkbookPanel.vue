@@ -509,7 +509,29 @@ async function saveRowInspector() {
   detailRow.value = null
 }
 
-// ===== A/B 差分对比篮 =====
+// ===== A/B 差分对比篮 & 自定义图示数据篮 =====
+const chartBasketUids = ref<string[]>([])
+const chartCustomMode = ref<boolean>(false)
+
+function toggleChartBasketItem(uid: string) {
+  const idx = chartBasketUids.value.indexOf(uid)
+  if (idx >= 0) {
+    chartBasketUids.value.splice(idx, 1)
+  } else {
+    chartBasketUids.value.push(uid)
+    chartCustomMode.value = true
+  }
+}
+
+function sendSelectedToCharts() {
+  if (!selectedUids.value.length) return
+  const merged = Array.from(new Set([...chartBasketUids.value, ...selectedUids.value]))
+  chartBasketUids.value = merged
+  chartCustomMode.value = true
+  switchWbView('charts')
+  notifyOk(`已将 ${selectedUids.value.length} 条记录加入自定义图示数据篮（共 ${merged.length} 条）`)
+}
+
 function toggleCompareItem(uid: string) {
   const idx = compareUids.value.indexOf(uid)
   if (idx >= 0) {
@@ -1267,7 +1289,7 @@ function downloadExportFile() {
         🗂 分类数据明细与提取 ({{ filteredRows.length }})
       </button>
       <button type="button" :class="{ active: wbView === 'charts' }" @click="switchWbView('charts')">
-        📊 多维实时与统计图表库 (17类)
+        📊 多维图示与自定义选数据{{ chartBasketUids.length ? ` (已选${chartBasketUids.length})` : ' (19类)' }}
       </button>
       <button type="button" :class="{ active: wbView === 'pivot' }" @click="switchWbView('pivot')">
         📐 分组透视汇总
@@ -1307,12 +1329,15 @@ function downloadExportFile() {
     />
 
     <!-- ========================================================== -->
-    <!-- SUB-VIEW 02: 多类型实时性与科研图表画廊 (17 种图表 + 矢量导出) -->
+    <!-- SUB-VIEW 02: 多类型可视化图示与自定义选数据工作台 (19 种图示 + 矢量导出) -->
     <!-- ========================================================== -->
     <MultiChartGallery
       v-else-if="wbView === 'charts'"
       :rows="filteredRows"
-      title="多维实时确定性与科研统计图表台（五大分类 17 类图表 · 与上方分类筛选胶囊实时联动）"
+      :all-candidate-rows="allRows.filter((x) => !x.archived)"
+      v-model:custom-uids="chartBasketUids"
+      v-model:force-custom-scope="chartCustomMode"
+      title="多维图示与自定义数据分析台（折线图 · 饼图 · 小提琴图 · 热力图 · 热点图 · 柱状图 · 实时性图示）"
     />
 
     <!-- ========================================================== -->
@@ -1324,7 +1349,17 @@ function downloadExportFile() {
         <span><strong>① 单核单独跑</strong> = 仅 CPU 0 运行被测程序的时间；</span>
         <span><strong>② 多核同时跑</strong> = 开启后台核内存干扰后的运行时间；</span>
         <span><strong>③ 因干扰多花时间</strong> = 多核比单核净增加的毫秒数；</span>
-        <span><strong>④ 变慢倍数</strong> = 多核耗时 ÷ 单核耗时（<code>1.00 倍</code> 代表无影响，倍数越大受干扰越严重）。</span>
+        <span><strong>④ 变慢倍数</strong> = 多核耗时 ÷ 单核耗时（点击右侧 <strong>「+入图」</strong> 或勾选多行即可自定义加入折线图/饼图/小提琴图/热力图/热点图对比）。</span>
+      </div>
+
+      <div v-if="chartBasketUids.length > 0" class="batch-curate-bar" style="margin-bottom: 8px; background: #edf6f2; border-color: #9ec5b5">
+        <strong class="bcb-count">🎯 自定义图示数据篮已加入 {{ chartBasketUids.length }} 条记录：</strong>
+        <button type="button" class="btn-xs primary" @click="chartCustomMode = true; switchWbView('charts')">
+          📊 立即打开图示查看 (折线 / 饼图 / 小提琴 / 热力 / 热点) →
+        </button>
+        <button type="button" class="btn-xs" @click="chartBasketUids = []; chartCustomMode = false">
+          清空图示篮
+        </button>
       </div>
 
       <!-- 列显示定制与批量选择折叠抽屉（默认收起，保持主表清爽） -->
@@ -1359,9 +1394,12 @@ function downloadExportFile() {
       <!-- 勾选行激活的批量数据整理栏 -->
       <div v-if="selectedUids.length > 0" class="batch-curate-bar">
         <strong class="bcb-count">已勾选 {{ selectedUids.length }} 条记录：</strong>
+        <button type="button" class="btn-xs primary" @click="sendSelectedToCharts">
+          📊 添加到图示分析 (折线/饼图/小提琴/热力/热点) →
+        </button>
         <button
           type="button"
-          class="btn-xs primary"
+          class="btn-xs"
           @click="applyCurationPatch(selectedUids, { starred: true }, `已将 ${selectedUids.length} 条记录加入 ★ 论文精选集`)"
         >
           ★ 批量标为论文精选
@@ -1559,6 +1597,15 @@ function downloadExportFile() {
                 </button>
               </td>
               <td class="act-cell">
+                <button
+                  type="button"
+                  class="btn-xs"
+                  :class="{ primary: chartBasketUids.includes(r.uid) }"
+                  title="将该条数据添加到自定义图示数据篮（折线图/饼图/小提琴图/热力图/热点图）"
+                  @click="toggleChartBasketItem(r.uid)"
+                >
+                  {{ chartBasketUids.includes(r.uid) ? '✓已入图' : '+入图' }}
+                </button>
                 <button
                   type="button"
                   class="btn-xs"
