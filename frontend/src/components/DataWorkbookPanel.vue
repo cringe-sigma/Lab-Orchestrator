@@ -51,7 +51,7 @@ function resolveWbViewFromQuery(q: unknown): WbViewKey {
   ) {
     return q
   }
-  return 'attribution'
+  return 'charts'
 }
 
 // ===== 工作簿子视图（支持 URL ?tab=workbook&wb=... 直达） =====
@@ -512,6 +512,18 @@ async function saveRowInspector() {
 // ===== A/B 差分对比篮 & 自定义图示数据篮 =====
 const chartBasketUids = ref<string[]>([])
 const chartCustomMode = ref<boolean>(false)
+const showFilterDrawer = ref<boolean>(false)
+const showExportMenu = ref<boolean>(false)
+
+const activeFilterCount = computed(() => {
+  let c = 0
+  if (filterChannelFamily.value !== 'ALL') c++
+  if (filterCores.value !== 'ALL') c++
+  if (filterProgram.value !== 'ALL') c++
+  if (filterIfBand.value !== 'ALL') c++
+  if (filterCuration.value !== 'NORMAL') c++
+  return c
+})
 
 function toggleChartBasketItem(uid: string) {
   const idx = chartBasketUids.value.indexOf(uid)
@@ -1097,212 +1109,162 @@ function downloadExportFile() {
 </script>
 
 <template>
-  <div class="wb-root">
-    <!-- 顶部简洁数据概览带 -->
-    <div class="wb-telemetry-bar">
-      <div class="wt-cell">
-        <span class="wt-lbl">实板真实测量记录</span>
-        <strong class="wt-val">{{ liveCount }} <small>条</small></strong>
-      </div>
-      <div class="wt-cell">
-        <span class="wt-lbl">当前表格显示</span>
-        <strong class="wt-val">{{ workbookSummary.count }} <small>条{{ includeReference ? ' (含示例)' : ' (纯实板)' }}</small></strong>
-      </div>
-      <div class="wt-cell">
-        <span class="wt-lbl">平均变慢倍数</span>
-        <strong class="wt-val">{{ workbookSummary.geoIf.toFixed(2) }} <small>倍</small></strong>
-      </div>
-      <div class="wt-cell hwm">
-        <span class="wt-lbl">最慢单轮倍数</span>
-        <strong class="wt-val">{{ workbookSummary.maxHwmIf.toFixed(2) }} <small>倍</small></strong>
-      </div>
-      <div class="wt-cell star">
-        <span class="wt-lbl">★ 星标收藏</span>
-        <strong class="wt-val">{{ workbookSummary.starredTotal }} <small>条</small></strong>
-      </div>
-      <div class="wt-cell">
-        <span class="wt-lbl">已加入并排对比</span>
-        <strong class="wt-val">{{ compareUids.length }} <small>/ 6 条</small></strong>
-      </div>
-    </div>
-
-    <div v-if="errMsg" class="wb-err">
-      <span>[ERROR] {{ errMsg }}</span>
-      <button type="button" @click="errMsg = ''">✕</button>
-    </div>
-    <div v-if="okToast" class="wb-ok">
-      <span>[WORKBOOK] {{ okToast }}</span>
-      <button type="button" @click="okToast = ''">✕</button>
-    </div>
-
-    <!-- 1. 显式「已有实验数据提取 & 分类筛选舱」（一眼看清所有板卡与历史实验批次，支持顶栏一键提取导出） -->
-    <div class="facet-panel card">
-      <!-- 第一层：按开发板 + 按历史实验批次快速提取 + 右侧一键提取导出 -->
-      <div class="extractor-band">
-        <div class="eb-left">
-          <span class="eb-tag">① 选择已有数据源</span>
-          <div class="pill-group">
-            <button
-              type="button"
-              class="cat-pill"
-              :class="{ active: filterBoardId === 'ALL' }"
-              @click="filterBoardId = 'ALL'; filterBatchKey = 'ALL'"
-            >
-              全部开发板 ({{ allRows.filter((x) => !x.archived).length }})
-            </button>
-            <button
-              v-for="bp in boardFilterPills"
-              :key="bp.id"
-              type="button"
-              class="cat-pill"
-              :class="{ active: filterBoardId === String(bp.id) }"
-              @click="filterBoardId = String(bp.id); filterBatchKey = 'ALL'"
-            >
-              {{ bp.name }} ({{ bp.count }})
-            </button>
-          </div>
-
-          <select
-            v-if="visibleBatchesForBoard.length > 0"
-            v-model="filterBatchKey"
-            class="fp-sel batch-sel"
-            title="直接提取某一次历史批量测试、最坏干扰搜索或单次精测集的数据"
-          >
-            <option value="ALL">全部历史实验批次 ({{ visibleBatchesForBoard.length }} 批)</option>
-            <option
-              v-for="bt in visibleBatchesForBoard"
-              :key="bt.batch_key"
-              :value="bt.batch_key"
-            >
-              {{ bt.title }} ({{ bt.record_count }}条 · 峰值{{ bt.max_hwm_if.toFixed(2) }}×)
-            </option>
-          </select>
-
-          <button
-            v-if="workbookSummary.starredTotal > 0"
-            type="button"
-            class="cat-pill star"
-            :class="{ active: filterCuration === 'STARRED' }"
-            @click="filterCuration = filterCuration === 'STARRED' ? 'NORMAL' : 'STARRED'"
-          >
-            ★ 星标精选 ({{ workbookSummary.starredTotal }})
-          </button>
-        </div>
-
-        <div class="eb-right">
-          <span class="eb-export-lbl">
-            一键提取{{ selectedUids.length > 0 ? `已勾选(${selectedUids.length}条)` : `当前集(${filteredRows.length}条)` }}：
-          </span>
-          <button type="button" class="btn-xs primary" :disabled="!filteredRows.length" @click="quickExtractDownload('csv')">
-            📥 提取 CSV (Excel)
-          </button>
-          <button type="button" class="btn-xs" :disabled="!filteredRows.length" @click="quickExtractDownload('json')">
-            📥 JSON
-          </button>
-          <button type="button" class="btn-xs" :disabled="!filteredRows.length" @click="quickCopyLatexTable">
-            📋 LaTeX 三线表
-          </button>
-          <button type="button" class="btn-xs" @click="triggerImportFile">导入 CSV/JSON</button>
-          <input
-            ref="importInputRef"
-            type="file"
-            accept=".csv,.json,text/csv,application/json"
-            style="display: none"
-            @change="handleImportFile"
-          />
-          <button type="button" class="btn-xs" @click="loadLedger">
-            {{ loading ? '同步中...' : '↻ 刷新' }}
-          </button>
-        </div>
+  <div class="wb-root" @click="showExportMenu = false">
+    <!-- Rapita RVS 风格单行紧凑工作台顶栏：左侧视图标签 · 中部核心读数 · 右侧数据源/筛选/导出 -->
+    <div class="rvs-wb-ribbon">
+      <div class="rwr-tabs" role="tablist">
+        <button type="button" :class="{ active: wbView === 'charts' }" @click="switchWbView('charts')">
+          图表<small v-if="chartBasketUids.length" class="rwr-badge">{{ chartBasketUids.length }}</small>
+        </button>
+        <button type="button" :class="{ active: wbView === 'attribution' }" @click="switchWbView('attribution')">
+          归因
+        </button>
+        <button type="button" :class="{ active: wbView === 'grid' }" @click="switchWbView('grid')">
+          数据表<small class="rwr-cnt">{{ filteredRows.length }}</small>
+        </button>
+        <button type="button" :class="{ active: wbView === 'pivot' }" @click="switchWbView('pivot')">
+          透视
+        </button>
+        <button type="button" :class="{ active: wbView === 'diff' }" @click="switchWbView('diff')">
+          对比<small v-if="comparedRows.length" class="rwr-cnt">{{ comparedRows.length }}</small>
+        </button>
+        <button type="button" :class="{ active: wbView === 'avionics' }" @click="switchWbView('avionics')">
+          适航报告
+        </button>
       </div>
 
-      <!-- 第二层：直观可视化分类胶囊（按物理干扰通道 · 并发核数 · 受测程序 · 减速严重度快速切片） -->
-      <div class="visual-facets-row">
-        <span class="eb-tag alt">② 分类筛选</span>
-        <div class="pill-group">
-          <button
-            v-for="cf in CHANNEL_FAMILY_PILLS"
-            :key="cf.key"
-            type="button"
-            class="cat-pill"
-            :class="{ active: filterChannelFamily === cf.key }"
-            @click="filterChannelFamily = cf.key"
-          >
-            {{ cf.label }} ({{ channelFamilyCounts[cf.key] || 0 }})
-          </button>
-        </div>
+      <div class="rwr-stats" title="当前数据集统计：样本数 N · 几何平均减速比 GeoMean · 单轮最坏减速比 HWM">
+        <span>N=<b>{{ workbookSummary.count }}</b></span>
+        <i class="rwr-sep"></i>
+        <span>Mean <b>{{ workbookSummary.geoIf.toFixed(2) }}×</b></span>
+        <i class="rwr-sep"></i>
+        <span class="hwm">HWM <b>{{ workbookSummary.maxHwmIf.toFixed(2) }}×</b></span>
+      </div>
 
-        <div class="pill-group">
-          <button
-            v-for="ck in [
-              { k: 'ALL', l: '全部核数' },
-              { k: '1', l: '1核干扰' },
-              { k: '2', l: '2核干扰' },
-              { k: '3+', l: '3核+满载' },
-            ]"
-            :key="ck.k"
-            type="button"
-            class="cat-pill"
-            :class="{ active: filterCores === ck.k }"
-            @click="filterCores = ck.k"
-          >
-            {{ ck.l }}
-          </button>
-        </div>
-
-        <select v-model="filterProgram" class="fp-sel">
-          <option value="ALL">全部受测程序 ({{ facetPrograms.length }})</option>
-          <option v-for="pn in facetPrograms" :key="pn" :value="pn">{{ pn }}</option>
+      <div class="rwr-controls">
+        <select
+          v-model="filterBoardId"
+          class="rwr-sel"
+          title="选择开发板数据源"
+          @change="filterBatchKey = 'ALL'"
+        >
+          <option value="ALL">全部板卡 ({{ allRows.filter((x) => !x.archived).length }})</option>
+          <option v-for="bp in boardFilterPills" :key="bp.id" :value="String(bp.id)">
+            {{ bp.name }} ({{ bp.count }})
+          </option>
         </select>
 
-        <select v-model="filterIfBand" class="fp-sel">
-          <option value="ALL">全部减速严重度</option>
-          <option value="MILD">&lt; 1.40× (轻度)</option>
-          <option value="UNSAT">1.40~2.20× (中度)</option>
-          <option value="SWEET">2.20~3.20× (显著高压)</option>
-          <option value="HIGH">&ge; 3.20× (极端争用)</option>
+        <select
+          v-if="visibleBatchesForBoard.length > 0"
+          v-model="filterBatchKey"
+          class="rwr-sel batch"
+          title="选择历史实验批次"
+        >
+          <option value="ALL">全部批次 ({{ visibleBatchesForBoard.length }})</option>
+          <option v-for="bt in visibleBatchesForBoard" :key="bt.batch_key" :value="bt.batch_key">
+            {{ bt.title }} ({{ bt.record_count }})
+          </option>
         </select>
 
         <input
           v-model="searchKeyword"
-          class="fp-search-inp"
-          placeholder="搜索程序 / 原语 / 步长 / 分组 / 批注..."
+          class="rwr-search"
+          placeholder="搜索..."
         />
 
-        <label class="ref-chk" title="勾选后可叠加 24 条标准正交参考记录用于对照">
-          <input type="checkbox" v-model="includeReference" />
-          含参考集
-        </label>
+        <button
+          type="button"
+          class="rwr-btn"
+          :class="{ active: showFilterDrawer || activeFilterCount > 0 }"
+          @click.stop="showFilterDrawer = !showFilterDrawer"
+        >
+          筛选{{ activeFilterCount > 0 ? `(${activeFilterCount})` : '' }}
+        </button>
 
-        <button v-if="hasActiveFilters" type="button" class="btn-xs danger" @click="resetFilters">
-          ✕ 清空筛选
+        <div class="rwr-menu-wrap" @click.stop>
+          <button type="button" class="rwr-btn primary" @click="showExportMenu = !showExportMenu">
+            导出 ▾
+          </button>
+          <div v-if="showExportMenu" class="rwr-dropdown">
+            <button type="button" :disabled="!filteredRows.length" @click="quickExtractDownload('csv'); showExportMenu = false">
+              导出 CSV (Excel)
+            </button>
+            <button type="button" :disabled="!filteredRows.length" @click="quickExtractDownload('json'); showExportMenu = false">
+              导出 JSON
+            </button>
+            <button type="button" :disabled="!filteredRows.length" @click="quickCopyLatexTable(); showExportMenu = false">
+              复制 LaTeX 三线表
+            </button>
+            <button type="button" @click="switchWbView('explorer'); showExportMenu = false">
+              脚本生成与双轴散点...
+            </button>
+            <hr />
+            <button type="button" @click="triggerImportFile(); showExportMenu = false">
+              导入外部 CSV / JSON...
+            </button>
+          </div>
+        </div>
+        <input
+          ref="importInputRef"
+          type="file"
+          accept=".csv,.json,text/csv,application/json"
+          style="display: none"
+          @change="handleImportFile"
+        />
+
+        <button type="button" class="rwr-btn icon" title="同步最新实验数据" @click="loadLedger">
+          {{ loading ? '…' : '↻' }}
         </button>
       </div>
     </div>
 
-    <!-- 七大分析、提取与适航报告模块切换栏 -->
-    <div class="wb-subtabs">
-      <button type="button" :class="{ active: wbView === 'attribution' }" @click="switchWbView('attribution')">
-        🔍 多核干扰归因分析
+    <!-- 按需展开的单行紧凑筛选条（默认隐藏，零干扰） -->
+    <div v-if="showFilterDrawer || activeFilterCount > 0" class="rvs-filter-strip">
+      <select v-model="filterChannelFamily" class="rwr-sel">
+        <option v-for="cf in CHANNEL_FAMILY_PILLS" :key="cf.key" :value="cf.key">
+          {{ cf.label }} ({{ channelFamilyCounts[cf.key] || 0 }})
+        </option>
+      </select>
+      <select v-model="filterCores" class="rwr-sel">
+        <option value="ALL">全部核数</option>
+        <option value="1">1C 单核干扰</option>
+        <option value="2">2C 双核干扰</option>
+        <option value="3+">3C+ 多核干扰</option>
+      </select>
+      <select v-model="filterProgram" class="rwr-sel">
+        <option value="ALL">全部程序 ({{ facetPrograms.length }})</option>
+        <option v-for="pn in facetPrograms" :key="pn" :value="pn">{{ pn }}</option>
+      </select>
+      <select v-model="filterIfBand" class="rwr-sel">
+        <option value="ALL">全部减速区间</option>
+        <option value="MILD">&lt; 1.4× 轻度</option>
+        <option value="UNSAT">1.4~2.2× 中度</option>
+        <option value="SWEET">2.2~3.2× 高压</option>
+        <option value="HIGH">&ge; 3.2× 极端</option>
+      </select>
+      <button
+        type="button"
+        class="rwr-btn"
+        :class="{ active: filterCuration === 'STARRED' }"
+        @click="filterCuration = filterCuration === 'STARRED' ? 'NORMAL' : 'STARRED'"
+      >
+        ★ 星标 ({{ workbookSummary.starredTotal }})
       </button>
-      <button type="button" :class="{ active: wbView === 'grid' }" @click="switchWbView('grid')">
-        🗂 分类数据明细与提取 ({{ filteredRows.length }})
+      <label class="ref-chk">
+        <input type="checkbox" v-model="includeReference" /> 含参考集
+      </label>
+      <button v-if="hasActiveFilters" type="button" class="rwr-btn danger" @click="resetFilters">
+        重置
       </button>
-      <button type="button" :class="{ active: wbView === 'charts' }" @click="switchWbView('charts')">
-        📊 多维图示与自定义选数据{{ chartBasketUids.length ? ` (已选${chartBasketUids.length})` : ' (19类)' }}
-      </button>
-      <button type="button" :class="{ active: wbView === 'pivot' }" @click="switchWbView('pivot')">
-        📐 分组透视汇总
-      </button>
-      <button type="button" :class="{ active: wbView === 'diff' }" @click="switchWbView('diff')">
-        ⚖ 多方案并排差分 ({{ comparedRows.length }})
-      </button>
-      <button type="button" :class="{ active: wbView === 'explorer' }" @click="switchWbView('explorer')">
-        🔬 散点关联与多格式脚本
-      </button>
-      <button type="button" :class="{ active: wbView === 'avionics' }" @click="switchWbView('avionics')">
-        ✈️ 航电适航报告 (AC 20-193 / DO-178C / DO-254)
-      </button>
+    </div>
+
+    <div v-if="errMsg" class="wb-err">
+      <span>{{ errMsg }}</span>
+      <button type="button" @click="errMsg = ''">✕</button>
+    </div>
+    <div v-if="okToast" class="wb-ok">
+      <span>{{ okToast }}</span>
+      <button type="button" @click="okToast = ''">✕</button>
     </div>
 
     <!-- ========================================================== -->
@@ -1329,7 +1291,7 @@ function downloadExportFile() {
     />
 
     <!-- ========================================================== -->
-    <!-- SUB-VIEW 02: 多类型可视化图示与自定义选数据工作台 (19 种图示 + 矢量导出) -->
+    <!-- SUB-VIEW 02: Rapita RVS 风格停靠式图表工作台                 -->
     <!-- ========================================================== -->
     <MultiChartGallery
       v-else-if="wbView === 'charts'"
@@ -1337,28 +1299,19 @@ function downloadExportFile() {
       :all-candidate-rows="allRows.filter((x) => !x.archived)"
       v-model:custom-uids="chartBasketUids"
       v-model:force-custom-scope="chartCustomMode"
-      title="多维图示与自定义数据分析台（折线图 · 饼图 · 小提琴图 · 热力图 · 热点图 · 柱状图 · 实时性图示）"
     />
 
     <!-- ========================================================== -->
-    <!-- SUB-VIEW 01: 实板实验数据表（默认精简核心列 + 顶部直白字段说明） -->
+    <!-- SUB-VIEW 01: 高密度实验数据明细表                           -->
     <!-- ========================================================== -->
-    <div v-else-if="wbView === 'grid'" class="card">
-      <div class="wb-plain-guide">
-        <strong>如何读懂这张表：</strong>
-        <span><strong>① 单核单独跑</strong> = 仅 CPU 0 运行被测程序的时间；</span>
-        <span><strong>② 多核同时跑</strong> = 开启后台核内存干扰后的运行时间；</span>
-        <span><strong>③ 因干扰多花时间</strong> = 多核比单核净增加的毫秒数；</span>
-        <span><strong>④ 变慢倍数</strong> = 多核耗时 ÷ 单核耗时（点击右侧 <strong>「+入图」</strong> 或勾选多行即可自定义加入折线图/饼图/小提琴图/热力图/热点图对比）。</span>
-      </div>
-
-      <div v-if="chartBasketUids.length > 0" class="batch-curate-bar" style="margin-bottom: 8px; background: #edf6f2; border-color: #9ec5b5">
-        <strong class="bcb-count">🎯 自定义图示数据篮已加入 {{ chartBasketUids.length }} 条记录：</strong>
+    <div v-else-if="wbView === 'grid'" class="card" style="padding: 8px 10px">
+      <div v-if="chartBasketUids.length > 0" class="batch-curate-bar" style="margin-bottom: 6px; background: #edf6f2; border-color: #9ec5b5">
+        <strong class="bcb-count">已选入图 {{ chartBasketUids.length }} 条：</strong>
         <button type="button" class="btn-xs primary" @click="chartCustomMode = true; switchWbView('charts')">
-          📊 立即打开图示查看 (折线 / 饼图 / 小提琴 / 热力 / 热点) →
+          打开图表视图 →
         </button>
         <button type="button" class="btn-xs" @click="chartBasketUids = []; chartCustomMode = false">
-          清空图示篮
+          清空
         </button>
       </div>
 
@@ -1483,35 +1436,35 @@ function downloadExportFile() {
                 <input type="checkbox" :checked="allFilteredSelected" @change="toggleSelectAllFiltered" />
               </th>
               <th class="w-star">★</th>
-              <th>数据来源</th>
+              <th>来源</th>
               <th class="sortable" @click="toggleSort('program_name')">
-                被测程序 (CPU 0) {{ sortBy === 'program_name' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                受测程序 {{ sortBy === 'program_name' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
               </th>
               <th class="sortable" @click="toggleSort('config_label')">
-                实验名称与后台核干扰配置 {{ sortBy === 'config_label' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                并发配置 {{ sortBy === 'config_label' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
               </th>
               <template v-if="colGroups.baseTime">
                 <th class="sortable num" @click="toggleSort('solo_ms')">
-                  ① 单核单独跑 (ms) {{ sortBy === 'solo_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  Solo (ms) {{ sortBy === 'solo_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
                 <th class="sortable num" @click="toggleSort('mean_ms')">
-                  ② 多核同时跑 (ms) {{ sortBy === 'mean_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  Mean (ms) {{ sortBy === 'mean_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
               </template>
               <template v-if="colGroups.quantilesHwm">
                 <th class="sortable num" @click="toggleSort('p95_ms')">
-                  P95 分位耗时 (ms) {{ sortBy === 'p95_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  P95 (ms) {{ sortBy === 'p95_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
                 <th class="sortable num" @click="toggleSort('hwm_if')">
-                  最慢单轮耗时 (ms) {{ sortBy === 'hwm_if' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  HWM (ms) {{ sortBy === 'hwm_if' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
               </template>
               <template v-if="colGroups.netSlowdown">
                 <th class="sortable num" @click="toggleSort('net_pct')">
-                  ③ 因干扰多花时间 {{ sortBy === 'net_pct' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  ΔT {{ sortBy === 'net_pct' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
                 <th class="sortable num" @click="toggleSort('if_trim')">
-                  ④ 变慢倍数 (平均 / 最慢) {{ sortBy === 'if_trim' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                  IF / HWM (×) {{ sortBy === 'if_trim' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
               </template>
               <template v-if="colGroups.stabilityTemp">
@@ -2350,4 +2303,178 @@ function downloadExportFile() {
 .insp-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 700; color: #1e293b; }
 .insp-field input, .insp-field textarea { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 2px; font-size: 12px; font-family: inherit; }
 .mb-foot { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Rapita RVS 单行紧凑工具带 */
+.rvs-wb-ribbon {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: #e2e8f0;
+  border: 1px solid #bdc8d6;
+  border-top: 2px solid var(--rvs-accent, #1f6f54);
+  border-radius: 2px;
+  padding: 4px 8px;
+  margin-bottom: 6px;
+}
+.rwr-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.rwr-tabs button {
+  border: 1px solid transparent;
+  background: transparent;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 2px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rwr-tabs button:hover {
+  background: rgba(255, 255, 255, 0.55);
+}
+.rwr-tabs button.active {
+  background: #ffffff;
+  border-color: #b6c3d2;
+  color: var(--rvs-accent, #1f6f54);
+  box-shadow: 0 1px 1px rgba(15, 23, 42, 0.06);
+}
+.rwr-cnt {
+  font-family: 'Consolas', monospace;
+  font-size: 10px;
+  color: #64748b;
+  font-weight: 600;
+}
+.rwr-badge {
+  font-family: 'Consolas', monospace;
+  font-size: 10px;
+  background: var(--rvs-accent, #1f6f54);
+  color: #ffffff;
+  padding: 0 4px;
+  border-radius: 2px;
+}
+.rwr-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: 'Consolas', monospace;
+  font-size: 11.2px;
+  color: #334155;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  padding: 2px 9px;
+  border-radius: 2px;
+}
+.rwr-stats b { color: #0f172a; }
+.rwr-stats .hwm b { color: #8c3f39; }
+.rwr-sep {
+  width: 1px;
+  height: 11px;
+  background: #cbd5e1;
+  display: inline-block;
+}
+.rwr-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.rwr-sel {
+  height: 25px;
+  padding: 0 6px;
+  font-size: 11.2px;
+  font-weight: 600;
+  color: #1e293b;
+  background: #ffffff;
+  border: 1px solid #b6c3d2;
+  border-radius: 2px;
+}
+.rwr-sel.batch { max-width: 185px; }
+.rwr-search {
+  height: 25px;
+  width: 120px;
+  padding: 0 7px;
+  font-size: 11.2px;
+  background: #ffffff;
+  border: 1px solid #b6c3d2;
+  border-radius: 2px;
+}
+.rwr-btn {
+  height: 25px;
+  padding: 0 8px;
+  font-size: 11.2px;
+  font-weight: 700;
+  color: #1e293b;
+  background: #f8fafc;
+  border: 1px solid #adbac9;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.rwr-btn:hover { background: #ffffff; }
+.rwr-btn.active {
+  background: #e6f0ec;
+  border-color: var(--rvs-accent, #1f6f54);
+  color: var(--rvs-accent, #1f6f54);
+}
+.rwr-btn.primary {
+  background: var(--rvs-accent, #1f6f54);
+  border-color: var(--rvs-accent, #1f6f54);
+  color: #ffffff;
+}
+.rwr-btn.danger {
+  color: #991b1b;
+  border-color: #fca5a5;
+  background: #fef2f2;
+}
+.rwr-btn.icon { padding: 0 7px; font-family: 'Consolas', monospace; }
+.rwr-menu-wrap { position: relative; }
+.rwr-dropdown {
+  position: absolute;
+  right: 0;
+  top: 28px;
+  z-index: 80;
+  min-width: 165px;
+  background: #ffffff;
+  border: 1px solid #94a3b8;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
+  border-radius: 2px;
+  padding: 4px 0;
+  display: flex;
+  flex-direction: column;
+}
+.rwr-dropdown button {
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 5px 11px;
+  font-size: 11.5px;
+  color: #1e293b;
+  cursor: pointer;
+}
+.rwr-dropdown button:hover:not(:disabled) {
+  background: #edf4f1;
+  color: var(--rvs-accent, #1f6f54);
+}
+.rwr-dropdown hr {
+  border: none;
+  border-top: 1px solid #e2e8f0;
+  margin: 3px 0;
+}
+.rvs-filter-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+}
 </style>

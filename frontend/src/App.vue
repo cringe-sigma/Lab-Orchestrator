@@ -253,25 +253,34 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
     id: 'results',
     label: '测试结果与数据',
     icon: 'chart',
-    to: { path: '/contention', query: { tab: 'workbook', wb: 'attribution' } },
-    summary: '多核干扰归因分析、跨板历史数据分类筛选与一键提取、多维图表库、单次分布/PMU 及航电 AC 20-193 适航报告',
+    to: { path: '/contention', query: { tab: 'workbook', wb: 'charts' } },
+    summary: 'RVS 图表台、多核干扰归因、数据工作表、单次耗时/PMU 与 AC 20-193 适航报告',
     match: () =>
       route.path === '/contention' &&
       (['analytics', 'workbook'].includes(String(route.query.tab || '')) ||
         route.query.view === 'charts'),
     children: [
       {
+        id: 'wb_charts',
+        label: '图表分析',
+        to: { path: '/contention', query: { tab: 'workbook', wb: 'charts' } },
+        match: () =>
+          route.path === '/contention' &&
+          route.query.tab === 'workbook' &&
+          (!route.query.wb || route.query.wb === 'charts'),
+      },
+      {
         id: 'wb_attribution',
-        label: '多核干扰归因分析',
+        label: '干扰归因',
         to: { path: '/contention', query: { tab: 'workbook', wb: 'attribution' } },
         match: () =>
           route.path === '/contention' &&
           route.query.tab === 'workbook' &&
-          (!route.query.wb || route.query.wb === 'attribution'),
+          route.query.wb === 'attribution',
       },
       {
         id: 'wb_extract',
-        label: '数据分类筛选与提取',
+        label: '数据工作表',
         to: { path: '/contention', query: { tab: 'workbook', wb: 'grid' } },
         match: () =>
           route.path === '/contention' &&
@@ -279,17 +288,8 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
           ['grid', 'pivot', 'diff', 'explorer'].includes(String(route.query.wb || '')),
       },
       {
-        id: 'wb_charts',
-        label: '多维图示与自定义选数据',
-        to: { path: '/contention', query: { tab: 'workbook', wb: 'charts' } },
-        match: () =>
-          route.path === '/contention' &&
-          route.query.tab === 'workbook' &&
-          route.query.wb === 'charts',
-      },
-      {
         id: 'analytics',
-        label: '单次耗时分布与 PMU',
+        label: '耗时与 PMU',
         to: { path: '/contention', query: { tab: 'analytics', layer: 'wcet_timing' } },
         match: () =>
           route.path === '/contention' &&
@@ -297,13 +297,13 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
       },
       {
         id: 'param_charts',
-        label: '参数影响分析',
+        label: '参数影响',
         to: { path: '/contention', query: { view: 'charts' } },
         match: () => route.path === '/contention' && route.query.view === 'charts',
       },
       {
         id: 'wb_avionics',
-        label: '航电适航报告 (AC 20-193)',
+        label: '适航报告',
         to: { path: '/contention', query: { tab: 'workbook', wb: 'avionics' } },
         match: () =>
           route.path === '/contention' &&

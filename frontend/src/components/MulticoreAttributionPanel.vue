@@ -554,72 +554,15 @@ function downloadDrilledCsv() {
 
 <template>
   <div class="mca-root">
-    <!-- 顶部聚焦程序切换与归因四宫格诊断结论带 -->
     <div class="mca-top-card">
-      <div class="mca-top-head">
-        <div class="mth-left">
-          <strong>多核共享存储干扰因果归因工作台</strong>
-          <label class="mth-prog-pick">
-            <span>归因聚焦对象：</span>
-            <select v-model="focusProgram">
-              <option value="ALL">全部受测程序综合归因 ({{ programOptions.length }} 款)</option>
-              <option v-for="pn in programOptions" :key="pn" :value="pn">{{ pn }}</option>
-            </select>
-          </label>
-        </div>
-        <div class="mth-right">
-          <button type="button" class="mca-btn-outline" @click="emit('open-avionics')">
-            ✈️ 生成 AC 20-193 / DO-178C 适航辅助报告 →
-          </button>
-        </div>
-      </div>
-
-      <div v-if="scopedRows.length === 0" class="mca-empty">
-        当前筛选条件下暂无多核干扰实测记录。请切换上方开发板/分类筛选条件，或运行一次多核实测后查看归因分解。
-      </div>
-
-      <template v-else>
-        <div class="mca-kpi-grid">
-          <div class="mca-kpi">
-            <span class="mk-lbl">首要致慢物理干扰通道</span>
-            <strong class="mk-val danger">{{ primaryChannel?.short || '—' }}</strong>
-            <small v-if="primaryChannel">
-              峰值 <b>{{ primaryChannel.maxHwmIf }}×</b> (+{{ primaryChannel.maxNetMs }}ms) · 占单通道总压 {{ primaryChannel.pressureSharePct }}%
-            </small>
-          </div>
-          <div class="mca-kpi">
-            <span class="mk-lbl">最坏耗时 (WCET_obs) 四段构成</span>
-            <strong class="mk-val">
-              单核 {{ waterfallModel?.soloPct ?? 0 }}% · 争用+抖动 {{ waterfallModel?.contentionTotalPct ?? 0 }}%
-            </strong>
-            <small v-if="waterfallModel">
-              极值样本：{{ waterfallModel.worst.program_name }} ({{ waterfallModel.totalHwm }} ms)
-            </small>
-          </div>
-          <div class="mca-kpi">
-            <span class="mk-lbl">多核扩展与跨通道耦合机制</span>
-            <strong class="mk-val" :class="coreScalingModel.regimeTone">{{ coreScalingModel.regimeLabel }}</strong>
-            <small>
-              1C({{ coreScalingModel.points[0].count }}条) → 2C({{ coreScalingModel.points[1].count }}条) → 3C({{ coreScalingModel.points[2].count }}条)
-            </small>
-          </div>
-          <div class="mca-kpi rx">
-            <span class="mk-lbl">针对性硬件隔离与缓解建议</span>
-            <p class="mk-rx-txt">
-              {{ primaryChannel?.mitigation || '维持核心绑定与 performance 锁频隔离。' }}
-              <template v-if="secondaryChannel">（次要关注：{{ secondaryChannel.short }}）</template>
-            </p>
-          </div>
-        </div>
-
-        <!-- 分层图表切换条（支持按需固定同屏对照，拒绝一次堆砌大量图） -->
-        <div class="mca-layer-bar">
-          <span class="mlb-prefix">归因分析视角：</span>
+      <!-- Rapita RVS 单行紧凑归因工具与核心指标条（消除四大段说明卡片与多排标题） -->
+      <div class="mca-rvs-bar">
+        <div class="mrb-tabs">
           <div
             v-for="tab in [
-              { key: 'waterfall_channel' as AttrLayerKey, label: '① 耗时四段瀑布 & 五通道贡献排行' },
-              { key: 'core_scaling' as AttrLayerKey, label: '② 逐核边际贡献拆解 & 1C→3C 核数扩展' },
-              { key: 'vuln_matrix' as AttrLayerKey, label: '③ 程序 × 干扰通道 脆弱性归因矩阵' },
+              { key: 'waterfall_channel' as AttrLayerKey, label: '瀑布与通道' },
+              { key: 'core_scaling' as AttrLayerKey, label: '逐核分摊' },
+              { key: 'vuln_matrix' as AttrLayerKey, label: '脆弱矩阵' },
             ]"
             :key="tab.key"
             class="mlb-chip"
@@ -637,17 +580,54 @@ function downloadDrilledCsv() {
               type="button"
               class="mlb-pin"
               :class="{ on: isPinned(tab.key) }"
-              :title="isPinned(tab.key) ? '取消固定对照' : '固定到下方同屏对照'"
+              :title="isPinned(tab.key) ? '取消固定' : '固定到同屏对照'"
               @click.stop="togglePin(tab.key)"
             >
               {{ isPinned(tab.key) ? '📌' : '⊕' }}
             </button>
           </div>
           <button v-if="pinnedLayers.length" type="button" class="mlb-clear" @click="pinnedLayers = []">
-            清空固定 ({{ pinnedLayers.length }})
+            ✕ 固定({{ pinnedLayers.length }})
           </button>
         </div>
 
+        <label class="mrb-prog">
+          <span>程序</span>
+          <select v-model="focusProgram">
+            <option value="ALL">全部 ({{ programOptions.length }})</option>
+            <option v-for="pn in programOptions" :key="pn" :value="pn">{{ pn }}</option>
+          </select>
+        </label>
+
+        <div v-if="scopedRows.length > 0" class="mrb-telemetry">
+          <span v-if="primaryChannel" class="mrb-pill">
+            主导 <b class="danger">{{ primaryChannel.short }} {{ primaryChannel.maxHwmIf }}×</b>
+          </span>
+          <span v-if="waterfallModel" class="mrb-pill">
+            构成 <b>Solo {{ waterfallModel.soloPct }}% / 争用 {{ waterfallModel.contentionTotalPct }}%</b>
+          </span>
+          <span class="mrb-pill">
+            扩展 <b :class="coreScalingModel.regimeTone">{{ coreScalingModel.regimeLabel }}</b>
+          </span>
+          <span
+            v-if="primaryChannel"
+            class="mrb-pill rx-tip"
+            :title="`硬件隔离建议：${primaryChannel.mitigation}${secondaryChannel ? `\n次要通道：${secondaryChannel.short}` : ''}`"
+          >
+            隔离建议 ⓘ
+          </span>
+        </div>
+
+        <button type="button" class="mca-btn-outline" style="margin-left: auto" @click="emit('open-avionics')">
+          适航报告 →
+        </button>
+      </div>
+
+      <div v-if="scopedRows.length === 0" class="mca-empty">
+        暂无多核实测记录
+      </div>
+
+      <template v-else>
         <!-- ==================== 视角 1：最坏耗时四段瀑布分解 + 五大物理通道致慢排行 ==================== -->
         <div
           v-if="activeLayer === 'waterfall_channel' || isPinned('waterfall_channel')"
@@ -656,8 +636,8 @@ function downloadDrilledCsv() {
           <!-- 左：WCET 四段耗时瀑布分解 SVG -->
           <div class="mca-panel" v-if="waterfallModel">
             <div class="mp-head">
-              <strong>最坏观测耗时 (WCET_obs) 四段物理瀑布分解</strong>
-              <span class="mp-sub">{{ waterfallModel.worst.program_name }} · {{ waterfallModel.worst.board_name }}</span>
+              <strong>WCET 四段瀑布分解</strong>
+              <span class="mp-sub mono">{{ waterfallModel.worst.program_name }} · {{ waterfallModel.worst.board_name }}</span>
             </div>
             <svg :viewBox="`0 0 ${waterfallModel.W} ${waterfallModel.H}`" class="mca-svg">
               <g v-for="(b, bi) in waterfallModel.bars" :key="b.key">
@@ -718,11 +698,11 @@ function downloadDrilledCsv() {
             </svg>
           </div>
 
-          <!-- 右：各共享硬件干扰通道致慢强度排行（点击任意通道直接下钻查看/提取对应数据） -->
+          <!-- 右：各共享硬件干扰通道致慢强度排行 -->
           <div class="mca-panel">
             <div class="mp-head">
-              <strong>共享存储硬件通道致慢排行（点击任意通道下钻提取数据）</strong>
-              <span class="mp-sub">按实测最坏高水位倍数 HWM IF 排序</span>
+              <strong>物理通道致慢排行</strong>
+              <span class="mp-sub">点击下钻明细 · 按 HWM× 排序</span>
             </div>
             <div class="ch-rank-list">
               <div
@@ -777,8 +757,8 @@ function downloadDrilledCsv() {
           <!-- 左：1C -> 2C -> 3C 核数梯度与边际争用增量 -->
           <div class="mca-panel">
             <div class="mp-head">
-              <strong>激活干扰核数扩展标度 (1核 → 2核 → 3核+)</strong>
-              <span class="mp-sub">识别总线队列早饱和掩蔽 vs 多核叠加恶化</span>
+              <strong>核数扩展标度 (1C → 2C → 3C+)</strong>
+              <span class="mp-sub">{{ coreScalingModel.regimeLabel }}</span>
             </div>
             <div class="cs-cards">
               <div v-for="pt in coreScalingModel.points" :key="pt.cores" class="csc-item">
@@ -810,7 +790,7 @@ function downloadDrilledCsv() {
           <!-- 右：具体实验记录的 CPU 1 / CPU 2 / CPU 3 逐核干扰贡献分摊检视器 -->
           <div class="mca-panel">
             <div class="mp-head">
-              <strong>单次多核运行逐核干扰贡献度解耦 (CPU 1 ~ CPU N)</strong>
+              <strong>逐核贡献解耦 (CPU 1..N)</strong>
               <select v-model="selectedMultiRowUid" class="mp-sel">
                 <option v-for="cand in multiCoreCandidates" :key="cand.uid" :value="cand.uid">
                   [{{ cand.hwm_if.toFixed(2) }}×] {{ cand.program_name }} · {{ cand.config_label.slice(0, 26) }}
@@ -891,8 +871,8 @@ function downloadDrilledCsv() {
           class="mca-panel"
         >
           <div class="mp-head">
-            <strong>受测程序 × 物理干扰通道 脆弱性归因矩阵（点击任意单元格下钻提取原始记录）</strong>
-            <span class="mp-sub">单元格数值：实测最坏高水位减速比 HWM IF (×) / 平均净增幅 ΔT%</span>
+            <strong>程序 × 干扰通道 脆弱矩阵</strong>
+            <span class="mp-sub">HWM× / ΔT% · 点击单元格下钻</span>
           </div>
           <div class="vm-table-wrap">
             <table class="vm-tbl">
@@ -989,13 +969,20 @@ function downloadDrilledCsv() {
 
 <style scoped>
 .mca-root { display: flex; flex-direction: column; gap: 10px; }
-.mca-top-card { background: #fbfcfd; border: 1px solid #cfd6e0; border-top: 2.5px solid var(--rvs-accent, #1e6f5c); border-radius: 4px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
-.mca-top-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
-.mth-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-.mth-left strong { font-size: 14.5px; color: #0f172a; }
-.mth-prog-pick { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: #334155; }
-.mth-prog-pick select, .mp-sel { padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 12px; font-weight: 600; background: #fff; color: #0f172a; }
-.mca-btn-outline { background: #eef6f2; border: 1px solid var(--rvs-accent, #1e6f5c); color: var(--rvs-accent, #1e6f5c); padding: 5px 11px; border-radius: 4px; font-size: 12px; font-weight: 700; cursor: pointer; }
+.mca-top-card { background: #fbfcfd; border: 1px solid #cfd6e0; border-top: 2px solid var(--rvs-accent, #1e6f5c); border-radius: 3px; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+.mca-rvs-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 7px; background: #e9eff5; border: 1px solid #c6d1de; border-radius: 3px; min-height: 34px; }
+.mrb-tabs { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.mrb-prog { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; color: #334155; background: #fff; border: 1px solid #cbd5e1; border-radius: 3px; padding: 1px 5px; }
+.mrb-prog select { border: none; background: transparent; font-size: 11.2px; font-weight: 700; color: #0f172a; cursor: pointer; }
+.mrb-telemetry { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-family: Consolas, 'Microsoft YaHei', monospace; font-size: 11px; }
+.mrb-pill { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 3px; padding: 2px 7px; color: #334155; white-space: nowrap; }
+.mrb-pill b { color: #0f172a; }
+.mrb-pill b.super { color: #991b1b; }
+.mrb-pill b.sub { color: #1e3a8a; }
+.mrb-pill b.linear { color: #166534; }
+.mrb-pill.rx-tip { background: #edf7f3; border-color: #9bd0bc; color: #165645; font-weight: 700; cursor: help; }
+.mp-sel { padding: 3px 7px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 11.5px; font-weight: 600; background: #fff; color: #0f172a; }
+.mca-btn-outline { background: #eef6f2; border: 1px solid var(--rvs-accent, #1e6f5c); color: var(--rvs-accent, #1e6f5c); padding: 3px 9px; border-radius: 3px; font-size: 11.2px; font-weight: 700; cursor: pointer; }
 .mca-btn-outline:hover { background: var(--rvs-accent, #1e6f5c); color: #fff; }
 
 .mca-empty { padding: 24px; text-align: center; color: #64748b; font-size: 12.5px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 4px; }

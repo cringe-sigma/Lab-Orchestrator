@@ -20,6 +20,7 @@ const selectedTimingRunId = ref<number>(0)
 const payload = ref<PaperAnalysisPayload | null>(null)
 const errMsg = ref('')
 const copyToast = ref('')
+const showExportMenu = ref(false)
 const showExportDrawer = ref(false)
 const exportTab = ref<'latex' | 'markdown'>('latex')
 
@@ -81,24 +82,24 @@ const panelHeaderTitle = computed(() => {
 
 const availablePaLayers = computed<Array<{ key: PaLayerKey; label: string; tip: string }>>(() => {
   const list: Array<{ key: PaLayerKey; label: string; tip: string }> = [
-    { key: 'wcet_timing', label: '执行耗时分布', tip: '单核 T_solo 与多核并发 T_corun 实测耗时直方图、分位箱线图与实测最大耗时对比' },
+    { key: 'wcet_timing', label: '耗时分布', tip: '单核 T_solo 与多核并发 T_corun 耗时直方图、分位箱线与极值对比' },
   ]
   if (payload.value?.pmu_topology) {
     list.push({
       key: 'pmu_attribution',
-      label: 'PMU 性能计数',
-      tip: 'Linux perf 采集的硬件事件原始计数值（cycles / instructions / cache-misses / bus-cycles / dTLB-misses）及算术派生比例',
+      label: 'PMU 计数',
+      tip: 'Linux perf 硬件事件原始计数值及派生比例',
     })
   }
   list.push(
-    { key: 'channel_coupling', label: '通道耦合与占空比', tip: '占空比步进响应曲线、单通道同构饱和增益与多通道耦合协同系数 η_synergy' },
-    { key: 'steady_ecdf', label: '稳态置信区间 ECDF', tip: 'Solo vs Co-Run 经验累积分布曲线与非参数 Bootstrap 95% 置信区间稳态检验' },
+    { key: 'channel_coupling', label: '通道耦合', tip: '占空比响应曲线、单通道饱和增益与耦合协同 η' },
+    { key: 'steady_ecdf', label: '稳态 ECDF', tip: 'Solo vs Co-Run 累积分布与 Bootstrap 95% 置信区间' },
   )
   if (payload.value && payload.value.source !== 'live_board') {
     list.push({
       key: 'mechanisms',
-      label: '调参机制对比',
-      tip: '多类最坏干扰搜索机制综合指标对比与减速强度敏感区间分析',
+      label: '机制对比',
+      tip: '最坏干扰搜索机制指标与减速敏感区间',
     })
   }
   return list
@@ -474,123 +475,19 @@ function onPaDutyLeave() {
 </script>
 
 <template>
-  <div class="paper-analytics">
-    <!-- 跨模块快捷分析跳转带：一键直达多核干扰归因、跨板数据分类提取与航电 AC 20-193 适航报告 -->
-    <div class="pa-cross-nav">
-      <span class="pcn-lbl">结果分析全景切换：</span>
-      <button type="button" class="pcn-btn" @click="router.push({ path: '/contention', query: { tab: 'workbook', wb: 'attribution' } })">
-        🔍 多核干扰归因分析
+  <div class="paper-analytics" @click="showExportMenu = false">
+    <!-- Rapita RVS 单行紧凑时序与 PMU 顶栏（合并原跨模块条 + 大标题卡 + 层级条为单行 36px） -->
+    <div class="rvs-pa-ribbon">
+      <button
+        type="button"
+        class="rpr-back"
+        title="切换到跨实验数据工作簿（图表 / 归因 / 数据表 / 适航报告）"
+        @click="router.push({ path: '/contention', query: { tab: 'workbook', wb: 'charts' } })"
+      >
+        ← 工作簿
       </button>
-      <button type="button" class="pcn-btn" @click="router.push({ path: '/contention', query: { tab: 'workbook', wb: 'grid' } })">
-        🗂 跨板数据分类筛选与一键提取
-      </button>
-      <button type="button" class="pcn-btn" @click="router.push({ path: '/contention', query: { tab: 'workbook', wb: 'charts' } })">
-        📊 多维统计图表库
-      </button>
-      <button type="button" class="pcn-btn active">
-        ⏱ 单次执行耗时分布与 PMU
-      </button>
-      <button type="button" class="pcn-btn" @click="router.push({ path: '/contention', query: { tab: 'workbook', wb: 'avionics' } })">
-        ✈️ 航电适航报告 (AC 20-193 / DO-178C / DO-254)
-      </button>
-    </div>
 
-    <!-- 顶部数据源与导出控制台（默认仅显示当前开发板真实测量数据） -->
-    <div class="pa-toolbar card">
-      <div class="pat-left">
-        <div>
-          <h3>{{ panelHeaderTitle }}</h3>
-          <p v-if="payload">
-            目标微架构节点：<strong>{{ payload.board_title }}</strong>
-            <span v-if="payload.source === 'live_board'" class="src-badge live_board">
-              实板真实测量数据 (共 {{ payload.live_record_count }} 组)
-            </span>
-            <span v-else-if="payload.source === 'empty_live'" class="src-badge">
-              当前开发板暂无实板测量记录
-            </span>
-            <span v-else class="src-badge reference">
-              内置微架构参考样本（非当前实板运行）
-            </span>
-          </p>
-        </div>
-      </div>
-
-      <div class="pat-actions">
-        <select
-          v-if="dataSourceMode === 'live' && payload?.available_runs && payload.available_runs.length > 1"
-          v-model.number="selectedTimingRunId"
-          class="src-select"
-          title="切换用于绘制耗时分布与稳态分位数的具体实板运行记录"
-        >
-          <option v-for="ar in payload.available_runs" :key="ar.run_id" :value="ar.run_id">
-            记录 #{{ ar.run_id }}: {{ ar.run_name }} ({{ ar.slowdown_ratio.toFixed(2) }}× · Max {{ ar.corun_max_ms.toFixed(1) }}ms)
-          </option>
-        </select>
-        <select v-model="dataSourceMode" class="src-select">
-          <option value="live">数据源: 仅展示当前开发板实测数据 (默认)</option>
-          <option value="reference">数据源: 查看内置示例参考集 (演示用)</option>
-        </select>
-        <button
-          v-if="payload?.exports"
-          class="btn-exp"
-          @click="copyText(payload.exports.latex, 'LaTeX booktabs 三线表')"
-        >
-          复制 LaTeX 三线表
-        </button>
-        <button
-          v-if="payload?.exports"
-          class="btn-exp"
-          @click="copyText(payload.exports.markdown, 'Markdown 统计报告表')"
-        >
-          复制 Markdown 表
-        </button>
-        <button class="btn-exp dark" @click="showExportDrawer = !showExportDrawer">
-          {{ showExportDrawer ? '▾ 收起报告表格源码' : '预览统计报告表格' }}
-        </button>
-      </div>
-    </div>
-
-    <div v-if="copyToast" class="toast-ok">[OK] {{ copyToast }}</div>
-    <div v-if="errMsg" class="toast-err">[ERR] {{ errMsg }}</div>
-
-    <!-- 可展开的 LaTeX / Markdown 报告表格代码预览 -->
-    <div v-if="showExportDrawer && payload?.exports" class="export-drawer card">
-      <div class="ed-head">
-        <div class="ed-tabs">
-          <button :class="{ active: exportTab === 'latex' }" @click="exportTab = 'latex'">
-            LaTeX (booktabs 标准三线表)
-          </button>
-          <button :class="{ active: exportTab === 'markdown' }" @click="exportTab = 'markdown'">
-            Markdown (多核争用评估报告表)
-          </button>
-        </div>
-        <button
-          class="btn-exp"
-          @click="copyText(exportTab === 'latex' ? payload.exports.latex : payload.exports.markdown, exportTab.toUpperCase())"
-        >
-          复制当前表格源码
-        </button>
-      </div>
-      <pre class="ed-pre">{{ exportTab === 'latex' ? payload.exports.latex : payload.exports.markdown }}</pre>
-    </div>
-
-    <div v-if="loading && !payload" class="card">正在计算共享资源拓扑、通道耦合与统计指标...</div>
-
-    <template v-if="payload">
-      <div v-if="payload.source === 'empty_live'" class="card" style="padding: 18px; text-align: center">
-        <strong style="font-size: 14px; color: #1f2937">当前开发板暂无实板测量数据（已默认隐藏内置示例数据，防止与真机结果混淆）。</strong>
-        <p style="margin: 8px 0 12px; font-size: 12.5px; color: #526071">
-          请先在「逐核干扰实测」或「批量矩阵批跑」中点击「下发板端实测」采集真机数据；若仅想体验分布图表，可临时切换查看内置示例集：
-        </p>
-        <button type="button" class="btn-exp dark" @click="dataSourceMode = 'reference'">
-          临时查看内置示例参考集
-        </button>
-      </div>
-
-      <template v-else>
-      <!-- 一级分层切换栏（避免多块大型图表纵向堆叠，支持按需固定对照模块） -->
-      <div class="pa-layer-bar">
-        <span class="pal-prefix">分析层级：</span>
+      <div class="rpr-layers">
         <div
           v-for="ly in availablePaLayers"
           :key="ly.key"
@@ -610,7 +507,7 @@ function onPaDutyLeave() {
             type="button"
             class="pal-pin"
             :class="{ on: isPaLayerPinned(ly.key) }"
-            :title="isPaLayerPinned(ly.key) ? `取消固定「${ly.label}」` : `固定「${ly.label}」到下方对照`"
+            :title="isPaLayerPinned(ly.key) ? '取消固定' : '固定到同屏对照'"
             @click.stop="togglePinPaLayer(ly.key)"
           >
             {{ isPaLayerPinned(ly.key) ? '📌' : '⊕' }}
@@ -622,9 +519,90 @@ function onPaDutyLeave() {
           class="pal-clear"
           @click="pinnedPaLayers = []"
         >
-          清空固定 ({{ pinnedPaLayers.length }})
+          ✕ 固定({{ pinnedPaLayers.length }})
         </button>
       </div>
+
+      <div v-if="payload" class="rpr-meta">
+        <span class="src-badge" :class="payload.source">
+          {{ payload.board_title }} ·
+          {{ payload.source === 'live_board' ? `实测 N=${payload.live_record_count}` : payload.source === 'empty_live' ? '无记录' : '参考集' }}
+        </span>
+      </div>
+
+      <div class="rpr-actions">
+        <select
+          v-if="dataSourceMode === 'live' && payload?.available_runs && payload.available_runs.length > 1"
+          v-model.number="selectedTimingRunId"
+          class="src-select"
+          title="切换单次运行记录"
+        >
+          <option v-for="ar in payload.available_runs" :key="ar.run_id" :value="ar.run_id">
+            #{{ ar.run_id }} {{ ar.run_name.slice(0, 20) }} ({{ ar.slowdown_ratio.toFixed(2) }}×)
+          </option>
+        </select>
+
+        <select v-model="dataSourceMode" class="src-select" title="切换实板数据或参考集">
+          <option value="live">实板数据</option>
+          <option value="reference">参考集</option>
+        </select>
+
+        <div v-if="payload?.exports" class="rpr-exp-wrap" @click.stop>
+          <button type="button" class="btn-exp dark" @click="showExportMenu = !showExportMenu">
+            导出 ▾
+          </button>
+          <div v-if="showExportMenu" class="rpr-dropdown">
+            <button type="button" @click="copyText(payload.exports.latex, 'LaTeX 三线表'); showExportMenu = false">
+              复制 LaTeX 三线表
+            </button>
+            <button type="button" @click="copyText(payload.exports.markdown, 'Markdown 统计表'); showExportMenu = false">
+              复制 Markdown 表
+            </button>
+            <button type="button" @click="showExportDrawer = !showExportDrawer; showExportMenu = false">
+              {{ showExportDrawer ? '收起表格源码' : '预览表格源码...' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="copyToast" class="toast-ok">[OK] {{ copyToast }}</div>
+    <div v-if="errMsg" class="toast-err">[ERR] {{ errMsg }}</div>
+
+    <!-- 可展开的 LaTeX / Markdown 报告表格代码预览 -->
+    <div v-if="showExportDrawer && payload?.exports" class="export-drawer card">
+      <div class="ed-head">
+        <div class="ed-tabs">
+          <button :class="{ active: exportTab === 'latex' }" @click="exportTab = 'latex'">
+            LaTeX (booktabs)
+          </button>
+          <button :class="{ active: exportTab === 'markdown' }" @click="exportTab = 'markdown'">
+            Markdown
+          </button>
+        </div>
+        <button
+          class="btn-exp"
+          @click="copyText(exportTab === 'latex' ? payload.exports.latex : payload.exports.markdown, exportTab.toUpperCase())"
+        >
+          复制源码
+        </button>
+      </div>
+      <pre class="ed-pre">{{ exportTab === 'latex' ? payload.exports.latex : payload.exports.markdown }}</pre>
+    </div>
+
+    <div v-if="loading && !payload" class="card">加载中...</div>
+
+    <template v-if="payload">
+      <div v-if="payload.source === 'empty_live'" class="card" style="padding: 14px; text-align: center">
+        <strong style="font-size: 13px; color: #1f2937">当前开发板暂无实测数据</strong>
+        <div style="margin-top: 8px">
+          <button type="button" class="btn-exp dark" @click="dataSourceMode = 'reference'">
+            查看参考样本集
+          </button>
+        </div>
+      </div>
+
+      <template v-else>
 
       <!-- ===== 层级 1：实时 WCET 与时序分布（单图聚焦） ===== -->
       <MulticoreTimingViewer
@@ -1032,11 +1010,65 @@ function onPaDutyLeave() {
 .src-badge.live_board { background: #dcfce7; border-color: #86efac; color: #166534; }
 .src-badge.reference { background: #fef3c7; border-color: #fcd34d; color: #92400e; }
 
-.pat-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.src-select { padding: 5px 9px; border-radius: 3px; border: 1px solid #cbd5e1; font-size: 12px; background: #fff; font-weight: 600; color: #1e293b; }
-.btn-exp { background: #f8fafc; border: 1px solid #94a3b8; color: #1e293b; padding: 5px 11px; border-radius: 3px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.rvs-pa-ribbon {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 9px;
+  margin-bottom: 10px;
+  background: #e9eff5;
+  border: 1px solid #c3cdd9;
+  border-top: 2px solid var(--rvs-accent, #1e6f5c);
+  border-radius: 3px;
+  min-height: 36px;
+}
+.rpr-back {
+  border: 1px solid #b5c2d1;
+  background: #fbfcfd;
+  color: #1e293b;
+  padding: 3px 8px;
+  border-radius: 3px;
+  font-size: 11.2px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.rpr-back:hover { border-color: var(--rvs-accent); color: var(--rvs-accent); }
+.rpr-layers { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.rpr-meta { display: inline-flex; align-items: center; }
+.rpr-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.rpr-exp-wrap { position: relative; }
+.rpr-dropdown {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 50;
+  min-width: 158px;
+  background: #ffffff;
+  border: 1px solid #9aa8ba;
+  border-radius: 4px;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.16);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rpr-dropdown button {
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1e293b;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.rpr-dropdown button:hover { background: #eef6f2; color: var(--rvs-accent); }
+.src-select { padding: 3px 7px; border-radius: 3px; border: 1px solid #cbd5e1; font-size: 11.3px; background: #fff; font-weight: 600; color: #1e293b; }
+.btn-exp { background: #f8fafc; border: 1px solid #94a3b8; color: #1e293b; padding: 3px 9px; border-radius: 3px; font-size: 11.3px; font-weight: 700; cursor: pointer; }
 .btn-exp:hover { background: #eef2f6; }
-.btn-exp.dark { background: #1e3a5f; color: #fff; border-color: #1e3a5f; }
+.btn-exp.dark { background: var(--rvs-accent, #1e6f5c); color: #fff; border-color: var(--rvs-accent, #1e6f5c); }
 
 .toast-ok { background: #f0fdf4; border: 1px solid #86efac; color: #166534; padding: 7px 12px; border-radius: 3px; font-size: 12.5px; margin-bottom: 10px; font-weight: 600; }
 .toast-err { background: #fef2f2; border: 1px solid #fca5a5; color: #991b1b; padding: 7px 12px; border-radius: 3px; font-size: 12.5px; margin-bottom: 10px; }
