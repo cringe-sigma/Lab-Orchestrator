@@ -346,6 +346,154 @@ def _build_reference_ledger_rows(board_id: int = 1, board_name: str = "Pi4-Corte
     return rows
 
 
+def _pct_sorted(sorted_vals: list[float], q: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = max(0.0, min(1.0, q)) * (len(sorted_vals) - 1)
+    lo = int(math.floor(pos))
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    return sorted_vals[lo] * (1.0 - (pos - lo)) + sorted_vals[hi] * (pos - lo)
+
+
+_STUDENT_T_975: dict[int, float] = {
+    1: 12.706,
+    2: 4.303,
+    3: 3.182,
+    4: 2.776,
+    5: 2.571,
+    6: 2.447,
+    7: 2.365,
+    8: 2.306,
+    9: 2.262,
+    10: 2.228,
+    11: 2.201,
+    12: 2.179,
+    13: 2.160,
+    14: 2.145,
+    15: 2.131,
+    16: 2.120,
+    17: 2.110,
+    18: 2.101,
+    19: 2.093,
+}
+
+
+def _enrich_repetition_intervals(
+    base_row: dict[str, Any],
+    raw_rounds: list[dict[str, Any]] | None = None,
+    raw_corun_samples: list[float] | None = None,
+) -> dict[str, Any]:
+    """补全每条实验的重复轮次、区间分位数 [Min, Q1, P50, Q3, P95, HWM]、Student-t 95% 置信区间及真实逐轮样本"""
+    solo_ms = max(0.01, float(base_row.get("solo_ms") or 1.0))
+    n = max(1, int(base_row.get("rounds_n") or 1))
+    round_samples: list[dict[str, Any]] = []
+
+    if raw_rounds:
+        for idx, x in enumerate(raw_rounds):
+            if not isinstance(x, dict) or x.get("corun_ms") is None:
+                continue
+            s_v = max(0.01, float(x.get("solo_ms") or solo_ms))
+            c_v = max(0.01, float(x.get("corun_ms") or solo_ms))
+            if_v = float(x.get("slowdown") or (c_v / s_v))
+            tc_raw = x.get("temp_c")
+            tc_v = round(float(tc_raw), 1) if tc_raw is not None and float(tc_raw) > 0 else None
+            round_samples.append(
+                {
+                    "r": int(x.get("round") if x.get("round") is not None else (idx + 1)),
+                    "solo_ms": round(s_v, 3),
+                    "corun_ms": round(c_v, 3),
+                    "if_val": round(if_v, 3),
+                    "temp_c": tc_v,
+                }
+            )
+    elif raw_corun_samples:
+        for idx, v in enumerate(raw_corun_samples):
+            if not isinstance(v, (int, float)):
+                continue
+            c_v = max(0.01, float(v))
+            round_samples.append(
+                {
+                    "r": idx + 1,
+                    "solo_ms": round(solo_ms, 3),
+                    "corun_ms": round(c_v, 3),
+                    "if_val": round(c_v / solo_ms, 3),
+                    "temp_c": base_row.get("temp_c"),
+                }
+            )
+
+    has_raw = len(round_samples) > 0
+    if has_raw:
+        c_sorted = sorted(float(s["corun_ms"]) for s in round_samples)
+        s_sorted = sorted(float(s["solo_ms"]) for s in round_samples)
+        n = len(c_sorted)
+        min_ms = c_sorted[0]
+        q1_ms = _pct_sorted(c_sorted, 0.25)
+        p50_ms = _pct_sorted(c_sorted, 0.50)
+        q3_ms = _pct_sorted(c_sorted, 0.75)
+        p95_ms = _pct_sorted(c_sorted, 0.95)
+        hwm_ms = c_sorted[-1]
+        mean_ms = sum(c_sorted) / n
+        std_ms = (
+            math.sqrt(sum((v - mean_ms) ** 2 for v in c_sorted) / max(1, n - 1))
+            if n > 1
+            else 0.0
+        )
+        solo_min_ms = s_sorted[0]
+        solo_max_ms = s_sorted[-1]
+    else:
+        mean_ms = max(0.01, float(base_row.get("mean_ms") or solo_ms))
+        cv_pct = max(0.0, float(base_row.get("cv_pct") or 1.1))
+        std_ms = mean_ms * (cv_pct / 100.0)
+        raw_min = float(base_row.get("min_ms") or mean_ms)
+        if raw_min >= mean_ms - 1e-6 and std_ms > 0 and n >= 2:
+            min_ms = max(0.01, mean_ms - min(1.65, 0.55 * math.sqrt(n)) * std_ms)
+        else:
+            min_ms = max(0.01, min(raw_min, mean_ms))
+        p50_ms = max(min_ms, float(base_row.get("p50_ms") or mean_ms))
+        p95_ms = max(p50_ms, float(base_row.get("p95_ms") or mean_ms))
+        hwm_ms = max(p95_ms, float(base_row.get("hwm_ms") or p95_ms))
+        q1_ms = min(p50_ms, max(min_ms, 0.5 * (min_ms + p50_ms)))
+        q3_ms = max(p50_ms, min(p95_ms, 0.5 * (p50_ms + p95_ms)))
+        solo_min_ms = solo_ms
+        solo_max_ms = solo_ms
+
+    t_crit = 0.0 if n <= 1 else _STUDENT_T_975.get(n - 1, 2.04 if n <= 30 else 1.96)
+    ci_half = t_crit * (std_ms / math.sqrt(n)) if n > 1 else 0.0
+    ci95_low_ms = max(0.01, mean_ms - ci_half)
+    ci95_high_ms = mean_ms + ci_half
+    span_ms = max(0.0, hwm_ms - min_ms)
+    iqr_ms = max(0.0, q3_ms - q1_ms)
+
+    return {
+        **base_row,
+        "rounds_n": n,
+        "min_ms": round(min_ms, 3),
+        "q1_ms": round(q1_ms, 3),
+        "p50_ms": round(p50_ms, 3),
+        "q3_ms": round(q3_ms, 3),
+        "p95_ms": round(p95_ms, 3),
+        "hwm_ms": round(hwm_ms, 3),
+        "mean_ms": round(mean_ms, 3),
+        "std_ms": round(std_ms, 3),
+        "iqr_ms": round(iqr_ms, 3),
+        "span_ms": round(span_ms, 3),
+        "ci95_low_ms": round(ci95_low_ms, 3),
+        "ci95_high_ms": round(ci95_high_ms, 3),
+        "solo_min_ms": round(solo_min_ms, 3),
+        "solo_max_ms": round(solo_max_ms, 3),
+        "min_if": round(min_ms / solo_ms, 3),
+        "q1_if": round(q1_ms / solo_ms, 3),
+        "p50_if": round(p50_ms / solo_ms, 3),
+        "q3_if": round(q3_ms / solo_ms, 3),
+        "ci95_low_if": round(ci95_low_ms / solo_ms, 3),
+        "ci95_high_if": round(ci95_high_ms / solo_ms, 3),
+        "has_raw_rounds": has_raw,
+        "round_samples": round_samples,
+    }
+
+
 def _extract_pmu_summary(met: dict[str, Any]) -> dict[str, Any] | None:
     """从单次精测记录提取 Linux perf 硬件计数器增量摘要（如有）"""
     p_solo = met.get("pmu_solo") or {}
@@ -539,48 +687,51 @@ async def query_unified_data_ledger(
         )
 
         raw_rows.append(
-            {
-                "uid": f"single:{r.id}",
-                "batch_key": bkey,
-                "source_kind": "SINGLE",
-                "source_id": r.id,
-                "source_title": f"单测 #{r.id} {r.name}",
-                "board_id": r.board_id,
-                "board_name": bname,
-                "board_llc_kb": b_llc,
-                "program_key": str(victim.get("prog_key") or vkind),
-                "program_name": v_disp,
-                "compile_flags": str(victim.get("compile_flags") or "-O2"),
-                "config_label": r.name,
-                "dominant_channel": dom_ch,
-                "channel_family": _dominant_channel_family(cores, dom_ch),
-                "active_cores": sum(1 for c in cores if c.get("enabled")),
-                "total_ws_kb": _total_ws_kb(cores),
-                "core_summary": summarize_batch_config_cores(cores),
-                "interferers": cores,
-                "rounds_n": int(summ.get("total_rounds") or len(rds) or 6),
-                "solo_ms": round(solo_ms, 3),
-                "overhead_ms": round(ovh_ms, 3),
-                "min_ms": round(min_ms, 3),
-                "mean_ms": round(mean_ms, 3),
-                "p50_ms": round(p50_ms, 3),
-                "p95_ms": round(p95_ms, 3),
-                "hwm_ms": round(hwm_ms, 3),
-                "tail_jitter_ms": round(max(0.0, hwm_ms - mean_ms), 3),
-                "net_delay_ms": round(net_ms, 3),
-                "net_pct": round(net_pct, 2),
-                "if_trim": if_trim,
-                "p95_if": round(p95_ms / solo_ms, 3),
-                "hwm_if": hwm_if,
-                "cv_pct": round(float(ss.get("cv_pct") or 1.2), 2),
-                "p_value": float(summ.get("p_value")) if summ.get("p_value") is not None else None,
-                "significant_3pct": bool(summ.get("significant_3pct", net_pct >= 3.0)),
-                "temp_c": float(summ.get("max_temp_c")) if summ.get("max_temp_c") else None,
-                "has_pmu": pmu_sum is not None,
-                "pmu_summary": pmu_sum,
-                "created_at": created_iso,
-                "default_group": "",
-            }
+            _enrich_repetition_intervals(
+                {
+                    "uid": f"single:{r.id}",
+                    "batch_key": bkey,
+                    "source_kind": "SINGLE",
+                    "source_id": r.id,
+                    "source_title": f"单测 #{r.id} {r.name}",
+                    "board_id": r.board_id,
+                    "board_name": bname,
+                    "board_llc_kb": b_llc,
+                    "program_key": str(victim.get("prog_key") or vkind),
+                    "program_name": v_disp,
+                    "compile_flags": str(victim.get("compile_flags") or "-O2"),
+                    "config_label": r.name,
+                    "dominant_channel": dom_ch,
+                    "channel_family": _dominant_channel_family(cores, dom_ch),
+                    "active_cores": sum(1 for c in cores if c.get("enabled")),
+                    "total_ws_kb": _total_ws_kb(cores),
+                    "core_summary": summarize_batch_config_cores(cores),
+                    "interferers": cores,
+                    "rounds_n": int(summ.get("total_rounds") or len(rds) or 6),
+                    "solo_ms": round(solo_ms, 3),
+                    "overhead_ms": round(ovh_ms, 3),
+                    "min_ms": round(min_ms, 3),
+                    "mean_ms": round(mean_ms, 3),
+                    "p50_ms": round(p50_ms, 3),
+                    "p95_ms": round(p95_ms, 3),
+                    "hwm_ms": round(hwm_ms, 3),
+                    "tail_jitter_ms": round(max(0.0, hwm_ms - mean_ms), 3),
+                    "net_delay_ms": round(net_ms, 3),
+                    "net_pct": round(net_pct, 2),
+                    "if_trim": if_trim,
+                    "p95_if": round(p95_ms / solo_ms, 3),
+                    "hwm_if": hwm_if,
+                    "cv_pct": round(float(ss.get("cv_pct") or 1.2), 2),
+                    "p_value": float(summ.get("p_value")) if summ.get("p_value") is not None else None,
+                    "significant_3pct": bool(summ.get("significant_3pct", net_pct >= 3.0)),
+                    "temp_c": float(summ.get("max_temp_c")) if summ.get("max_temp_c") else None,
+                    "has_pmu": pmu_sum is not None,
+                    "pmu_summary": pmu_sum,
+                    "created_at": created_iso,
+                    "default_group": "",
+                },
+                raw_rounds=rds,
+            )
         )
 
     # 2. 批量矩阵批跑记录 (BatchContentionJob -> 展开全部 M×N 实测单元格)
@@ -622,48 +773,51 @@ async def query_unified_data_ledger(
             )
 
             raw_rows.append(
-                {
-                    "uid": f"batch:{bj.id}:p{pidx}:c{cidx}",
-                    "batch_key": bkey,
-                    "source_kind": "BATCH",
-                    "source_id": bj.id,
-                    "source_title": f"批量测试 #{bj.id} {bj.name}",
-                    "board_id": bj.board_id,
-                    "board_name": bname,
-                    "board_llc_kb": b_llc,
-                    "program_key": str(cell.get("prog_key") or f"prog_{pidx}"),
-                    "program_name": pname,
-                    "compile_flags": str(cell.get("compile_flags") or "-O2"),
-                    "config_label": str(cell.get("cfg_label") or f"配置 #{cidx + 1}"),
-                    "dominant_channel": dom_ch,
-                    "channel_family": _dominant_channel_family(cores, dom_ch),
-                    "active_cores": int(cell.get("active_cores") or sum(1 for c in cores if c.get("enabled"))),
-                    "total_ws_kb": _total_ws_kb(cores),
-                    "core_summary": cm.get("summary") or summarize_batch_config_cores(cores),
-                    "interferers": cores,
-                    "rounds_n": bj.rounds_per_pair,
-                    "solo_ms": float(cell.get("solo_ms") or 1.0),
-                    "overhead_ms": float(cell.get("overhead_ms") or 0.0),
-                    "min_ms": float(cell.get("min_ms") or mean_ms),
-                    "mean_ms": mean_ms,
-                    "p50_ms": float(cell.get("p50_ms") or mean_ms),
-                    "p95_ms": float(cell.get("p95_ms") or mean_ms),
-                    "hwm_ms": hwm_ms,
-                    "tail_jitter_ms": round(max(0.0, hwm_ms - mean_ms), 3),
-                    "net_delay_ms": float(cell.get("net_delay_ms") or 0.0),
-                    "net_pct": float(cell.get("net_pct") or 0.0),
-                    "if_trim": if_trim,
-                    "p95_if": float(cell.get("p95_if") or if_trim),
-                    "hwm_if": hwm_if,
-                    "cv_pct": float(cell.get("cv_pct") or 1.1),
-                    "p_value": None,
-                    "significant_3pct": bool(cell.get("significant_3pct", True)),
-                    "temp_c": float(cell["temp_c"]) if cell.get("temp_c") is not None else None,
-                    "has_pmu": False,
-                    "pmu_summary": None,
-                    "created_at": created_iso,
-                    "default_group": "",
-                }
+                _enrich_repetition_intervals(
+                    {
+                        "uid": f"batch:{bj.id}:p{pidx}:c{cidx}",
+                        "batch_key": bkey,
+                        "source_kind": "BATCH",
+                        "source_id": bj.id,
+                        "source_title": f"批量测试 #{bj.id} {bj.name}",
+                        "board_id": bj.board_id,
+                        "board_name": bname,
+                        "board_llc_kb": b_llc,
+                        "program_key": str(cell.get("prog_key") or f"prog_{pidx}"),
+                        "program_name": pname,
+                        "compile_flags": str(cell.get("compile_flags") or "-O2"),
+                        "config_label": str(cell.get("cfg_label") or f"配置 #{cidx + 1}"),
+                        "dominant_channel": dom_ch,
+                        "channel_family": _dominant_channel_family(cores, dom_ch),
+                        "active_cores": int(cell.get("active_cores") or sum(1 for c in cores if c.get("enabled"))),
+                        "total_ws_kb": _total_ws_kb(cores),
+                        "core_summary": cm.get("summary") or summarize_batch_config_cores(cores),
+                        "interferers": cores,
+                        "rounds_n": bj.rounds_per_pair,
+                        "solo_ms": float(cell.get("solo_ms") or 1.0),
+                        "overhead_ms": float(cell.get("overhead_ms") or 0.0),
+                        "min_ms": float(cell.get("min_ms") or mean_ms),
+                        "mean_ms": mean_ms,
+                        "p50_ms": float(cell.get("p50_ms") or mean_ms),
+                        "p95_ms": float(cell.get("p95_ms") or mean_ms),
+                        "hwm_ms": hwm_ms,
+                        "tail_jitter_ms": round(max(0.0, hwm_ms - mean_ms), 3),
+                        "net_delay_ms": float(cell.get("net_delay_ms") or 0.0),
+                        "net_pct": float(cell.get("net_pct") or 0.0),
+                        "if_trim": if_trim,
+                        "p95_if": float(cell.get("p95_if") or if_trim),
+                        "hwm_if": hwm_if,
+                        "cv_pct": float(cell.get("cv_pct") or 1.1),
+                        "p_value": None,
+                        "significant_3pct": bool(cell.get("significant_3pct", True)),
+                        "temp_c": float(cell["temp_c"]) if cell.get("temp_c") is not None else None,
+                        "has_pmu": False,
+                        "pmu_summary": None,
+                        "created_at": created_iso,
+                        "default_group": "",
+                    },
+                    raw_corun_samples=cell.get("samples_ms"),
+                )
             )
 
     # 3. 自动调参优选套件记录 (AutoTuneJob -> Top-K 配置在各程序上的实测项)
@@ -783,6 +937,8 @@ async def query_unified_data_ledger(
 
     merged_rows: list[dict[str, Any]] = []
     for row in raw_rows:
+        if "ci95_low_ms" not in row:
+            row = _enrich_repetition_intervals(row)
         cur = cur_map.get(row["uid"])
         grp = (cur.dataset_group if cur and cur.dataset_group is not None else row.get("default_group", "")) or ""
         b_llc = int(row.get("board_llc_kb") or 1024)

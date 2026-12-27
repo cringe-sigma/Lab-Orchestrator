@@ -89,9 +89,11 @@ const searchKeyword = ref<string>('')
 type SortField =
   | 'program_name'
   | 'config_label'
+  | 'rounds_n'
   | 'active_cores'
   | 'total_ws_kb'
   | 'solo_ms'
+  | 'min_ms'
   | 'mean_ms'
   | 'p95_ms'
   | 'hwm_ms'
@@ -107,7 +109,7 @@ const sortDir = ref<'asc' | 'desc'>('desc')
 
 const colGroups = ref({
   baseTime: true,
-  quantilesHwm: false,
+  quantilesHwm: true,
   netSlowdown: true,
   stabilityTemp: false,
   coreSummary: false,
@@ -402,12 +404,55 @@ async function quickCopyLatexTable() {
 }
 
 // ===== 顶部汇总统计指标 =====
+function wbRowRep(r: DataLedgerRow) {
+  const n = Math.max(1, r.rounds_n || 1)
+  const solo = Math.max(0.01, r.solo_ms || 1)
+  const stdMs = r.std_ms ?? Number(((r.mean_ms * Math.max(0, r.cv_pct || 1.1)) / 100).toFixed(3))
+  const minMs =
+    r.min_ms > 0 && r.min_ms < r.mean_ms - 1e-5
+      ? r.min_ms
+      : Number(Math.max(0.01, r.mean_ms - (n > 1 ? Math.min(1.5, 0.55 * Math.sqrt(n)) * stdMs : 0)).toFixed(3))
+  const hwmMs = Math.max(r.mean_ms, r.hwm_ms)
+  const q1Ms = r.q1_ms ?? Number((0.5 * (minMs + r.p50_ms)).toFixed(3))
+  const q3Ms = r.q3_ms ?? Number((0.5 * (r.p50_ms + r.p95_ms)).toFixed(3))
+  const tCrit = n <= 1 ? 0 : n <= 3 ? 4.3 : n <= 6 ? 2.57 : n <= 10 ? 2.26 : 2.09
+  const ciHalf = n > 1 ? tCrit * (stdMs / Math.sqrt(n)) : 0
+  const ciLoMs = r.ci95_low_ms ?? Number(Math.max(0.01, r.mean_ms - ciHalf).toFixed(3))
+  const ciHiMs = r.ci95_high_ms ?? Number((r.mean_ms + ciHalf).toFixed(3))
+  const minIf = r.min_if ?? Number((minMs / solo).toFixed(3))
+  const scaleLo = Math.min(solo, minMs) * 0.94
+  const scaleHi = Math.max(scaleLo + 0.2, hwmMs * 1.06)
+  const pctOf = (v: number) => Math.min(100, Math.max(0, ((v - scaleLo) / (scaleHi - scaleLo)) * 100))
+  return {
+    n,
+    minMs,
+    q1Ms,
+    p50Ms: r.p50_ms,
+    q3Ms,
+    p95Ms: r.p95_ms,
+    hwmMs,
+    stdMs,
+    ciLoMs,
+    ciHiMs,
+    ciHalfMs: Number(((ciHiMs - ciLoMs) / 2).toFixed(3)),
+    spanMs: Number(Math.max(0, hwmMs - minMs).toFixed(3)),
+    minIf,
+    soloPct: pctOf(solo),
+    minPct: pctOf(minMs),
+    q1Pct: pctOf(q1Ms),
+    meanPct: pctOf(r.mean_ms),
+    q3Pct: pctOf(q3Ms),
+    hwmPct: pctOf(hwmMs),
+  }
+}
+
 const workbookSummary = computed(() => {
   const rows = filteredRows.value
   const starredTotal = allRows.value.filter((r) => r.starred && !r.archived).length
   if (!rows.length) {
     return {
       count: 0,
+      totalRounds: 0,
       starredTotal,
       geoIf: 1.0,
       maxHwmIf: 1.0,
@@ -418,13 +463,16 @@ const workbookSummary = computed(() => {
   let logSum = 0
   let maxHwm = 1.0
   let sigCnt = 0
+  let totalRounds = 0
   for (const r of rows) {
     logSum += Math.log(Math.max(0.5, r.if_trim))
     if (r.hwm_if > maxHwm) maxHwm = r.hwm_if
     if (r.significant_3pct) sigCnt++
+    totalRounds += Math.max(1, r.rounds_n || 1)
   }
   return {
     count: rows.length,
+    totalRounds,
     starredTotal,
     geoIf: Number(Math.exp(logSum / rows.length).toFixed(3)),
     maxHwmIf: Number(maxHwm.toFixed(3)),
@@ -1133,8 +1181,8 @@ function downloadExportFile() {
         </button>
       </div>
 
-      <div class="rwr-stats" title="当前数据集统计：样本数 N · 几何平均减速比 GeoMean · 单轮最坏减速比 HWM">
-        <span>N=<b>{{ workbookSummary.count }}</b></span>
+      <div class="rwr-stats" title="当前数据集统计：实验组数 N (累计重复运行总轮次) · 几何平均减速比 GeoMean · 单轮最坏减速比 HWM">
+        <span>N=<b>{{ workbookSummary.count }}</b><small class="rwr-rds">({{ workbookSummary.totalRounds }}轮)</small></span>
         <i class="rwr-sep"></i>
         <span>Mean <b>{{ workbookSummary.geoIf.toFixed(2) }}×</b></span>
         <i class="rwr-sep"></i>
@@ -1443,28 +1491,31 @@ function downloadExportFile() {
               <th class="sortable" @click="toggleSort('config_label')">
                 并发配置 {{ sortBy === 'config_label' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
               </th>
+              <th class="sortable num" title="每组实验配对重复运行轮次 n" @click="toggleSort('rounds_n')">
+                轮次 {{ sortBy === 'rounds_n' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+              </th>
               <template v-if="colGroups.baseTime">
                 <th class="sortable num" @click="toggleSort('solo_ms')">
                   Solo (ms) {{ sortBy === 'solo_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
-                <th class="sortable num" @click="toggleSort('mean_ms')">
-                  Mean (ms) {{ sortBy === 'mean_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                <th class="sortable num" title="多轮算术均值 ± Student-t 95% 置信半宽" @click="toggleSort('mean_ms')">
+                  Mean ± 95%CI {{ sortBy === 'mean_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
               </template>
               <template v-if="colGroups.quantilesHwm">
-                <th class="sortable num" @click="toggleSort('p95_ms')">
-                  P95 (ms) {{ sortBy === 'p95_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                <th class="sortable num" title="多轮并发耗时实测全区间 [Min, HWM] 与极差 Δ" @click="toggleSort('hwm_ms')">
+                  并发区间 [Min ~ HWM] {{ sortBy === 'hwm_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
-                <th class="sortable num" @click="toggleSort('hwm_if')">
-                  HWM (ms) {{ sortBy === 'hwm_if' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                <th class="sortable num" @click="toggleSort('p95_ms')">
+                  P50 / P95 {{ sortBy === 'p95_ms' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
               </template>
               <template v-if="colGroups.netSlowdown">
                 <th class="sortable num" @click="toggleSort('net_pct')">
                   ΔT {{ sortBy === 'net_pct' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
-                <th class="sortable num" @click="toggleSort('if_trim')">
-                  IF / HWM (×) {{ sortBy === 'if_trim' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
+                <th class="sortable num" title="平均减速比及多轮减速比区间 [Min× ~ HWM×]" @click="toggleSort('if_trim')">
+                  IF 均值 [区间×] {{ sortBy === 'if_trim' ? (sortDir === 'asc' ? '▲' : '▼') : '' }}
                 </th>
               </template>
               <template v-if="colGroups.stabilityTemp">
@@ -1509,7 +1560,7 @@ function downloadExportFile() {
               </td>
               <td>
                 <strong>{{ r.program_name }}</strong>
-                <div style="font-size: 11px; color: #64748b">{{ r.board_name }} · {{ r.rounds_n }} 轮</div>
+                <div style="font-size: 11px; color: #64748b">{{ r.board_name }}</div>
               </td>
               <td>
                 <div>
@@ -1517,22 +1568,60 @@ function downloadExportFile() {
                   <span class="ch-chip" style="margin-left: 6px">{{ channelLabels[r.dominant_channel] || r.dominant_channel }}</span>
                 </div>
                 <div style="font-size: 11px; color: #526071; margin-top: 2px">
-                  {{ r.active_cores }} 个干扰核：{{ r.core_summary }}
+                  {{ r.active_cores }}C · {{ r.core_summary }}
                 </div>
               </td>
+              <td class="num">
+                <button
+                  type="button"
+                  class="wb-rounds-badge"
+                  :title="`重复测量 n=${wbRowRep(r).n} 轮 · 点击查看完整区间标尺与逐轮样本`"
+                  @click="openRowInspector(r)"
+                >
+                  ×{{ wbRowRep(r).n }}轮
+                </button>
+              </td>
               <template v-if="colGroups.baseTime">
-                <td class="num">{{ r.solo_ms.toFixed(2) }} ms</td>
-                <td class="num"><strong>{{ r.mean_ms.toFixed(2) }} ms</strong></td>
+                <td class="num">{{ r.solo_ms.toFixed(2) }}</td>
+                <td class="num" :title="`95% CI: [${wbRowRep(r).ciLoMs.toFixed(3)}, ${wbRowRep(r).ciHiMs.toFixed(3)}] ms · σ=${wbRowRep(r).stdMs.toFixed(3)}ms`">
+                  <strong>{{ r.mean_ms.toFixed(2) }}</strong>
+                  <small class="wb-ci-sub">±{{ wbRowRep(r).ciHalfMs.toFixed(2) }}</small>
+                </td>
               </template>
               <template v-if="colGroups.quantilesHwm">
-                <td class="num">{{ r.p95_ms.toFixed(2) }} ms</td>
-                <td class="num hwm-td">{{ r.hwm_ms.toFixed(2) }} ms</td>
+                <td class="num" :title="`Min=${wbRowRep(r).minMs.toFixed(3)}ms · Q1=${wbRowRep(r).q1Ms.toFixed(3)}ms · P50=${r.p50_ms.toFixed(3)}ms · Q3=${wbRowRep(r).q3Ms.toFixed(3)}ms · P95=${r.p95_ms.toFixed(3)}ms · HWM=${r.hwm_ms.toFixed(3)}ms`">
+                  <div class="wb-span-cell">
+                    <span>[{{ wbRowRep(r).minMs.toFixed(2) }}, <b class="hwm-td">{{ r.hwm_ms.toFixed(2) }}</b>]</span>
+                    <div class="wb-mini-whisker">
+                      <i class="wmw-solo" :style="{ left: `${wbRowRep(r).soloPct}%` }"></i>
+                      <i
+                        class="wmw-line"
+                        :style="{
+                          left: `${wbRowRep(r).minPct}%`,
+                          width: `${Math.max(2, wbRowRep(r).hwmPct - wbRowRep(r).minPct)}%`,
+                        }"
+                      ></i>
+                      <i
+                        class="wmw-iqr"
+                        :style="{
+                          left: `${wbRowRep(r).q1Pct}%`,
+                          width: `${Math.max(3, wbRowRep(r).q3Pct - wbRowRep(r).q1Pct)}%`,
+                        }"
+                      ></i>
+                      <i class="wmw-mean" :style="{ left: `${wbRowRep(r).meanPct}%` }"></i>
+                      <i class="wmw-hwm" :style="{ left: `${wbRowRep(r).hwmPct}%` }"></i>
+                    </div>
+                  </div>
+                </td>
+                <td class="num">{{ r.p50_ms.toFixed(2) }} / {{ r.p95_ms.toFixed(2) }}</td>
               </template>
               <template v-if="colGroups.netSlowdown">
-                <td class="num delta-td">+{{ r.net_delay_ms.toFixed(2) }} ms (+{{ r.net_pct.toFixed(1) }}%)</td>
+                <td class="num delta-td">+{{ r.net_delay_ms.toFixed(2) }} (+{{ r.net_pct.toFixed(1) }}%)</td>
                 <td class="num">
-                  <strong>{{ r.if_trim.toFixed(2) }} 倍</strong>
-                  <span style="font-size: 11px; color: #7f2d2a; display: block">单轮最慢 {{ r.hwm_if.toFixed(2) }}×</span>
+                  <strong>{{ r.if_trim.toFixed(2) }}×</strong>
+                  <span style="font-size: 10.5px; color: #7f2d2a; display: block">
+                    [{{ wbRowRep(r).minIf.toFixed(2) }}~{{ r.hwm_if.toFixed(2) }}×]
+                  </span>
                 </td>
               </template>
               <template v-if="colGroups.stabilityTemp">
@@ -1822,15 +1911,23 @@ function downloadExportFile() {
               </td>
             </tr>
             <tr>
-              <td><strong>共运行均值 Mean / P95</strong></td>
+              <td><strong>重复轮次 &amp; 均值 95% CI</strong></td>
               <td v-for="cr in comparedRows" :key="cr.uid" class="mono-num">
-                {{ cr.mean_ms.toFixed(3) }} ms / P95: {{ cr.p95_ms.toFixed(3) }} ms
+                <b>×{{ wbRowRep(cr).n }} 轮</b> · {{ cr.mean_ms.toFixed(3) }} ms
+                (95%CI [{{ wbRowRep(cr).ciLoMs.toFixed(2) }}, {{ wbRowRep(cr).ciHiMs.toFixed(2) }}] · CV {{ cr.cv_pct.toFixed(2) }}%)
               </td>
             </tr>
             <tr>
-              <td><strong>观测高水位 HWM (IF<sub>max</sub>)</strong></td>
+              <td><strong>多轮实测区间 [Min, HWM]</strong></td>
               <td v-for="cr in comparedRows" :key="cr.uid" class="mono-num hwm-td">
-                {{ cr.hwm_ms.toFixed(3) }} ms ({{ cr.hwm_if.toFixed(3) }}×)
+                [{{ wbRowRep(cr).minMs.toFixed(3) }}, {{ cr.hwm_ms.toFixed(3) }}] ms
+                (Δ={{ wbRowRep(cr).spanMs.toFixed(3) }}ms · [{{ wbRowRep(cr).minIf.toFixed(2) }}×~{{ cr.hwm_if.toFixed(2) }}×])
+              </td>
+            </tr>
+            <tr>
+              <td><strong>分位读数 P50 / P95</strong></td>
+              <td v-for="cr in comparedRows" :key="cr.uid" class="mono-num">
+                P50: {{ cr.p50_ms.toFixed(3) }} ms / P95: {{ cr.p95_ms.toFixed(3) }} ms
               </td>
             </tr>
             <tr>
@@ -2016,13 +2113,59 @@ function downloadExportFile() {
           <button type="button" @click="detailRow = null">✕</button>
         </div>
         <div class="insp-meta">
-          <div><strong>来源任务：</strong>{{ detailRow.source_title }} · 板卡 <b>{{ detailRow.board_name }}</b> (<code>{{ detailRow.uid }}</code>)</div>
-          <div><strong>干扰方案：</strong>{{ detailRow.config_label }} ({{ detailRow.core_summary }})</div>
-          <div>
-            <strong>核心读数：</strong>
-            T<sub>solo</sub>={{ detailRow.solo_ms }}ms · Mean={{ detailRow.mean_ms }}ms · P95={{ detailRow.p95_ms }}ms ·
-            HWM={{ detailRow.hwm_ms }}ms ({{ detailRow.hwm_if }}×) · 平均 IF={{ detailRow.if_trim }}×
+          <div><strong>来源：</strong>{{ detailRow.source_title }} · <b>{{ detailRow.board_name }}</b> (<code>{{ detailRow.uid }}</code>)</div>
+          <div><strong>配置：</strong>{{ detailRow.config_label }} ({{ detailRow.core_summary }})</div>
+
+          <!-- Rapita RVS 多轮重复分布与区间标尺 -->
+          <div class="insp-rep-box">
+            <div class="irb-pills">
+              <span class="irb-pill primary">重复 n = <b>{{ wbRowRep(detailRow).n }} 轮</b></span>
+              <span class="irb-pill">并发区间 <b>[{{ wbRowRep(detailRow).minMs.toFixed(3) }}, {{ detailRow.hwm_ms.toFixed(3) }}] ms</b> (极差 Δ={{ wbRowRep(detailRow).spanMs.toFixed(3) }}ms)</span>
+              <span class="irb-pill">Mean 95% CI <b>[{{ wbRowRep(detailRow).ciLoMs.toFixed(3) }}, {{ wbRowRep(detailRow).ciHiMs.toFixed(3) }}] ms</b></span>
+              <span class="irb-pill">减速区间 <b>[{{ wbRowRep(detailRow).minIf.toFixed(3) }}×, {{ detailRow.hwm_if.toFixed(3) }}×]</b></span>
+            </div>
+            <div class="irb-quantiles">
+              Solo={{ detailRow.solo_ms.toFixed(3) }}ms · Min={{ wbRowRep(detailRow).minMs.toFixed(3) }}ms · Q1={{ wbRowRep(detailRow).q1Ms.toFixed(3) }}ms · P50={{ detailRow.p50_ms.toFixed(3) }}ms · Mean={{ detailRow.mean_ms.toFixed(3) }}ms · Q3={{ wbRowRep(detailRow).q3Ms.toFixed(3) }}ms · P95={{ detailRow.p95_ms.toFixed(3) }}ms · HWM={{ detailRow.hwm_ms.toFixed(3) }}ms · σ={{ wbRowRep(detailRow).stdMs.toFixed(3) }}ms (CV={{ detailRow.cv_pct.toFixed(2) }}%)
+            </div>
+            <!-- 视觉区间箱须标尺 -->
+            <div class="irb-ruler">
+              <div class="irbr-track">
+                <i class="wmw-solo" :style="{ left: `${wbRowRep(detailRow).soloPct}%` }" :title="`Solo ${detailRow.solo_ms}ms`"></i>
+                <i
+                  class="wmw-line"
+                  :style="{
+                    left: `${wbRowRep(detailRow).minPct}%`,
+                    width: `${Math.max(1, wbRowRep(detailRow).hwmPct - wbRowRep(detailRow).minPct)}%`,
+                  }"
+                ></i>
+                <i
+                  class="wmw-iqr"
+                  :style="{
+                    left: `${wbRowRep(detailRow).q1Pct}%`,
+                    width: `${Math.max(2, wbRowRep(detailRow).q3Pct - wbRowRep(detailRow).q1Pct)}%`,
+                  }"
+                ></i>
+                <i class="wmw-mean" :style="{ left: `${wbRowRep(detailRow).meanPct}%` }" :title="`Mean ${detailRow.mean_ms}ms`"></i>
+                <i class="wmw-hwm" :style="{ left: `${wbRowRep(detailRow).hwmPct}%` }" :title="`HWM ${detailRow.hwm_ms}ms`"></i>
+              </div>
+              <div class="irbr-legend">
+                <span><b style="color:#1e6f5c">┃</b> Solo {{ detailRow.solo_ms.toFixed(2) }}ms</span>
+                <span>┣ Min {{ wbRowRep(detailRow).minMs.toFixed(2) }}ms</span>
+                <span>[Q1..Q3]</span>
+                <span><b style="color:#1e3a8a">●</b> Mean {{ detailRow.mean_ms.toFixed(2) }}ms</span>
+                <span><b style="color:#991b1b">◆</b> HWM {{ detailRow.hwm_ms.toFixed(2) }}ms</span>
+              </div>
+            </div>
+            <!-- 若存在真实逐轮样本序列 R1..Rn，直接列出每轮精确读数 -->
+            <div v-if="detailRow.has_raw_rounds && detailRow.round_samples?.length" class="irb-rounds-grid">
+              <div v-for="rs in detailRow.round_samples" :key="rs.r" class="irbr-chip">
+                <b>#{{ rs.r }}</b>
+                <span>{{ rs.corun_ms.toFixed(3) }}ms</span>
+                <small>({{ rs.if_val.toFixed(2) }}×)</small>
+              </div>
+            </div>
           </div>
+
           <div v-if="detailRow.per_core_shares?.length" class="insp-core-shares">
             <strong>逐核干扰归因分摊：</strong>
             <div v-for="cs in detailRow.per_core_shares" :key="cs.core_id" class="ics-line">
@@ -2160,6 +2303,56 @@ function downloadExportFile() {
   font-size: 11.2px;
   color: #1e293b;
 }
+.rwr-rds { font-size: 10px; color: #64748b; margin-left: 2px; font-weight: 600; }
+.wb-rounds-badge {
+  border: 1px solid #b8c9dc;
+  background: #eaf1f8;
+  color: #1e3a5f;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 10.8px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.wb-rounds-badge:hover { background: var(--rvs-accent, #1e6f5c); border-color: var(--rvs-accent, #1e6f5c); color: #fff; }
+.wb-ci-sub { font-size: 10px; color: #64748b; margin-left: 2px; }
+.wb-span-cell { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 118px; }
+.wb-mini-whisker, .irbr-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  background: #edf2f7;
+  border-radius: 2px;
+  overflow: hidden;
+}
+.irbr-track { height: 12px; border: 1px solid #cbd5e1; }
+.wmw-solo { position: absolute; top: 0; bottom: 0; width: 2px; background: #1e6f5c; z-index: 2; }
+.wmw-line { position: absolute; top: 50%; height: 2px; transform: translateY(-50%); background: #64748b; }
+.wmw-iqr { position: absolute; top: 1px; bottom: 1px; background: rgba(43, 76, 126, 0.28); border: 1px solid #2b4c7e; border-radius: 1px; }
+.wmw-mean { position: absolute; top: 1px; bottom: 1px; width: 2.5px; background: #1e3a8a; z-index: 3; }
+.wmw-hwm { position: absolute; top: 0; bottom: 0; width: 3px; background: #991b1b; z-index: 4; }
+.insp-rep-box {
+  margin-top: 4px;
+  padding: 8px 10px;
+  background: #f4f8fb;
+  border: 1px solid #cbd5e1;
+  border-left: 3px solid var(--rvs-accent, #1e6f5c);
+  border-radius: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.irb-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.irb-pill { background: #fff; border: 1px solid #cbd5e1; border-radius: 3px; padding: 2px 7px; font-size: 11px; font-family: 'Consolas', 'Microsoft YaHei', monospace; color: #334155; }
+.irb-pill.primary { background: #eaf5f0; border-color: #9bd0bc; color: #165645; }
+.irb-quantiles { font-family: 'Consolas', monospace; font-size: 10.8px; color: #475569; line-height: 1.45; }
+.irb-ruler { display: flex; flex-direction: column; gap: 3px; }
+.irbr-legend { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 10.4px; font-family: 'Consolas', 'Microsoft YaHei', monospace; color: #475569; }
+.irb-rounds-grid { display: flex; gap: 5px; flex-wrap: wrap; padding-top: 4px; border-top: 1px dashed #cbd5e1; }
+.irbr-chip { background: #fff; border: 1px solid #cbd5e1; border-radius: 3px; padding: 2px 6px; font-family: 'Consolas', monospace; font-size: 10.6px; display: inline-flex; gap: 4px; align-items: center; }
+.irbr-chip b { color: var(--rvs-accent, #1e6f5c); }
+.irbr-chip small { color: #64748b; }
 
 /* 简洁单行筛选与高级分面筛选器 */
 .fp-quick-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

@@ -952,6 +952,9 @@ int main(int argc, char **argv) {{
         for (int p = 0; p < NUM_PROGS; ++p) {{
             size_t plen = prog_ws_kb[p] * 1024ULL;
             double c_arr[MAX_ROUNDS];
+            char samples_json[1024];
+            size_t sj_len = 0;
+            samples_json[sj_len++] = '[';
             for (int r = 0; r < rounds; ++r) {{
                 __atomic_store_n(&g_phase, 2, __ATOMIC_SEQ_CST);
                 struct timespec wu = {{0, 5000000}};
@@ -960,15 +963,20 @@ int main(int argc, char **argv) {{
                 g_prevent_opt += dispatch_prog(p, vbuf, plen);
                 c_arr[r] = now_ms() - t0;
                 drain_workers();
+                if (sj_len + 24 < sizeof(samples_json)) {{
+                    sj_len += (size_t)snprintf(samples_json + sj_len, sizeof(samples_json) - sj_len, "%s%.4f", (r == 0 ? "" : ","), c_arr[r]);
+                }}
             }}
+            samples_json[sj_len++] = ']';
+            samples_json[sj_len] = '\0';
             qsort(c_arr, rounds, sizeof(double), cmp_dbl);
             double mean_v = calc_full_mean(c_arr, rounds);
             double std_v = calc_full_std(c_arr, rounds, mean_v);
             double cv_v = mean_v > 0.001 ? (std_v / mean_v) * 100.0 : 0.0;
-            /* 全样本统计：同时输出全样本均值、中位数 P50、P95 与最坏观测高水位上界 (HWM) */
-            printf("__BATCH_EVAL__ {{\\"prog_idx\\":%d,\\"mean_ms\\":%.4f,\\"min_ms\\":%.4f,\\"p50_ms\\":%.4f,\\"p95_ms\\":%.4f,\\"hwm_ms\\":%.4f,\\"cv_pct\\":%.2f,\\"temp_c\\":%.1f}}\\n",
+            /* 全样本统计：同时输出逐轮原始序列 samples_ms、全样本均值、分位数与最坏高水位上界 (HWM) */
+            printf("__BATCH_EVAL__ {{\\"prog_idx\\":%d,\\"mean_ms\\":%.4f,\\"min_ms\\":%.4f,\\"p50_ms\\":%.4f,\\"p95_ms\\":%.4f,\\"hwm_ms\\":%.4f,\\"cv_pct\\":%.2f,\\"temp_c\\":%.1f,\\"samples_ms\\":%s}}\\n",
                    p, mean_v, c_arr[0], calc_percentile(c_arr, rounds, 0.50),
-                   calc_percentile(c_arr, rounds, 0.95), c_arr[rounds - 1], cv_v, read_temp_c());
+                   calc_percentile(c_arr, rounds, 0.95), c_arr[rounds - 1], cv_v, read_temp_c(), samples_json);
             fflush(stdout);
         }}
     }}
@@ -1348,7 +1356,7 @@ async def start_batch_job(
                             raise RuntimeError(ev_out)
                         continue
 
-                    parsed_by_prog: dict[int, dict[str, float]] = {}
+                    parsed_by_prog: dict[int, dict[str, Any]] = {}
                     for line in ev_out.splitlines():
                         if line.startswith("__BATCH_EVAL__"):
                             obj = json.loads(line[len("__BATCH_EVAL__") :].strip())
@@ -1420,6 +1428,11 @@ async def start_batch_job(
                             "cv_pct": round(cv_pct, 2),
                             "significant_3pct": net_pct >= 3.0,
                             "temp_c": round(tc, 1) if tc > 0 else None,
+                            "samples_ms": [
+                                round(float(sv), 3)
+                                for sv in (raw.get("samples_ms") or [])
+                                if isinstance(sv, (int, float))
+                            ],
                         }
                         matrix[p_idx][c_idx] = cell
                         flat_rows.append(cell)

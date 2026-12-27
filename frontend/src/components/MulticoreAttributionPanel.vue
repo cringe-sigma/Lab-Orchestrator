@@ -800,7 +800,7 @@ function downloadDrilledCsv() {
 
             <div v-if="inspectedMultiRow" class="pcore-box">
               <div class="pcb-meta">
-                <span>★被测核 CPU 0：<strong>{{ inspectedMultiRow.program_name }}</strong> (单核 {{ inspectedMultiRow.solo_ms }}ms → 并发均值 {{ inspectedMultiRow.mean_ms }}ms / 最坏 {{ inspectedMultiRow.hwm_ms }}ms)</span>
+                <span>★CPU 0：<strong>{{ inspectedMultiRow.program_name }}</strong> · 重复 <b>×{{ Math.max(1, inspectedMultiRow.rounds_n || 1) }}轮</b> · Solo {{ inspectedMultiRow.solo_ms }}ms → 并发区间 [{{ (inspectedMultiRow.min_ms || inspectedMultiRow.mean_ms).toFixed(2) }}, {{ inspectedMultiRow.hwm_ms.toFixed(2) }}]ms (Mean {{ inspectedMultiRow.mean_ms }}ms)</span>
                 <div class="pcb-btns">
                   <button
                     type="button"
@@ -937,11 +937,12 @@ function downloadDrilledCsv() {
                 <tr>
                   <th>开发板 / 来源</th>
                   <th>受测程序</th>
-                  <th>干扰配置与逐核参数</th>
-                  <th class="num">单核 T_solo</th>
-                  <th class="num">并发均值</th>
-                  <th class="num">最坏 HWM</th>
-                  <th class="num">变慢倍数 (均值 / 最坏)</th>
+                  <th>干扰配置</th>
+                  <th class="num">轮次</th>
+                  <th class="num">Solo</th>
+                  <th class="num">并发区间 [Min ~ HWM]</th>
+                  <th class="num">Mean</th>
+                  <th class="num">减速区间 (×)</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -950,10 +951,11 @@ function downloadDrilledCsv() {
                   <td>{{ dr.board_name }} · {{ dr.source_kind }}</td>
                   <td><strong>{{ dr.program_name }}</strong></td>
                   <td class="mono-xs">{{ dr.config_label }} ({{ dr.core_summary }})</td>
+                  <td class="num mono"><b>×{{ Math.max(1, dr.rounds_n || 1) }}</b></td>
                   <td class="num mono">{{ dr.solo_ms.toFixed(2) }}ms</td>
+                  <td class="num mono">[{{ (dr.min_ms || dr.mean_ms).toFixed(2) }}, <b class="danger">{{ dr.hwm_ms.toFixed(2) }}</b>]ms</td>
                   <td class="num mono">{{ dr.mean_ms.toFixed(2) }}ms</td>
-                  <td class="num mono danger">{{ dr.hwm_ms.toFixed(2) }}ms</td>
-                  <td class="num mono"><strong>{{ dr.if_trim.toFixed(2) }}×</strong> / <b class="danger">{{ dr.hwm_if.toFixed(2) }}×</b></td>
+                  <td class="num mono"><strong>{{ dr.if_trim.toFixed(2) }}×</strong> <small>[{{ (dr.min_if || dr.min_ms / Math.max(0.01, dr.solo_ms)).toFixed(2) }}~<b class="danger">{{ dr.hwm_if.toFixed(2) }}×</b>]</small></td>
                   <td>
                     <button type="button" class="mca-xs-btn" @click="emit('inspect-row', dr)">详情</button>
                   </td>

@@ -1537,6 +1537,14 @@ export interface DataLedgerBatchCatalogItem {
   created_at: string
 }
 
+export interface DataLedgerRoundSample {
+  r: number
+  solo_ms: number
+  corun_ms: number
+  if_val: number
+  temp_c?: number | null
+}
+
 export interface DataLedgerRow {
   uid: string
   batch_key?: string
@@ -1559,19 +1567,36 @@ export interface DataLedgerRow {
   per_core_shares?: DataLedgerPerCoreShare[]
   rounds_n: number
   solo_ms: number
+  solo_min_ms?: number
+  solo_max_ms?: number
   overhead_ms: number
   min_ms: number
+  q1_ms?: number
   mean_ms: number
   p50_ms: number
+  q3_ms?: number
   p95_ms: number
   hwm_ms: number
+  std_ms?: number
+  iqr_ms?: number
+  span_ms?: number
+  ci95_low_ms?: number
+  ci95_high_ms?: number
   tail_jitter_ms?: number
   net_delay_ms: number
   net_pct: number
+  min_if?: number
+  q1_if?: number
+  p50_if?: number
+  q3_if?: number
   if_trim: number
+  ci95_low_if?: number
+  ci95_high_if?: number
   p95_if: number
   hwm_if: number
   cv_pct: number
+  has_raw_rounds?: boolean
+  round_samples?: DataLedgerRoundSample[]
   p_value: number | null
   significant_3pct: boolean
   temp_c: number | null
