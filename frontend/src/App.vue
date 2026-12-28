@@ -897,18 +897,20 @@ body {
 }
 
 .btn-sidebar-toggle {
-  background: var(--rvs-topbar-btn-bg);
-  border: 1px solid var(--rvs-topbar-btn-border);
+  background: transparent;
+  border: none;
   color: var(--rvs-topbar-text);
   font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 3px 8px;
-  border-radius: 4px;
+  padding: 4px 7px;
+  border-radius: 3px;
   cursor: pointer;
+  opacity: 0.88;
 }
 .btn-sidebar-toggle:hover {
-  border-color: var(--rvs-accent-bright);
+  opacity: 1;
+  background: rgba(148, 163, 184, 0.14);
 }
 
 .tb-brand {
@@ -961,11 +963,11 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  background: var(--rvs-topbar-btn-bg);
-  border: 1px solid var(--rvs-topbar-btn-border);
+  background: transparent;
+  border: none;
   color: var(--rvs-topbar-btn-text);
-  padding: 4px 10px;
-  border-radius: 4px;
+  padding: 5px 8px;
+  border-radius: 3px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -973,9 +975,8 @@ body {
 .tb-dict-btn:hover,
 .tb-settings-btn:hover,
 .tb-settings-btn.active {
-  border-color: var(--rvs-accent-bright);
-  background: var(--rvs-accent-soft);
-  color: var(--rvs-accent);
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--rvs-topbar-text);
 }
 .tbs-chev {
   font-size: 10.5px;
@@ -1158,12 +1159,12 @@ body {
 .tb-kbd {
   font-family: 'Consolas', monospace;
   font-size: 10px;
-  font-weight: 700;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: rgba(1, 84, 208, 0.08);
-  border: 1px solid var(--rvs-topbar-btn-border);
-  color: var(--rvs-topbar-btn-text);
+  font-weight: 600;
+  padding: 0 2px;
+  background: transparent;
+  border: none;
+  color: var(--rvs-topbar-muted);
+  opacity: 0.82;
 }
 
 .glossary-locate-flash {

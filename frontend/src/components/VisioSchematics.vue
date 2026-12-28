@@ -559,10 +559,8 @@ const activeSavedCoreCount = computed(() => props.savedCores.filter((c) => c.ena
 
 /* 轻盈克制的五阶配色映射：无深色沉重实心砖块，纯白节点 + 柔和浅底目标节点 */
 .vf-canvas {
-  fill: var(--rvs-bg-sub);
-  fill-opacity: 0.55;
-  stroke: var(--rvs-border);
-  stroke-width: 1;
+  fill: none;
+  stroke: none;
 }
 
 .vf-node {

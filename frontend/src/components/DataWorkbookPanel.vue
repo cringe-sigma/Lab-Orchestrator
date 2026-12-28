@@ -1470,11 +1470,8 @@ function downloadExportFile() {
       </div>
 
       <div v-if="filteredRows.length === 0" class="wb-empty-box">
-        <strong>当前没有匹配的实板测量数据（已默认隐藏内置示例数据，避免与真机结果混淆）。</strong>
-        <p>您可以前往「逐核干扰实测」或「批量矩阵批跑」在开发板上运行实验，或临时开启示例数据体验多维图表：</p>
-        <button type="button" class="btn-xs primary" @click="includeReference = true">
-          临时显示 24 条内置示例数据
-        </button>
+        <strong>当前筛选条件下暂无实板测量记录</strong>
+        <p>可重置筛选条件，或前往「多核干扰实验台 / 批量干扰测试」在开发板上运行测量。</p>
       </div>
 
       <!-- 主实验数据表 -->
@@ -2193,8 +2190,8 @@ function downloadExportFile() {
 </template>
 
 <style scoped>
-.wb-root { display: flex; flex-direction: column; gap: 10px; }
-.card { background: #fbfcfd; border: 1px solid #cfd6e0; border-top: 2px solid var(--rvs-accent); border-radius: 2px; padding: 12px 14px; }
+.wb-root { display: flex; flex-direction: column; gap: 14px; padding: 14px 24px 28px; background: var(--rvs-bg-panel, #ffffff); min-height: calc(100vh - 44px); }
+.card { background: transparent; border: none; padding: 4px 0; }
 .eyebrow { font-family: 'Consolas', monospace; font-size: 9.5px; font-weight: 700; color: #64748b; letter-spacing: 0.5px; display: block; margin-bottom: 2px; }
 
 /* 顶部低眩光灰蓝遥测栏 */
@@ -2307,17 +2304,16 @@ function downloadExportFile() {
 }
 .rwr-rds { font-size: 10px; color: #64748b; margin-left: 2px; font-weight: 600; }
 .wb-rounds-badge {
-  border: 1px solid #b8c9dc;
-  background: #eaf1f8;
+  border: none;
+  background: transparent;
   color: #1e3a5f;
   font-family: 'Consolas', 'Microsoft YaHei', monospace;
-  font-size: 10.8px;
+  font-size: 11.2px;
   font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 3px;
+  padding: 1px 2px;
   cursor: pointer;
 }
-.wb-rounds-badge:hover { background: var(--rvs-accent, #1e6f5c); border-color: var(--rvs-accent, #1e6f5c); color: #fff; }
+.wb-rounds-badge:hover { color: var(--rvs-accent, #1e6f5c); text-decoration: underline; }
 .wb-ci-sub { font-size: 10px; color: #64748b; margin-left: 2px; }
 .wb-span-cell { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 118px; }
 .wb-mini-whisker, .irbr-track {
@@ -2373,10 +2369,10 @@ function downloadExportFile() {
 .wb-subtabs button { background: #ffffff; border: 1px solid #cbd5e1; color: #1e293b; padding: 5px 11px; border-radius: 2px; font-size: 12px; font-weight: 700; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; cursor: pointer; }
 .wb-subtabs button.active { background: var(--rvs-accent); border-color: var(--rvs-accent); color: #ffffff; }
 
-.btn-xs { background: #f8fafc; border: 1px solid #cbd5e1; color: #1e293b; padding: 3px 9px; border-radius: 2px; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
-.btn-xs:hover { background: #eef2f6; border-color: #64748b; }
-.btn-xs.primary, .btn-xs.active { background: #1e3a5f; border-color: #1e3a5f; color: #ffffff; }
-.btn-xs.danger { background: #fff5f5; border-color: #fca5a5; color: #991b1b; }
+.btn-xs { background: transparent; border: none; color: #475569; padding: 3px 7px; border-radius: 2px; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.btn-xs:hover { background: var(--rvs-bg-sub, #eef2f6); color: var(--rvs-accent, #157f68); }
+.btn-xs.primary, .btn-xs.active { background: var(--rvs-accent-soft, #eaf5f0); color: var(--rvs-accent, #157f68); font-weight: 700; }
+.btn-xs.danger { color: #991b1b; }
 
 .grid-ctrl-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; }
 .col-toggles { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11.5px; color: #334155; }
@@ -2389,10 +2385,10 @@ function downloadExportFile() {
 .bcb-inline { display: inline-flex; gap: 4px; align-items: center; }
 .bcb-inline input { padding: 3px 7px; border: 1px solid #94a3b8; border-radius: 2px; font-size: 11.5px; width: 155px; background: #fff; }
 
-.ledger-table-wrap { overflow-x: auto; max-height: 490px; overflow-y: auto; border: 1px solid #c5cfdc; border-radius: 2px; }
-.ledger-tbl { width: 100%; border-collapse: collapse; font-size: 11.8px; font-variant-numeric: tabular-nums; }
-.ledger-tbl th, .ledger-tbl td { border-bottom: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0; padding: 5px 7px; }
-.ledger-tbl thead th { position: sticky; top: 0; background: #f1f5f9; color: #0f172a; font-weight: 700; text-align: left; white-space: nowrap; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; z-index: 1; }
+.ledger-table-wrap { overflow-x: auto; max-height: 540px; overflow-y: auto; border: none; border-top: 1.5px solid #1e293b; border-bottom: 1.5px solid #1e293b; }
+.ledger-tbl { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.ledger-tbl th, .ledger-tbl td { border-bottom: 1px solid #e7ecf2; border-right: none; padding: 7px 8px; }
+.ledger-tbl thead th { position: sticky; top: 0; background: #ffffff; border-bottom: 1px solid #94a3b8; color: #0f172a; font-weight: 700; text-align: left; white-space: nowrap; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; z-index: 1; }
 .sortable { cursor: pointer; user-select: none; }
 .sortable:hover { background: #e2e8f0; }
 .num, .mono-num { text-align: right; font-family: 'Consolas', monospace; white-space: nowrap; }
@@ -2402,12 +2398,12 @@ function downloadExportFile() {
 
 .star-btn { background: none; border: none; cursor: pointer; font-size: 14px; color: #94a3b8; padding: 0 2px; }
 .star-btn.on { color: #d97706; }
-.src-chip { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 2px; background: #e8ecf2; color: #374151; white-space: nowrap; }
-.src-chip.SINGLE { background: #e6f2ef; color: #1f5c52; border: 1px solid #a7d0c8; }
-.src-chip.BATCH { background: #ebf3f1; color: #2d5e56; border: 1px solid #a7d0c8; }
-.src-chip.AUTOTUNE { background: #eaeff6; color: var(--rvs-accent); border: 1px solid #b8c9e0; }
-.src-chip.IMPORT { background: #ececf4; color: #4e4c73; }
-.src-chip.REF { background: #f5efe4; color: #7c5829; border: 1px solid #d9c5a0; }
+.src-chip { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 11px; font-weight: 600; color: #475569; white-space: nowrap; }
+.src-chip.SINGLE { color: #1f5c52; }
+.src-chip.BATCH { color: #2d5e56; }
+.src-chip.AUTOTUNE { color: var(--rvs-accent); }
+.src-chip.IMPORT { color: #4e4c73; }
+.src-chip.REF { color: #7c5829; }
 .wb-plain-guide {
   background: #f1f5f9;
   border: 1px solid #d5dde8;
@@ -2438,7 +2434,7 @@ function downloadExportFile() {
   font-size: 12px;
   color: #526071;
 }
-.ch-chip { font-family: 'Consolas', monospace; font-size: 10px; font-weight: 700; background: #f1f5f9; border: 1px solid #cbd5e1; color: #334155; padding: 0 4px; border-radius: 2px; margin-right: 4px; }
+.ch-chip { font-family: 'Consolas', monospace; font-size: 10.5px; font-weight: 600; color: #64748b; margin-right: 4px; }
 .hwm-td, .hwm-txt { color: #991b1b; font-weight: 700; }
 .ok-txt { color: #166534; font-weight: 700; }
 .delta-td { color: #1e3a8a; }
@@ -2499,50 +2495,50 @@ function downloadExportFile() {
 .insp-field input, .insp-field textarea { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 2px; font-size: 12px; font-family: inherit; }
 .mb-foot { display: flex; justify-content: flex-end; gap: 8px; }
 
-/* Rapita RVS 单行紧凑工具带 */
+/* 无外框下划线式结果工作台顶栏 */
 .rvs-wb-ribbon {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 14px;
   flex-wrap: wrap;
-  background: #e2e8f0;
-  border: 1px solid #bdc8d6;
-  border-top: 2px solid var(--rvs-accent, #1f6f54);
-  border-radius: 2px;
-  padding: 4px 8px;
-  margin-bottom: 6px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--rvs-border, #e5e9ef);
+  padding: 0;
+  margin-bottom: 4px;
 }
 .rwr-tabs {
   display: inline-flex;
-  align-items: center;
-  gap: 2px;
+  align-items: stretch;
+  gap: 4px;
 }
 .rwr-tabs button {
-  border: 1px solid transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
   background: transparent;
-  color: #334155;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 4px 10px;
-  border-radius: 2px;
+  color: #64748b;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 10px 9px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 .rwr-tabs button:hover {
-  background: rgba(255, 255, 255, 0.55);
+  color: #0f172a;
 }
 .rwr-tabs button.active {
-  background: #ffffff;
-  border-color: #b6c3d2;
+  background: transparent;
   color: var(--rvs-accent, #1f6f54);
-  box-shadow: 0 1px 1px rgba(15, 23, 42, 0.06);
+  border-bottom-color: var(--rvs-accent, #1f6f54);
+  font-weight: 800;
+  box-shadow: none;
 }
 .rwr-cnt {
   font-family: 'Consolas', monospace;
-  font-size: 10px;
+  font-size: 10.5px;
   color: #64748b;
   font-weight: 600;
 }
@@ -2557,75 +2553,75 @@ function downloadExportFile() {
 .rwr-stats {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   font-family: 'Consolas', monospace;
-  font-size: 11.2px;
-  color: #334155;
-  background: #f1f5f9;
-  border: 1px solid #cbd5e1;
-  padding: 2px 9px;
-  border-radius: 2px;
+  font-size: 11.4px;
+  color: #64748b;
+  background: transparent;
+  border: none;
+  padding: 0;
 }
 .rwr-stats b { color: #0f172a; }
 .rwr-stats .hwm b { color: #8c3f39; }
 .rwr-sep {
   width: 1px;
   height: 11px;
-  background: #cbd5e1;
+  background: #d5dde6;
   display: inline-block;
 }
 .rwr-controls {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex-wrap: wrap;
+  padding-bottom: 4px;
 }
 .rwr-sel {
-  height: 25px;
-  padding: 0 6px;
-  font-size: 11.2px;
+  height: 27px;
+  padding: 0 7px;
+  font-size: 11.5px;
   font-weight: 600;
   color: #1e293b;
-  background: #ffffff;
-  border: 1px solid #b6c3d2;
-  border-radius: 2px;
+  background: var(--rvs-bg-sub, #f2f5f8);
+  border: none;
+  border-radius: 3px;
 }
 .rwr-sel.batch { max-width: 185px; }
 .rwr-search {
-  height: 25px;
-  width: 120px;
-  padding: 0 7px;
-  font-size: 11.2px;
-  background: #ffffff;
-  border: 1px solid #b6c3d2;
-  border-radius: 2px;
+  height: 27px;
+  width: 128px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  background: var(--rvs-bg-sub, #f2f5f8);
+  border: none;
+  border-radius: 3px;
+  outline: none;
+}
+.rwr-search:focus {
+  box-shadow: inset 0 -1.5px 0 var(--rvs-accent, #1f6f54);
 }
 .rwr-btn {
-  height: 25px;
-  padding: 0 8px;
-  font-size: 11.2px;
+  height: 27px;
+  padding: 0 9px;
+  font-size: 11.5px;
   font-weight: 700;
-  color: #1e293b;
-  background: #f8fafc;
-  border: 1px solid #adbac9;
-  border-radius: 2px;
+  color: #475569;
+  background: transparent;
+  border: none;
+  border-radius: 3px;
   cursor: pointer;
 }
-.rwr-btn:hover { background: #ffffff; }
+.rwr-btn:hover { background: var(--rvs-bg-sub, #f2f5f8); color: #0f172a; }
 .rwr-btn.active {
-  background: #e6f0ec;
-  border-color: var(--rvs-accent, #1f6f54);
+  background: var(--rvs-accent-soft, #e6f0ec);
   color: var(--rvs-accent, #1f6f54);
 }
 .rwr-btn.primary {
   background: var(--rvs-accent, #1f6f54);
-  border-color: var(--rvs-accent, #1f6f54);
   color: #ffffff;
 }
 .rwr-btn.danger {
   color: #991b1b;
-  border-color: #fca5a5;
-  background: #fef2f2;
 }
 .rwr-btn.icon { padding: 0 7px; font-family: 'Consolas', monospace; }
 .rwr-menu-wrap { position: relative; }
@@ -2664,12 +2660,9 @@ function downloadExportFile() {
 .rvs-filter-strip {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
-  padding: 5px 8px;
-  margin-bottom: 6px;
-  background: #f1f5f9;
-  border: 1px solid #cbd5e1;
-  border-radius: 2px;
+  padding: 4px 0 8px;
+  border-bottom: 1px solid var(--rvs-border, #e5e9ef);
 }
 </style>

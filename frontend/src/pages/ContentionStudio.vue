@@ -6207,8 +6207,11 @@ function exportSelectedCsv() {
 
 <template>
   <div class="sl-studio-shell">
-    <!-- 多邻国式极简中心路径顶栏：左板卡胶囊 · 中四节点跳板 · 右实验名/返回挑方案 -->
-    <header class="duo-path-topbar">
+    <!-- 单行无框顶栏：在自带完整顶栏的结果工作台/多板协同页自动隐藏，绝不双栏堆叠或双行换行 -->
+    <header
+      v-if="studioTab !== 'workbook' && studioTab !== 'multiboard'"
+      class="duo-path-topbar"
+    >
       <div class="dpt-left">
         <div class="dpt-board-pill" :title="`${boardMicroarchProfile.tipArch}\n\n${boardMicroarchProfile.tipRt}`">
           <span
@@ -6222,7 +6225,7 @@ function exportSelectedCsv() {
             </option>
           </select>
           <span class="dpt-hw-chip">
-            {{ boardCores }}核 · {{ boardLlcKb }}K
+            {{ boardCores }}C · {{ boardLlcKb }}K
             <template v-if="currentBoard?.hw_info?.temp_c"> · {{ currentBoard.hw_info.temp_c }}°C</template>
           </span>
         </div>
@@ -6238,7 +6241,7 @@ function exportSelectedCsv() {
         </router-link>
       </div>
 
-      <!-- 中心并列无编号自由跳板（无 1-2-3-4 强制步骤感；方案明确作为非必选模板，随时可切任意维度） -->
+      <!-- 纯下划线无框页签（零外框容器、零实心黑块） -->
       <nav
         v-if="studioTab === 'manual' && (stageView === 'env_proto' || stageView === 'timing')"
         class="dpt-center-track"
@@ -6337,52 +6340,9 @@ function exportSelectedCsv() {
           历史数据与图表
         </button>
       </nav>
-      <div
-        v-else-if="studioTab === 'manual' && stageView === 'cli'"
-        class="dpt-subtab-badge"
-      >
-        <strong>板端命令行</strong>
-      </div>
-      <div v-else class="dpt-subtab-badge">
-        <strong>{{
-          studioTab === 'analytics' && route.query.layer === 'pmu_attribution'
-            ? 'PMU 性能计数'
-            : SUB_TAB_DISPLAY_TITLE[studioTab]
-        }}</strong>
-      </div>
 
-      <div class="dpt-right">
-        <template v-if="studioTab === 'manual' && stageView === 'env_proto'">
-          <div class="sl-name-sync-wrap">
-            <input
-              v-model="runName"
-              class="dpt-name-inp"
-              placeholder="实验名称（自动跟随所选方案）"
-              :title="`当前实验名称：${runName}\n自动意图命名：${autoIntentRunName}`"
-              @input="runNameManuallyEdited = true"
-            />
-            <button
-              v-if="runNameManuallyEdited || runName !== autoIntentRunName"
-              type="button"
-              class="sl-resync-btn"
-              :title="`恢复自动意图命名：${autoIntentRunName}`"
-              @click="resyncRunNameToIntent"
-            >
-              ↻
-            </button>
-          </div>
-          <button
-            type="button"
-            class="dpt-pill-btn"
-            :class="{ active: showSchemeDrawer }"
-            title="管理自定义保存与团队共享方案（分享 / 克隆 / 删除）"
-            @click="showSchemeDrawer = !showSchemeDrawer"
-          >
-            自定义管理({{ schemeCounts.all }})
-          </button>
-        </template>
-
-        <template v-else-if="studioTab === 'manual' && stageView === 'timing'">
+      <div v-if="!(studioTab === 'manual' && stageView === 'env_proto')" class="dpt-right">
+        <template v-if="studioTab === 'manual' && stageView === 'timing'">
           <button
             type="button"
             class="dpt-run-pill"
@@ -6398,7 +6358,7 @@ function exportSelectedCsv() {
 
         <template v-else-if="studioTab === 'manual'">
           <button type="button" class="dpt-back-btn" @click="selectPathNode('rig')">
-            ← 前往多核实验台
+            ← 返回实验台
           </button>
         </template>
 
@@ -6459,6 +6419,9 @@ function exportSelectedCsv() {
           v-if="stageView === 'env_proto'"
           :hub-node="hubNode"
           v-model:active-scheme-key="activeVisualSchemeKey"
+          :run-name="runName"
+          :auto-run-name="autoIntentRunName"
+          :run-name-edited="runNameManuallyEdited"
           :board="currentBoard"
           :board-cores="boardCores"
           :llc-kb="boardLlcKb"
@@ -6474,6 +6437,8 @@ function exportSelectedCsv() {
           :launching="launching"
           :has-results="allDisplayRuns.length > 0"
           @update:hub-node="(n) => selectPathNode(n)"
+          @update:run-name="(v) => { runName = v; runNameManuallyEdited = true }"
+          @resync-run-name="resyncRunNameToIntent"
           @update:rounds="(r) => { rounds = r; clampRounds() }"
           @update:collect-pmu="(v) => (collectPmu = v)"
           @apply-visual-scheme="handleApplyVisualScheme"
@@ -9953,13 +9918,12 @@ function exportSelectedCsv() {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11.2px;
+  font-size: 11.4px;
   font-weight: 600;
-  color: var(--rvs-text-muted);
-  background: var(--rvs-bg-sub);
-  border: 1px solid var(--rvs-border);
-  padding: 2px 8px;
-  border-radius: 3px;
+  color: #b45309;
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
   white-space: nowrap;
   text-decoration: none;
 }
@@ -11588,32 +11552,32 @@ function exportSelectedCsv() {
   color: #b91c1c;
 }
 
-/* ==================== 多邻国式极简中心路径顶栏 ==================== */
+/* ==================== 单行无框实验台顶栏 ==================== */
 .duo-path-topbar {
-  min-height: 54px;
-  padding: 6px 18px;
+  height: 44px;
+  padding: 0 24px;
   background: var(--rvs-bg-panel, #ffffff);
-  border-bottom: 1px solid var(--rvs-border, #d8e2dc);
+  border-bottom: 1px solid var(--rvs-border, #e5e9ef);
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
+  gap: 16px;
+  flex-wrap: nowrap;
   position: sticky;
-  top: 0;
+  top: 44px;
   z-index: 90;
 }
 .dpt-left {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+  gap: 12px;
+  min-width: 0;
 }
 .dpt-right {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 10px;
   flex-shrink: 0;
 }
 .dpt-run-pill {
@@ -11622,11 +11586,10 @@ function exportSelectedCsv() {
   color: #ffffff;
   font-size: 12.2px;
   font-weight: 700;
-  padding: 6px 13px;
+  padding: 5px 13px;
   border-radius: 3px;
   cursor: pointer;
   white-space: nowrap;
-  flex-shrink: 0;
 }
 .dpt-run-pill:hover:not(:disabled) {
   background: var(--rvs-accent-hover, #175942);
@@ -11639,10 +11602,9 @@ function exportSelectedCsv() {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  background: var(--rvs-bg-sub, #eff4f1);
-  border: 1px solid var(--rvs-border, #d6e1db);
-  padding: 4px 10px;
-  border-radius: 3px;
+  background: transparent;
+  border: none;
+  padding: 0;
   cursor: help;
 }
 .dpt-board-dot {
@@ -11661,42 +11623,38 @@ function exportSelectedCsv() {
 .dpt-board-sel {
   border: none;
   background: transparent;
-  font-size: 12.6px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 800;
   color: var(--rvs-text-main, #182a23);
   cursor: pointer;
   outline: none;
-  max-width: 145px;
+  max-width: 155px;
 }
 .dpt-hw-chip {
   font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
-  font-size: 11.2px;
+  font-size: 11.4px;
   color: var(--rvs-text-muted, #5c7167);
   white-space: nowrap;
 }
 
-.dpt-center-track {
+.dpt-center-track,
+.dpt-deep-jumps {
   display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  background: var(--rvs-bg-sub, #f0f5f2);
-  border: 1px solid var(--rvs-border-strong, #cbd5e1);
-  padding: 2px;
-  border-radius: 3px;
-}
-.dpt-track-line {
-  width: 14px;
-  height: 2px;
-  background: var(--rvs-border-strong, #c5d3cb);
-  border-radius: 1px;
-}
-.dpt-step-node {
+  align-items: stretch;
+  height: 44px;
+  gap: 6px;
+  background: transparent;
   border: none;
+  padding: 0;
+}
+.dpt-step-node,
+.dpt-deep-jumps button {
+  border: none;
+  border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--rvs-text-muted);
-  padding: 5px 12px;
-  border-radius: 2px;
-  font-size: 12.4px;
+  padding: 0 10px;
+  font-size: 12.8px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
@@ -11704,131 +11662,38 @@ function exportSelectedCsv() {
   gap: 5px;
   white-space: nowrap;
 }
-.dpt-opt-tag {
-  font-size: 10px;
-  font-weight: 600;
-  opacity: 0.78;
-  padding: 0 4px;
-  border-radius: 2px;
-  border: 1px solid currentColor;
-}
 .dpt-data-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--rvs-ok);
 }
-.dpt-step-node:hover {
-  color: var(--rvs-accent);
-  background: var(--rvs-accent-soft);
-}
-.dpt-step-idx {
-  width: 18px;
-  height: 18px;
-  border-radius: 2px;
-  background: var(--rvs-bg-panel, #ffffff);
-  border: 1px solid var(--rvs-border-strong);
-  color: var(--rvs-text-muted);
-  font-family: 'Consolas', monospace;
-  font-size: 11px;
-  font-weight: 800;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.dpt-step-node.has-data .dpt-step-idx {
-  border-color: var(--rvs-ok);
-  color: var(--rvs-ok);
-}
-.dpt-step-node.active {
-  background: var(--rvs-accent);
-  color: #ffffff;
-}
-.dpt-step-node.active .dpt-step-idx {
-  background: rgba(255, 255, 255, 0.2);
-  border-color: rgba(255, 255, 255, 0.55);
-  color: #ffffff;
-}
-
-.dpt-subtab-badge {
-  justify-self: center;
+.dpt-step-node:hover,
+.dpt-deep-jumps button:hover {
   color: var(--rvs-text-main);
-  font-size: 13.5px;
+}
+.dpt-step-node.active,
+.dpt-deep-jumps button.active {
+  background: transparent;
+  color: var(--rvs-accent);
+  border-bottom-color: var(--rvs-accent);
   font-weight: 800;
 }
 
-.dpt-name-inp {
-  width: 192px;
-  background: var(--rvs-bg-sub, #eff4f1);
-  border: 1px solid var(--rvs-border, #d6e1db);
-  border-radius: 3px;
-  padding: 5px 24px 5px 10px;
-  font-size: 12px;
-  color: var(--rvs-text-main, #182a23);
-  outline: none;
-}
-.dpt-name-inp:focus {
-  background: var(--rvs-bg-panel, #ffffff);
-  border-color: var(--rvs-accent, #1f6f54);
-}
-.dpt-pill-btn {
-  background: var(--rvs-bg-sub, #eff4f1);
-  border: 1px solid var(--rvs-border, #d6e1db);
-  color: var(--rvs-text-main, #253830);
-  padding: 5px 11px;
-  border-radius: 3px;
-  font-size: 12px;
+.dpt-pill-btn,
+.dpt-back-btn {
+  background: transparent;
+  border: none;
+  color: var(--rvs-accent, #1f6f54);
+  padding: 4px 6px;
+  font-size: 12.2px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
 }
 .dpt-pill-btn:hover,
-.dpt-pill-btn.active {
-  background: var(--rvs-accent-soft, #e8f3ee);
-  border-color: var(--rvs-accent, #1f6f54);
-  color: var(--rvs-accent, #1f6f54);
-}
-.dpt-back-btn {
-  background: var(--rvs-bg-panel, #ffffff);
-  border: 1px solid var(--rvs-accent, #1f6f54);
-  color: var(--rvs-accent, #1f6f54);
-  padding: 5px 12px;
-  border-radius: 3px;
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-}
 .dpt-back-btn:hover {
-  background: var(--rvs-accent-soft, #e8f3ee);
-}
-.dpt-deep-jumps {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  background: var(--rvs-bg-sub, #eff4f1);
-  border: 1px solid var(--rvs-border-strong, #cbd5e1);
-  padding: 2px;
-  border-radius: 3px;
-}
-.dpt-deep-jumps button {
-  border: none;
-  background: transparent;
-  color: var(--rvs-text-muted, #586d63);
-  font-size: 11.8px;
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 2px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.dpt-deep-jumps button:hover {
-  color: var(--rvs-text-main, #182a23);
-}
-.dpt-deep-jumps button.active {
-  background: var(--rvs-accent, #1f6f54);
-  color: #ffffff;
-  font-weight: 700;
+  text-decoration: underline;
 }
 
 .charts-stage-tierbar {
