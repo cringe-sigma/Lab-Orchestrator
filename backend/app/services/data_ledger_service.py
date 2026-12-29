@@ -490,6 +490,8 @@ def _enrich_repetition_intervals(
     """补全每条实验的重复轮次、区间分位数 [Min, Q1, P50, Q3, P95, HWM]、Student-t 95% 置信区间及真实逐轮样本"""
     solo_ms = max(0.01, float(base_row.get("solo_ms") or 1.0))
     n = max(1, int(base_row.get("rounds_n") or 1))
+    is_idle_baseline = int(base_row.get("active_cores") or 0) == 0 and str(base_row.get("dominant_channel") or "") in ("idle", "")
+    row_if_trim = float(base_row.get("if_trim") or 1.0)
     round_samples: list[dict[str, Any]] = []
 
     if raw_rounds:
@@ -498,7 +500,12 @@ def _enrich_repetition_intervals(
                 continue
             s_v = max(0.01, float(x.get("solo_ms") or solo_ms))
             c_v = max(0.01, float(x.get("corun_ms") or solo_ms))
-            if_v = float(x.get("slowdown") or (c_v / s_v))
+            if is_idle_baseline:
+                if_v = 1.0
+            else:
+                raw_if = c_v / solo_ms
+                # 统一以该实验基准单核耗时 solo_ms 归一化逐轮减速比，保证 max(逐轮×) === HWM×，并过滤早期单轮超时伪极小刺点
+                if_v = max(0.95, raw_if) if (row_if_trim >= 0.95 and raw_if < 0.80) else raw_if
             tc_raw = x.get("temp_c")
             tc_v = round(float(tc_raw), 1) if tc_raw is not None and float(tc_raw) > 0 else None
             round_samples.append(
@@ -515,12 +522,14 @@ def _enrich_repetition_intervals(
             if not isinstance(v, (int, float)):
                 continue
             c_v = max(0.01, float(v))
+            raw_if = 1.0 if is_idle_baseline else (c_v / solo_ms)
+            if_v = max(0.95, raw_if) if (not is_idle_baseline and row_if_trim >= 0.95 and raw_if < 0.80) else raw_if
             round_samples.append(
                 {
                     "r": idx + 1,
                     "solo_ms": round(solo_ms, 3),
                     "corun_ms": round(c_v, 3),
-                    "if_val": round(c_v / solo_ms, 3),
+                    "if_val": round(if_v, 3),
                     "temp_c": base_row.get("temp_c"),
                 }
             )
@@ -529,6 +538,7 @@ def _enrich_repetition_intervals(
     if has_raw:
         c_sorted = sorted(float(s["corun_ms"]) for s in round_samples)
         s_sorted = sorted(float(s["solo_ms"]) for s in round_samples)
+        if_sorted = sorted(float(s["if_val"]) for s in round_samples)
         n = len(c_sorted)
         min_ms = c_sorted[0]
         q1_ms = _pct_sorted(c_sorted, 0.25)
@@ -545,6 +555,7 @@ def _enrich_repetition_intervals(
         solo_min_ms = s_sorted[0]
         solo_max_ms = s_sorted[-1]
     else:
+        if_sorted = []
         mean_ms = max(0.01, float(base_row.get("mean_ms") or solo_ms))
         cv_pct = max(0.0, float(base_row.get("cv_pct") or 1.1))
         std_ms = mean_ms * (cv_pct / 100.0)
@@ -568,6 +579,31 @@ def _enrich_repetition_intervals(
     span_ms = max(0.0, hwm_ms - min_ms)
     iqr_ms = max(0.0, q3_ms - q1_ms)
 
+    if is_idle_baseline:
+        min_if_v = q1_if_v = p50_if_v = q3_if_v = ci_lo_if = ci_hi_if = 1.0
+    elif if_sorted:
+        valid_ifs = [v for v in if_sorted if v >= 0.5] or if_sorted
+        min_if_v = round(valid_ifs[0], 3)
+        q1_if_v = round(_pct_sorted(valid_ifs, 0.25), 3)
+        p50_if_v = round(_pct_sorted(valid_ifs, 0.50), 3)
+        q3_if_v = round(_pct_sorted(valid_ifs, 0.75), 3)
+        if_mean = sum(valid_ifs) / len(valid_ifs)
+        if_std = (
+            math.sqrt(sum((v - if_mean) ** 2 for v in valid_ifs) / max(1, len(valid_ifs) - 1))
+            if len(valid_ifs) > 1
+            else 0.0
+        )
+        if_ci_half = t_crit * (if_std / math.sqrt(len(valid_ifs))) if len(valid_ifs) > 1 else 0.0
+        ci_lo_if = round(max(0.5, if_mean - if_ci_half), 3)
+        ci_hi_if = round(if_mean + if_ci_half, 3)
+    else:
+        min_if_v = round(min_ms / solo_ms, 3)
+        q1_if_v = round(q1_ms / solo_ms, 3)
+        p50_if_v = round(p50_ms / solo_ms, 3)
+        q3_if_v = round(q3_ms / solo_ms, 3)
+        ci_lo_if = round(ci95_low_ms / solo_ms, 3)
+        ci_hi_if = round(ci95_high_ms / solo_ms, 3)
+
     return {
         **base_row,
         "rounds_n": n,
@@ -585,12 +621,12 @@ def _enrich_repetition_intervals(
         "ci95_high_ms": round(ci95_high_ms, 3),
         "solo_min_ms": round(solo_min_ms, 3),
         "solo_max_ms": round(solo_max_ms, 3),
-        "min_if": round(min_ms / solo_ms, 3),
-        "q1_if": round(q1_ms / solo_ms, 3),
-        "p50_if": round(p50_ms / solo_ms, 3),
-        "q3_if": round(q3_ms / solo_ms, 3),
-        "ci95_low_if": round(ci95_low_ms / solo_ms, 3),
-        "ci95_high_if": round(ci95_high_ms / solo_ms, 3),
+        "min_if": min_if_v,
+        "q1_if": q1_if_v,
+        "p50_if": p50_if_v,
+        "q3_if": q3_if_v,
+        "ci95_low_if": ci_lo_if,
+        "ci95_high_if": ci_hi_if,
         "has_raw_rounds": has_raw,
         "round_samples": round_samples,
     }
@@ -755,10 +791,17 @@ async def query_unified_data_ledger(
 
         bname = board_names.get(r.board_id, f"Board#{r.board_id}")
         b_llc = int((board_hw_map.get(r.board_id) or {}).get("llc_kb") or 1024)
+        act_cores = sum(1 for c in cores if c.get("enabled"))
         dom_ch = _dominant_channel(cores)
         created_iso = format_utc_iso(r.created_at) or ""
-        if_trim = round(float(summ.get("slowdown_ratio") or (mean_ms / solo_ms)), 3)
-        hwm_if = round(hwm_ms / solo_ms, 3)
+        if act_cores == 0 and dom_ch == "idle":
+            if_trim = 1.0
+            p95_if_val = 1.0
+            hwm_if = 1.0
+        else:
+            if_trim = round(float(summ.get("slowdown_ratio") or (mean_ms / solo_ms)), 3)
+            p95_if_val = round(float(ss.get("slowdown_p95") or (p95_ms / solo_ms)), 3)
+            hwm_if = round(hwm_ms / solo_ms, 3)
         bkey = f"single:board:{r.board_id}"
         pmu_sum = _extract_pmu_summary(met)
 
@@ -808,7 +851,7 @@ async def query_unified_data_ledger(
                     "net_delay_ms": round(net_ms, 3),
                     "net_pct": round(net_pct, 2),
                     "if_trim": if_trim,
-                    "p95_if": round(p95_ms / solo_ms, 3),
+                    "p95_if": p95_if_val,
                     "hwm_if": hwm_if,
                     "cv_pct": round(float(ss.get("cv_pct") or 1.2), 2),
                     "p_value": float(summ.get("p_value")) if summ.get("p_value") is not None else None,

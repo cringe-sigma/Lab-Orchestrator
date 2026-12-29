@@ -977,33 +977,142 @@ function resolveRightEndLabels<T extends { targetY: number }>(
   return sorted
 }
 
+interface ExpandedRoundSample {
+  rIdx: number
+  label: string
+  msVal: number
+  soloMs: number
+  ifVal: number
+  val: number
+  isMeasured: boolean
+  tempC: number | null
+}
+
+function isIdleBaselineRow(r: DataLedgerRow): boolean {
+  return r.active_cores === 0 && (r.dominant_channel === 'idle' || !r.dominant_channel)
+}
+
+function expandRowRoundSamples(r: DataLedgerRow, mk: MetricKey = metricKey.value): ExpandedRoundSample[] {
+  const solo = Math.max(0.01, r.solo_ms || 1)
+  const isIdle = isIdleBaselineRow(r)
+  const toMetric = (msVal: number, soloVal: number, ifVal: number): number => {
+    if (mk === 'if_trim' || mk === 'hwm_if') return isIdle ? 1.0 : ifVal
+    if (mk === 'mean_ms' || mk === 'p95_ms') return msVal
+    if (mk === 'net_pct') {
+      return isIdle ? 0 : Math.max(0, ((msVal - r.overhead_ms - soloVal) / Math.max(0.01, soloVal)) * 100)
+    }
+    return r.cv_pct
+  }
+
+  if (r.has_raw_rounds && r.round_samples && r.round_samples.length > 0) {
+    return r.round_samples.map((s, idx) => {
+      const rNo = s.r || idx + 1
+      const sSolo = Math.max(0.01, s.solo_ms || solo)
+      const effIf = isIdle ? 1.0 : s.if_val
+      return {
+        rIdx: rNo,
+        label: `第${rNo}轮`,
+        msVal: s.corun_ms,
+        soloMs: sSolo,
+        ifVal: effIf,
+        val: Number(toMetric(s.corun_ms, sSolo, effIf).toFixed(3)),
+        isMeasured: true,
+        tempC: s.temp_c ?? null,
+      }
+    })
+  }
+
+  const st = rowRepStats(r)
+  const count = Math.max(2, Math.min(12, st.n))
+  const anchors = [
+    { q: 0, ms: st.minMs },
+    { q: 0.25, ms: st.q1Ms },
+    { q: 0.5, ms: st.p50Ms },
+    { q: 0.75, ms: st.q3Ms },
+    { q: 0.92, ms: st.p95Ms },
+    { q: 1.0, ms: st.hwmMs },
+  ]
+  const interpMs = (q: number): number => {
+    for (let i = 0; i < anchors.length - 1; i++) {
+      const a0 = anchors[i]
+      const a1 = anchors[i + 1]
+      if (q >= a0.q && q <= a1.q) {
+        const t = (q - a0.q) / Math.max(1e-6, a1.q - a0.q)
+        return a0.ms + t * (a1.ms - a0.ms)
+      }
+    }
+    return st.p50Ms
+  }
+
+  return Array.from({ length: count }, (_, idx) => {
+    const q = count === 1 ? 0.5 : idx / (count - 1)
+    const msVal = Number(interpMs(q).toFixed(3))
+    const effIf = isIdle ? 1.0 : Number((msVal / solo).toFixed(3))
+    return {
+      rIdx: idx + 1,
+      label: `样本#${idx + 1}`,
+      msVal,
+      soloMs: solo,
+      ifVal: effIf,
+      val: Number(toMetric(msVal, solo, effIf).toFixed(3)),
+      isMeasured: false,
+      tempC: r.temp_c ?? null,
+    }
+  })
+}
+
+function rowSteadyMetricVal(r: DataLedgerRow, mk: MetricKey = metricKey.value): number {
+  if (mk === 'hwm_if' || mk === 'if_trim') return isIdleBaselineRow(r) ? 1.0 : r.if_trim
+  if (mk === 'p95_ms' || mk === 'mean_ms') return r.mean_ms
+  return metricValOf(r, mk)
+}
+
 const activeFocusSummary = computed(() => {
   const list = effectiveRows.value
   if (!list.length) {
     return {
       minFmt: '—',
       maxFmt: '—',
+      meanFmt: '—',
       roundsTotal: 0,
       hasSubsetFocus: false,
       hiddenCount: 0,
+      idleMsHint: '',
     }
   }
-  const vals = list.map((r) => metricValOf(r))
-  const lo = Math.min(...vals)
-  const hi = Math.max(...vals)
+  const allSamples = list.flatMap((r) => expandRowRoundSamples(r, metricKey.value))
+  const sampleVals = allSamples.map((s) => s.val)
+  const lo = Math.min(...sampleVals, ...list.map((r) => rowMetricRange(r).lo))
+  const hi = Math.max(...sampleVals, ...list.map((r) => Math.max(metricValOf(r), rowMetricRange(r).hi)))
+  const steadyMean = sampleVals.length
+    ? sampleVals.reduce((acc, v) => acc + v, 0) / sampleVals.length
+    : globalMeanValue.value
   const roundsTotal = list.reduce((s, r) => s + Math.max(1, r.rounds_n || 1), 0)
   const hiddenCount = hiddenSeriesKeys.value.length
+
+  const allIdle = list.every((r) => isIdleBaselineRow(r))
+  let idleMsHint = ''
+  if (allIdle && metricMeta[metricKey.value].unit === '×') {
+    const msVals = allSamples.map((s) => s.msVal)
+    const msLo = Math.min(...msVals)
+    const msHi = Math.max(...msVals)
+    const msMean = msVals.reduce((a, b) => a + b, 0) / Math.max(1, msVals.length)
+    idleMsHint = `单核无干扰基线 · 实测单核耗时 ${msLo.toFixed(2)}~${msHi.toFixed(2)}ms (均 ${msMean.toFixed(2)}ms)`
+  }
+
   return {
     minFmt: fmtMetric(lo),
     maxFmt: fmtMetric(hi),
+    meanFmt: fmtMetric(steadyMean),
     roundsTotal,
     hasSubsetFocus: hiddenCount > 0 || dataScope.value === 'custom' || zoomActive.value,
     hiddenCount,
+    idleMsHint,
   }
 })
 
 // ================================================================
-//  1. 簇状柱形图 + HWM 误差须线 (自适应聚焦 + 单程序/单原语智能转置)
+//  1. 簇状柱形图 + [Min, Mean, HWM] 双层柱与误差须线 (单条实验自动展开逐轮+分位柱)
 // ================================================================
 const groupedBarData = computed(() => {
   const data = effectiveRows.value
@@ -1018,6 +1127,143 @@ const groupedBarData = computed(() => {
   const innerW = W - padL - padR
   const innerH = H - padT - padB
 
+  // 单条实验 (N=1, 多轮重复)：自动展开「第1轮..第k轮 + 中位 P50 + 均值 Mean + 最大 HWM」，告别孤零零一根最大柱
+  if (data.length === 1) {
+    const r = data[0]
+    const isIdle = isIdleBaselineRow(r)
+    const useMsForIdle = isIdle && metricMeta[metricKey.value].unit === '×'
+    const effMk: MetricKey = useMsForIdle ? 'mean_ms' : metricKey.value
+    const samples = expandRowRoundSamples(r, effMk).slice(0, 8)
+    const st = rowRepStats(r)
+    const p50V =
+      effMk === 'mean_ms' || effMk === 'p95_ms'
+        ? r.p50_ms
+        : effMk === 'if_trim' || effMk === 'hwm_if'
+          ? quantile(samples.map((s) => s.val).sort((a, b) => a - b), 0.5)
+          : metricValOf(r, effMk)
+    const meanV =
+      effMk === 'mean_ms' || effMk === 'p95_ms'
+        ? r.mean_ms
+        : effMk === 'if_trim' || effMk === 'hwm_if'
+          ? isIdle
+            ? 1.0
+            : r.if_trim
+          : metricValOf(r, effMk)
+    const hwmV =
+      effMk === 'mean_ms' || effMk === 'p95_ms'
+        ? st.hwmMs
+        : effMk === 'if_trim' || effMk === 'hwm_if'
+          ? isIdle
+            ? 1.0
+            : r.hwm_if
+          : metricValOf(r, effMk)
+
+    const items = [
+      ...samples.map((s) => ({
+        key: `r_${s.rIdx}`,
+        label: s.label,
+        val: s.val,
+        color: '#2b4c7e',
+        kind: s.isMeasured ? '实测单轮' : '分位还原',
+        tip: `${r.program_name} · ${s.label}: ${fmtMetric(s.val, effMk)} (耗时 ${s.msVal.toFixed(2)}ms / 减速 ${s.ifVal.toFixed(2)}×)`,
+      })),
+      {
+        key: 'stat_p50',
+        label: '中位 P50',
+        val: p50V,
+        color: '#1f6f54',
+        kind: '统计分位',
+        tip: `${r.program_name} · 中位数 P50: ${fmtMetric(p50V, effMk)} (${r.p50_ms.toFixed(2)}ms)`,
+      },
+      {
+        key: 'stat_mean',
+        label: '均值 Mean',
+        val: meanV,
+        color: '#b45309',
+        kind: '统计均值',
+        tip: `${r.program_name} · 均值 Mean: ${fmtMetric(meanV, effMk)} (${r.mean_ms.toFixed(2)}ms ± ${st.ciHalfMs.toFixed(2)}ms)`,
+      },
+      {
+        key: 'stat_hwm',
+        label: '最大 HWM',
+        val: hwmV,
+        color: '#b91c1c',
+        kind: '最坏上界',
+        tip: `${r.program_name} · 最坏单轮 HWM: ${fmtMetric(hwmV, effMk)} (${r.hwm_ms.toFixed(2)}ms)`,
+      },
+    ]
+
+    const scaleVals = items.map((it) => it.val)
+    if (autoFocusAxis.value && scaleVals.length) {
+      const minB = Math.min(...scaleVals)
+      const maxB = Math.max(...scaleVals)
+      const floorBase = metricMeta[effMk].unit === '×' && minB >= 1.0 ? 1.0 : 0
+      scaleVals.push(Math.max(floorBase, minB - Math.max(0.03, (maxB - minB) * 0.14)))
+    }
+    const yScale = computeNiceScale(scaleVals, { mk: effMk, zoomAxis: 'y', targetTicks: 6 })
+    const yOf = (v: number) => yScale.yOf(v, padT, innerH)
+    const centers = computeCenteredSlots(items.length, padL, innerW, 92, 42)
+    const barW = Math.min(36, Math.max(18, ((centers[1] ?? padL + 80) - centers[0]) * 0.56))
+
+    const positioned = items.map((it, idx) => {
+      const y = yOf(it.val)
+      return {
+        progName: `${r.program_name}#${it.key}`,
+        shortProg: it.label,
+        labelX: centers[idx],
+        rects: [
+          {
+            sk: it.kind,
+            progForProbe: r.program_name,
+            uidForProbe: r.uid,
+            color: it.color,
+            meanV: it.val,
+            steadyV: it.val,
+            lowV: it.val,
+            peakV: it.val,
+            hasPeakCap: false,
+            valFmt: fmtMetric(it.val, effMk),
+            tip: it.tip,
+            count: 1,
+            roundsSum: st.n,
+            x: centers[idx] - barW / 2,
+            w: barW,
+            y,
+            ySteady: y,
+            h: Math.max(2, padT + innerH - y),
+            hSteady: Math.max(2, padT + innerH - y),
+            yLow: y,
+            yPeak: y,
+          },
+        ],
+      }
+    })
+
+    return {
+      W,
+      H,
+      padL,
+      padR,
+      padT,
+      padB,
+      innerW,
+      innerH,
+      isSingleRunUnfolded: true,
+      pivotSingleProg: true,
+      singleProgTitle: `${r.program_name} · ${r.config_label} (共 ${st.n} 轮展开${useMsForIdle ? ' · 无干扰基线按耗时 ms 显示' : ''})`,
+      seriesLegend: [
+        { label: samples[0]?.isMeasured ? '逐轮实测值' : '多轮分位样本', color: '#2b4c7e' },
+        { label: '中位 P50', color: '#1f6f54' },
+        { label: '均值 Mean', color: '#b45309' },
+        { label: '最大 HWM', color: '#b91c1c' },
+      ],
+      positioned,
+      yTicks: yScale.ticks.map((t) => ({ y: yOf(t.val), label: t.label })),
+      meanY: yOf(meanV),
+      meanLabel: fmtMetric(meanV, effMk),
+    }
+  }
+
   const rawProgs = Array.from(new Set(data.map((r) => r.program_name)))
   const subDim: GroupDimKey = groupDim.value === 'program_name' ? 'dominant_channel' : groupDim.value
   const rawSeriesKeys = Array.from(new Set(data.map((r) => dimValOf(r, subDim)))).slice(0, 7)
@@ -1026,6 +1272,7 @@ const groupedBarData = computed(() => {
   const pivotSingleProg = rawProgs.length === 1 && rawSeriesKeys.length >= 2
   const catNames = sliceByXZoom(pivotSingleProg ? rawSeriesKeys : rawProgs.slice(0, 9))
   const barKeys = pivotSingleProg ? [rawProgs[0]] : rawSeriesKeys
+  const isPeakMetric = metricKey.value === 'hwm_if' || metricKey.value === 'p95_ms'
 
   const scaleVals: number[] = []
   const clusters = catNames.map((cat) => {
@@ -1035,10 +1282,11 @@ const groupedBarData = computed(() => {
         : data.filter((r) => r.program_name === cat && dimValOf(r, subDim) === bk)
       if (!matched.length) return null
       const meanV = matched.reduce((s, x) => s + metricValOf(x), 0) / matched.length
+      const steadyV = matched.reduce((s, x) => s + rowSteadyMetricVal(x), 0) / matched.length
       const lowV = Math.min(...matched.map((x) => rowMetricRange(x).lo))
       const peakV = Math.max(...matched.map((x) => Math.max(metricValOf(x), rowMetricRange(x).hi)))
       const roundsSum = matched.reduce((s, x) => s + Math.max(1, x.rounds_n || 1), 0)
-      scaleVals.push(meanV, peakV)
+      scaleVals.push(meanV, steadyV, peakV)
       if (showRangeBand.value) scaleVals.push(lowV)
       const colorKey = pivotSingleProg
         ? cat
@@ -1048,19 +1296,24 @@ const groupedBarData = computed(() => {
       return {
         sk: pivotSingleProg ? cat : bk,
         progForProbe: pivotSingleProg ? rawProgs[0] : cat,
+        uidForProbe: matched.length === 1 ? matched[0].uid : '',
         color:
           subDim === companionDimMode() || pivotSingleProg
             ? seriesColorOf(colorKey, bi)
             : PALETTE[bi % PALETTE.length],
         meanV,
+        steadyV: Math.min(peakV, steadyV),
         lowV,
         peakV,
+        hasPeakCap: isPeakMetric && peakV - steadyV > 0.015,
+        valFmt: fmtMetric(isPeakMetric ? peakV : meanV),
+        tip: `${pivotSingleProg ? rawProgs[0] : cat} × ${pivotSingleProg ? cat : bk} (${matched.length}组/共${roundsSum}轮): 稳态均值=${fmtMetric(steadyV)} · 最坏上界=${fmtMetric(peakV)} · 全轮次 [${fmtMetric(lowV)}, ${fmtMetric(peakV)}]`,
         count: matched.length,
         roundsSum,
       }
     })
     return {
-      progName: pivotSingleProg ? rawProgs[0] : cat,
+      progName: pivotSingleProg ? `${rawProgs[0]}#${cat}` : cat,
       shortProg: cat.length > 12 ? cat.slice(0, 11) + '…' : cat,
       bars,
     }
@@ -1094,7 +1347,9 @@ const groupedBarData = computed(() => {
       rects: activeBars.map((b, bi) => {
         if (!b) return null
         const x = gx + bi * barSlotW
-        const y = yOf(b.meanV)
+        const topV = isPeakMetric ? b.peakV : b.meanV
+        const y = yOf(topV)
+        const ySteady = yOf(b.steadyV)
         const yLow = yOf(b.lowV)
         const yPeak = yOf(b.peakV)
         return {
@@ -1102,7 +1357,9 @@ const groupedBarData = computed(() => {
           x,
           w: Math.max(5, barSlotW - (slotCount > 1 ? 3 : 0)),
           y,
+          ySteady,
           h: Math.max(2, padT + innerH - y),
+          hSteady: Math.max(2, padT + innerH - ySteady),
           yLow,
           yPeak,
         }
@@ -1120,6 +1377,7 @@ const groupedBarData = computed(() => {
     padB,
     innerW,
     innerH,
+    isSingleRunUnfolded: false,
     pivotSingleProg,
     singleProgTitle: pivotSingleProg ? rawProgs[0] : '',
     seriesLegend: legendKeys.map((sk, i) => ({
@@ -1134,7 +1392,7 @@ const groupedBarData = computed(() => {
 })
 
 // ================================================================
-//  2. 自适应数据聚焦折线图 (Auto-Focus Multi-Series & Per-Run Profile)
+//  2. 自适应数据聚焦折线图 (支持 N=1 自动展开逐轮轨迹 + 多组全轮次分位曲线)
 // ================================================================
 const scalingLineData = computed(() => {
   const data = effectiveRows.value
@@ -1144,6 +1402,200 @@ const scalingLineData = computed(() => {
   const H = 352
   const padL = 62
   const padT = 26
+
+  // 特例 0：仅选入 1 组实验 (N=1, 共 n 轮) —— 自动将横轴展开为「第1轮 → 第2轮 → … → 第n轮」实测轨迹 + 均值/单核基线对照
+  if (data.length === 1) {
+    const r = data[0]
+    const padR = 32
+    const padB = 58
+    const innerW = W - padL - padR
+    const innerH = H - padT - padB
+    const isIdle = isIdleBaselineRow(r)
+    const useMs = metricMeta[metricKey.value].unit === 'ms' || (isIdle && metricMeta[metricKey.value].unit === '×')
+    const effMk: MetricKey = useMs ? 'mean_ms' : metricKey.value
+    const samples = sliceByXZoom(expandRowRoundSamples(r, effMk))
+    const slots = computeCenteredSlots(samples.length, padL, innerW, 132, 42)
+    const xOf = (xi: number) => slots[Math.min(slots.length - 1, Math.max(0, xi))] ?? padL + innerW / 2
+    const meanLineV = useMs ? r.mean_ms : isIdle ? 1.0 : metricMeta[effMk].unit === '×' ? r.if_trim : metricValOf(r, effMk)
+
+    const rawLines: Array<{
+      progName: string
+      shortName: string
+      color: string
+      shapeIdx: number
+      dashed?: boolean
+      pts: Array<{ xi: number; uid: string; xLabel: string; val: number; dotColor: string; fullTip: string }>
+    }> = [
+      {
+        progName: useMs ? '逐轮实测耗时 (ms)' : `逐轮 ${metricMeta[effMk].short}`,
+        shortName: samples[0]?.isMeasured ? '逐轮实测轨迹' : '多轮分位轨迹',
+        color: '#1f6f54',
+        shapeIdx: 0,
+        pts: samples.map((s, idx) => ({
+          xi: idx,
+          uid: r.uid,
+          xLabel: s.label,
+          val: s.val,
+          dotColor: idx === samples.reduce((bi, cur, ci, arr) => (cur.val > arr[bi].val ? ci : bi), 0) ? '#dc2626' : '#1f6f54',
+          fullTip: `${r.program_name} · ${s.label}: ${fmtMetric(s.val, effMk)} (并发 ${s.msVal.toFixed(2)}ms / 单核 ${s.soloMs.toFixed(2)}ms / 减速 ${s.ifVal.toFixed(2)}×)`,
+        })),
+      },
+      {
+        progName: '多轮稳态均值 Mean',
+        shortName: `Mean ${fmtMetric(meanLineV, effMk)}`,
+        color: '#2563eb',
+        shapeIdx: 1,
+        dashed: true,
+        pts: samples.map((s, idx) => ({
+          xi: idx,
+          uid: r.uid,
+          xLabel: s.label,
+          val: meanLineV,
+          dotColor: '#2563eb',
+          fullTip: `多轮均值 Mean = ${fmtMetric(meanLineV, effMk)}`,
+        })),
+      },
+    ]
+
+    if (useMs && !isIdle) {
+      rawLines.push({
+        progName: '单核基线 Solo (ms)',
+        shortName: 'Solo 单核基线',
+        color: '#64748b',
+        shapeIdx: 2,
+        dashed: true,
+        pts: samples.map((s, idx) => ({
+          xi: idx,
+          uid: r.uid,
+          xLabel: s.label,
+          val: s.soloMs,
+          dotColor: '#64748b',
+          fullTip: `${s.label} 单核基线 Solo = ${s.soloMs.toFixed(2)}ms`,
+        })),
+      })
+    }
+
+    const scalePool = rawLines.flatMap((s) => s.pts.map((p) => p.val))
+    const yScale = computeNiceScale(scalePool, { mk: effMk, zoomAxis: 'y', targetTicks: 5 })
+    const yOf = (v: number) => yScale.yOf(v, padT, innerH)
+
+    const mappedSeries = rawLines.map((s, si) => {
+      const coords = s.pts.map((p) => ({
+        ...p,
+        cx: xOf(p.xi),
+        cy: yOf(p.val),
+        yLow: undefined as number | undefined,
+        yHigh: undefined as number | undefined,
+        showLbl: si === 0,
+      }))
+      return {
+        ...s,
+        coords,
+        path: buildMonotoneSmoothPath(coords),
+        endLabel: null as null | { text: string; labelY: number; targetY: number; x: number },
+      }
+    })
+
+    const xTicks = samples.map((s, idx) => ({
+      x: xOf(idx),
+      label: s.label,
+      subLabel: useMs ? `${s.ifVal.toFixed(2)}×` : `${s.msVal.toFixed(1)}ms`,
+      fullLabel: `${r.program_name} · ${s.label}`,
+      idx,
+    }))
+
+    let crosshair: null | {
+      cx: number
+      cy: number
+      color: string
+      xHeader: string
+      xShort: string
+      yShort: string
+      xPillX: number
+      yPillY: number
+      boxX: number
+      boxY: number
+      boxW: number
+      boxH: number
+      points: Array<{ id: string; label: string; yFmt: string; cy: number; color: string; isPrimary: boolean }>
+    } = null
+
+    if (mcgHover.value?.chart === 'scaling_line' && xTicks.length > 0) {
+      const { vx, vy } = mcgHover.value
+      if (vx >= padL && vx <= W - padR) {
+        let bestTick = xTicks[0]
+        for (const tk of xTicks) {
+          if (Math.abs(vx - tk.x) < Math.abs(vx - bestTick.x)) bestTick = tk
+        }
+        const rawPts = mappedSeries.map((s) => {
+          const hit = s.coords[bestTick.idx]
+          return {
+            id: s.progName,
+            label: s.shortName.slice(0, 12),
+            yFmt: fmtMetric(hit.val, effMk),
+            cy: hit.cy,
+            color: s.color,
+          }
+        })
+        let best = rawPts[0]
+        for (const p of rawPts) {
+          if (Math.abs(p.cy - vy) < Math.abs(best.cy - vy)) best = p
+        }
+        const points = rawPts.map((p) => ({ ...p, isPrimary: p.id === best.id }))
+        const boxW = 204
+        const boxH = 24 + points.length * 14
+        const boxX = bestTick.x + 12 + boxW > W - padR ? Math.max(padL + 4, bestTick.x - boxW - 12) : bestTick.x + 12
+        const boxY = Math.min(padT + innerH - boxH - 3, Math.max(padT + 3, best.cy - boxH / 2))
+        crosshair = {
+          cx: bestTick.x,
+          cy: best.cy,
+          color: best.color,
+          xHeader: `${r.program_name.slice(0, 10)} · ${bestTick.label}`,
+          xShort: bestTick.label,
+          yShort: best.yFmt,
+          xPillX: Math.min(W - padR - 64, Math.max(padL, bestTick.x - 32)),
+          yPillY: Math.min(padT + innerH - 15, Math.max(padT, best.cy - 7.5)),
+          boxX,
+          boxY,
+          boxW,
+          boxH,
+          points,
+        }
+      }
+    }
+
+    return {
+      W,
+      H,
+      padL,
+      padR,
+      padT,
+      padB,
+      innerW,
+      innerH,
+      isFocusedItems: true,
+      modeHint: `${r.program_name} · 单实验 ${samples.length} 轮逐轮展开${isIdle && useMs ? ' (无干扰基线耗时)' : ''}`,
+      mappedSeries,
+      rangeBandPolygon: '',
+      intervalBars: [] as Array<{
+        uid: string
+        cx: number
+        color: string
+        roundsN: number
+        yLow: number
+        yHigh: number
+        yCiLo: number
+        yCiHi: number
+        rawDots: Array<{ cx: number; cy: number; tip: string }>
+      }>,
+      xTicks,
+      yTicks: yScale.ticks.map((t) => ({ y: yOf(t.val), label: t.label })),
+      meanY: yOf(meanLineV),
+      meanLabel: fmtMetric(meanLineV, effMk),
+      crosshair,
+    }
+  }
+
   const activeGroups = Array.from(new Set(data.map((r) => dimValOf(r, groupDim.value))))
 
   const useFocusedItemMode =
@@ -1548,14 +2000,17 @@ const scalingLineData = computed(() => {
 
     if (effXMode === 'auto') {
       const sortedRows = [...pRows].sort((a, b) => metricValOf(a) - metricValOf(b))
-      const sortedVals = sortedRows.map((r) => metricValOf(r))
+      const expandedSamples = pRows
+        .flatMap((r) => expandRowRoundSamples(r, metricKey.value).map((s) => ({ val: s.val, row: r })))
+        .sort((a, b) => a.val - b.val)
+      const sortedVals = expandedSamples.map((s) => s.val)
       if (sortedVals.length) {
         const rSum = sortedRows.reduce((s, x) => s + Math.max(1, x.rounds_n || 1), 0)
         xBuckets.forEach((bk, bi) => {
           const q = bk.q ?? bi / Math.max(1, xBuckets.length - 1)
           const v = quantile(sortedVals, q)
-          const nearIdx = Math.min(sortedRows.length - 1, Math.round(q * (sortedRows.length - 1)))
-          const nearRow = sortedRows[nearIdx]
+          const nearIdx = Math.min(expandedSamples.length - 1, Math.round(q * (expandedSamples.length - 1)))
+          const nearRow = expandedSamples[nearIdx].row
           const rng = rowMetricRange(nearRow)
           pts.push({
             xi: bi,
@@ -1565,7 +2020,7 @@ const scalingLineData = computed(() => {
             loV: rng.lo,
             hiV: rng.hi,
             dotColor: color,
-            fullTip: `[${pn}] ${bk.label}: ${fmtMetric(v)} (该组 N=${pRows.length}条/${rSum}轮 · 代表项: ${nearRow.program_name})`,
+            fullTip: `[${pn}] ${bk.label}: ${fmtMetric(v)} (该组 ${pRows.length}组/共${rSum}轮实测分位 · 代表项: ${nearRow.program_name})`,
           })
         })
       }
@@ -1774,12 +2229,18 @@ const scalingLineData = computed(() => {
 const boxplotStripData = computed(() => {
   const data = effectiveRows.value
   if (!data.length) return null
+  const allIdle = data.every((r) => isIdleBaselineRow(r))
+  const effMk: MetricKey = allIdle && metricMeta[metricKey.value].unit === '×' ? 'mean_ms' : metricKey.value
   const buckets = new Map<string, number[]>()
+  const runCounts = new Map<string, number>()
   for (const r of data) {
     const gk = dimValOf(r, groupDim.value)
     const arr = buckets.get(gk) || []
-    arr.push(metricValOf(r))
+    for (const s of expandRowRoundSamples(r, effMk)) {
+      arr.push(s.val)
+    }
     buckets.set(gk, arr)
+    runCounts.set(gk, (runCounts.get(gk) || 0) + 1)
   }
 
   const orderedKeys = companionSeriesRows.value
@@ -1796,7 +2257,7 @@ const boxplotStripData = computed(() => {
   const innerH = H - padT - padB
 
   const visibleVals = keys.flatMap((k) => buckets.get(k) || [])
-  const yScale = computeNiceScale(visibleVals, { zoomAxis: 'y', targetTicks: 5 })
+  const yScale = computeNiceScale(visibleVals, { mk: effMk, zoomAxis: 'y', targetTicks: 5 })
   const yOf = (v: number) => yScale.yOf(v, padT, innerH)
 
   const centers = computeCenteredSlots(keys.length, padL, innerW, 132, 54)
@@ -1812,16 +2273,23 @@ const boxplotStripData = computed(() => {
     const q3 = quantile(vals, 0.75)
     const maxV = vals[vals.length - 1]
     const meanV = vals.reduce((s, v) => s + v, 0) / vals.length
-    const dots = vals.map((v, vi) => {
-      const jitter = (((vi * 37 + ki * 13) % 19) / 18 - 0.5) * (boxW * 0.64)
-      return { x: cx + jitter, y: yOf(v), val: v }
-    })
+    const dotStride = vals.length > 36 ? Math.ceil(vals.length / 36) : 1
+    const dots = vals
+      .filter((_, vi) => vi % dotStride === 0 || vi === vals.length - 1)
+      .map((v, vi) => {
+        const jitter = (((vi * 37 + ki * 13) % 19) / 18 - 0.5) * (boxW * 0.64)
+        return { x: cx + jitter, y: yOf(v), val: v }
+      })
+    const grpRuns = runCounts.get(k) || 1
     return {
       key: k,
       color: seriesColorOf(k, ki),
       cx,
       boxW,
       n: vals.length,
+      runCount: grpRuns,
+      countLabel: `${grpRuns}组·${vals.length}轮`,
+      effMk,
       minV,
       q1,
       med,
@@ -1838,6 +2306,7 @@ const boxplotStripData = computed(() => {
     }
   })
 
+  const allMean = visibleVals.length ? visibleVals.reduce((a, b) => a + b, 0) / visibleVals.length : globalMeanValue.value
   return {
     W,
     H,
@@ -1847,10 +2316,11 @@ const boxplotStripData = computed(() => {
     padB,
     innerW,
     innerH,
+    effMk,
     groups,
     yTicks: yScale.ticks.map((t) => ({ y: yOf(t.val), label: t.label })),
-    meanY: yOf(globalMeanValue.value),
-    meanLabel: fmtMetric(globalMeanValue.value),
+    meanY: yOf(allMean),
+    meanLabel: fmtMetric(allMean, effMk),
   }
 })
 
@@ -1883,7 +2353,274 @@ const heatmapSvgData = computed(() => {
   const rawRows = Array.from(new Set(data.map((r) => heatmapDimValOf(r, rAxis))))
   const rawCols = Array.from(new Set(data.map((r) => heatmapDimValOf(r, cAxis))))
 
-  // 按行/列极值降序自动聚类排列，让高敏热区集中在左上象限一目了然
+  const buildColorScale = (lo: number, hi: number) => {
+    const safeLo = isFinite(lo) ? lo : 1
+    const safeHi = isFinite(hi) ? hi : 2
+    const span = Math.max(1e-4, safeHi - safeLo)
+    const isFlat = safeHi - safeLo < 1e-4
+    return (v: number | null) => {
+      if (v === null) return { fill: '#f4f6f9', fg: '#94a3b8' }
+      if (isFlat) return { fill: '#e6f2ed', fg: '#0f172a' }
+      const t = Math.min(1, Math.max(0, (v - safeLo) / span))
+      let r = 238
+      let g = 246
+      let b = 243
+      if (t < 0.45) {
+        const k = t / 0.45
+        r = Math.round(238 - k * 193)
+        g = Math.round(246 - k * 108)
+        b = Math.round(243 - k * 135)
+      } else if (t < 0.78) {
+        const k = (t - 0.45) / 0.33
+        r = Math.round(45 + k * 172)
+        g = Math.round(138 - k * 19)
+        b = Math.round(108 - k * 102)
+      } else {
+        const k = (t - 0.78) / 0.22
+        r = Math.round(217 - k * 32)
+        g = Math.round(119 - k * 91)
+        b = Math.round(6 + k * 22)
+      }
+      return {
+        fill: `rgb(${r},${g},${b})`,
+        fg: t > 0.34 ? '#ffffff' : '#0f172a',
+      }
+    }
+  }
+
+  // ==============================================================
+  // 模式 A：单维子集自动展开（当行或列仅 1 类，如自定义选入 1 组实验或聚焦单原语/单程序时，
+  // 绝不退化成 300% 巨字 1×1 单一最大干扰方格，而是自动展开「第1轮..第k轮 + P50 + Mean + HWM」完整矩阵，且锁定 880px 标准视口）
+  // ==============================================================
+  if (rawRows.length <= 1 || rawCols.length <= 1) {
+    const W = 880
+    const allIdle = data.every((r) => isIdleBaselineRow(r))
+    const useMsForIdle = allIdle && metricMeta[metricKey.value].unit === '×'
+    const effMk: MetricKey = useMsForIdle ? 'mean_ms' : metricKey.value
+    const sortedRuns = [...data].sort((a, b) => metricValOf(b, effMk) - metricValOf(a, effMk)).slice(0, 10)
+    const showPerRounds = sortedRuns.length <= 4
+    const maxRoundsCols = showPerRounds
+      ? Math.min(6, Math.max(2, ...sortedRuns.map((r) => expandRowRoundSamples(r, effMk).length)))
+      : 0
+
+    interface UnfoldColSpec {
+      key: string
+      label: string
+      evalCell: (r: DataLedgerRow, samples: ExpandedRoundSample[]) => { val: number | null; text: string; subText: string; tip: string }
+    }
+
+    const colSpecs: UnfoldColSpec[] = []
+    if (showPerRounds) {
+      for (let ri = 0; ri < maxRoundsCols; ri++) {
+        colSpecs.push({
+          key: `round_${ri + 1}`,
+          label: `第${ri + 1}轮`,
+          evalCell: (r, samples) => {
+            const s = samples[ri]
+            if (!s) return { val: null, text: '—', subText: '', tip: `${r.program_name}: 无第${ri + 1}轮样本` }
+            const txt = fmtMetric(s.val, effMk)
+            const sub = useMsForIdle
+              ? '1.00×基线'
+              : metricMeta[effMk].unit === '×'
+                ? `${s.msVal.toFixed(1)}ms`
+                : `${s.ifVal.toFixed(2)}×`
+            return {
+              val: s.val,
+              text: txt,
+              subText: sub,
+              tip: `${r.program_name} · ${s.label}${s.isMeasured ? '(实板实测)' : '(分位还原)'}: ${txt} · 并发 ${s.msVal.toFixed(2)}ms / 单核 ${s.soloMs.toFixed(2)}ms (${s.ifVal.toFixed(2)}×)`,
+            }
+          },
+        })
+      }
+      colSpecs.push(
+        {
+          key: 'p50',
+          label: '中位 P50',
+          evalCell: (r, samples) => {
+            const sortedV = samples.map((s) => s.val).sort((a, b) => a - b)
+            const v = effMk === 'mean_ms' || effMk === 'p95_ms' ? r.p50_ms : quantile(sortedV, 0.5)
+            return {
+              val: v,
+              text: fmtMetric(v, effMk),
+              subText: useMsForIdle ? 'P50耗时' : `${r.p50_ms.toFixed(1)}ms`,
+              tip: `${r.program_name} · 中位数 P50: ${fmtMetric(v, effMk)} (${r.p50_ms.toFixed(2)}ms)`,
+            }
+          },
+        },
+        {
+          key: 'mean',
+          label: '均值 Mean',
+          evalCell: (r) => {
+            const v = effMk === 'mean_ms' || effMk === 'p95_ms' ? r.mean_ms : rowSteadyMetricVal(r, effMk)
+            return {
+              val: v,
+              text: fmtMetric(v, effMk),
+              subText: useMsForIdle ? '平均耗时' : `${r.mean_ms.toFixed(1)}ms`,
+              tip: `${r.program_name} · 多轮均值 Mean: ${fmtMetric(v, effMk)} (${r.mean_ms.toFixed(2)}ms)`,
+            }
+          },
+        },
+        {
+          key: 'hwm',
+          label: '最大 HWM',
+          evalCell: (r) => {
+            const st = rowRepStats(r)
+            const v =
+              effMk === 'mean_ms' || effMk === 'p95_ms'
+                ? st.hwmMs
+                : effMk === 'if_trim' || effMk === 'hwm_if'
+                  ? isIdleBaselineRow(r)
+                    ? 1.0
+                    : r.hwm_if
+                  : metricValOf(r, effMk)
+            return {
+              val: v,
+              text: fmtMetric(v, effMk),
+              subText: useMsForIdle ? '最慢单轮' : `${r.hwm_ms.toFixed(1)}ms`,
+              tip: `${r.program_name} · 最坏单轮上界 HWM: ${fmtMetric(v, effMk)} (${r.hwm_ms.toFixed(2)}ms)`,
+            }
+          },
+        },
+      )
+    } else {
+      const qCols: Array<{ key: string; label: string; q: number; useMean?: boolean }> = [
+        { key: 'min', label: '最快 Min', q: 0 },
+        { key: 'q1', label: '下四分 Q1', q: 0.25 },
+        { key: 'p50', label: '中位 P50', q: 0.5 },
+        { key: 'mean', label: '均值 Mean', q: 0.5, useMean: true },
+        { key: 'p95', label: '高分位 P95', q: 0.95 },
+        { key: 'hwm', label: '最大 HWM', q: 1.0 },
+      ]
+      for (const qc of qCols) {
+        colSpecs.push({
+          key: qc.key,
+          label: qc.label,
+          evalCell: (r, samples) => {
+            const sortedV = samples.map((s) => s.val).sort((a, b) => a - b)
+            const sortedMs = samples.map((s) => s.msVal).sort((a, b) => a - b)
+            const v = qc.useMean
+              ? effMk === 'mean_ms' || effMk === 'p95_ms'
+                ? r.mean_ms
+                : rowSteadyMetricVal(r, effMk)
+              : quantile(sortedV, qc.q)
+            const msRef = qc.useMean ? r.mean_ms : quantile(sortedMs, qc.q)
+            return {
+              val: v,
+              text: fmtMetric(v, effMk),
+              subText: metricMeta[effMk].unit === 'ms' ? `${(msRef / Math.max(0.01, r.solo_ms)).toFixed(2)}×` : `${msRef.toFixed(1)}ms`,
+              tip: `${r.program_name} (${r.config_label}) · ${qc.label}: ${fmtMetric(v, effMk)} (${msRef.toFixed(2)}ms)`,
+            }
+          },
+        })
+      }
+    }
+
+    const rowLabels = sortedRuns.map((r) => {
+      const prim = channelShort[r.dominant_channel] || r.dominant_channel
+      if (rawRows.length <= 1 && rAxis === 'program_name') {
+        const cfg = r.config_label.length > 15 ? r.config_label.slice(0, 14) + '…' : r.config_label
+        return sortedRuns.length === 1 ? `${r.program_name.slice(0, 9)} · ${prim}` : `${cfg} (×${Math.max(1, r.rounds_n || 1)})`
+      }
+      return `${r.program_name.slice(0, 10)} · ${r.active_cores}C`
+    })
+
+    const cellW = Math.max(58, Math.min(78, Math.floor(560 / Math.max(1, colSpecs.length))))
+    const cellH = sortedRuns.length <= 2 ? 48 : sortedRuns.length <= 5 ? 42 : 36
+    const labelW = 176
+    const legendW = 72
+    const totalBlockW = labelW + colSpecs.length * cellW + legendW
+    const padL = Math.max(156, Math.round((W - totalBlockW) / 2) + labelW)
+    const padT = 54
+    const padB = 26
+    const H = Math.max(156, padT + sortedRuns.length * cellH + padB)
+
+    let minV = Infinity
+    let maxV = -Infinity
+    let bestKey = ''
+    const rawGrid = sortedRuns.map((r, ri) => {
+      const samples = expandRowRoundSamples(r, effMk)
+      return colSpecs.map((cs, ci) => {
+        const res = cs.evalCell(r, samples)
+        if (res.val !== null) {
+          if (res.val < minV) minV = res.val
+          if (res.val > maxV) {
+            maxV = res.val
+            bestKey = `${ri}_${ci}`
+          }
+        }
+        return { ...res, uid: r.uid, roundsN: Math.max(1, r.rounds_n || 1) }
+      })
+    })
+
+    if (!isFinite(minV)) {
+      minV = 1
+      maxV = 2
+    }
+    const colorOf = buildColorScale(minV, maxV)
+    const hasDistinctPeak = maxV - minV > 1e-4
+
+    const cells = rawGrid.flatMap((rowArr, ri) =>
+      rowArr.map((c, ci) => {
+        const st = colorOf(c.val)
+        const key = `${ri}_${ci}`
+        const isPeak = hasDistinctPeak && key === bestKey && c.val !== null
+        return {
+          key,
+          uid: c.uid,
+          rowLabel: rowLabels[ri],
+          colLabel: colSpecs[ci].label,
+          count: c.roundsN,
+          x: padL + ci * cellW,
+          y: padT + ri * cellH,
+          fill: st.fill,
+          fg: st.fg,
+          text: isPeak ? `★${c.text}` : c.text,
+          subText: c.subText,
+          tip: c.tip,
+        }
+      }),
+    )
+
+    const legendH = Math.max(54, sortedRuns.length * cellH)
+    const span = Math.max(1e-4, maxV - minV)
+    const legendStops = Array.from({ length: 12 }, (_, i) => {
+      const t = i / 11
+      const v = minV + (1 - t) * span
+      return {
+        y: padT + (i / 12) * legendH,
+        h: legendH / 12 + 0.6,
+        fill: colorOf(v).fill,
+      }
+    })
+
+    return {
+      W,
+      H,
+      padL,
+      padT,
+      cellW,
+      cellH,
+      isUnfolded: true,
+      unfoldCaption: useMsForIdle
+        ? `无并发干扰基线 (多核减速比恒为 1.00×) · 已自动展开逐轮实测单核耗时 (ms) 与 P50 / Mean / Max`
+        : showPerRounds
+          ? `已自动展开全部实测轮次 (第1轮~第${maxRoundsCols}轮) 与 P50 / 均值 Mean / 最大 HWM`
+          : `单一维度子集 (${sortedRuns.length}组) · 已自动展开 [最快 Min → Q1 → P50 → Mean → P95 → 最大 HWM] 六维统计热力矩阵`,
+      rowNames: rowLabels,
+      colNames: colSpecs.map((c) => c.label),
+      cells,
+      legendX: padL + colSpecs.length * cellW + 14,
+      legendH,
+      legendStops,
+      minLabel: fmtMetric(minV, effMk),
+      maxLabel: fmtMetric(maxV, effMk),
+    }
+  }
+
+  // ==============================================================
+  // 模式 B：标准二维交叉热力矩阵（锁定 W=880 标准比例防巨字拉伸，每格同屏展示「峰值 + 均 Mean」双指标）
+  // ==============================================================
   const rowPeakOf = (rn: string) =>
     Math.max(0, ...data.filter((r) => heatmapDimValOf(r, rAxis) === rn).map((x) => metricValOf(x)))
   const colPeakOf = (cn: string) =>
@@ -1896,24 +2633,39 @@ const heatmapSvgData = computed(() => {
       : rawCols.sort((a, b) => colPeakOf(b) - colPeakOf(a))
   ).slice(0, 10)
 
-  const padL = 162
-  const padR = 68
-  const padT = 48
+  const W = 880
+  const cellW = Math.max(60, Math.min(96, Math.floor(610 / Math.max(1, colNames.length))))
+  const cellH = Math.max(36, Math.min(44, Math.floor(292 / Math.max(1, rowNames.length))))
+  const labelW = 158
+  const legendW = 74
+  const totalBlockW = labelW + colNames.length * cellW + legendW
+  const padL = Math.max(152, Math.round((W - totalBlockW) / 2) + labelW)
+  const padT = 50
   const padB = 26
-  const cellW = Math.max(58, Math.min(104, Math.floor(620 / Math.max(1, colNames.length))))
-  const cellH = Math.max(32, Math.min(42, Math.floor(276 / Math.max(1, rowNames.length))))
-  const W = padL + colNames.length * cellW + padR
   const H = padT + rowNames.length * cellH + padB
 
   let minV = Infinity
   let maxV = -Infinity
   let bestKey = ''
-  const grid: Array<Array<{ val: number | null; text: string; count: number }>> = rowNames.map((rn, ri) =>
+  const grid: Array<
+    Array<{
+      val: number | null
+      text: string
+      subText: string
+      tip: string
+      count: number
+      uid: string
+    }>
+  > = rowNames.map((rn, ri) =>
     colNames.map((cn, ci) => {
       const sub = data.filter(
         (r) => heatmapDimValOf(r, rAxis) === rn && heatmapDimValOf(r, cAxis) === cn,
       )
-      if (!sub.length) return { val: null, text: '—', count: 0 }
+      if (!sub.length) return { val: null, text: '—', subText: '', tip: `${rn} × ${cn}: 未采样`, count: 0, uid: '' }
+      const peakV = Math.max(...sub.map((x) => Math.max(metricValOf(x), rowMetricRange(x).hi)))
+      const steadyMeanV = sub.reduce((s, x) => s + rowSteadyMetricVal(x), 0) / sub.length
+      const lowV = Math.min(...sub.map((x) => rowMetricRange(x).lo))
+      const roundsSum = sub.reduce((s, x) => s + Math.max(1, x.rounds_n || 1), 0)
       const v =
         heatmapCellAgg.value === 'peak'
           ? Math.max(...sub.map((x) => metricValOf(x)))
@@ -1923,7 +2675,20 @@ const heatmapSvgData = computed(() => {
         maxV = v
         bestKey = `${ri}_${ci}`
       }
-      return { val: v, text: fmtMetric(v), count: sub.length }
+      const subTxt =
+        heatmapCellAgg.value === 'peak'
+          ? Math.abs(v - steadyMeanV) > 0.015
+            ? `均 ${fmtMetric(steadyMeanV)}`
+            : `${sub.length}组·${roundsSum}轮`
+          : `峰 ${fmtMetric(peakV)}`
+      return {
+        val: v,
+        text: fmtMetric(v),
+        subText: subTxt,
+        tip: `${rn} × ${cn} (${sub.length}组/共${roundsSum}轮): 稳态均值=${fmtMetric(steadyMeanV)} · 最坏上界=${fmtMetric(peakV)} · 全轮次区间 [${fmtMetric(lowV)}, ${fmtMetric(peakV)}]`,
+        count: sub.length,
+        uid: sub.length === 1 ? sub[0].uid : '',
+      }
     }),
   )
 
@@ -1931,44 +2696,17 @@ const heatmapSvgData = computed(() => {
     minV = 1
     maxV = 2
   }
-  const span = Math.max(0.05, maxV - minV)
-
-  const colorOf = (v: number | null) => {
-    if (v === null) return { fill: '#f4f6f9', fg: '#94a3b8' }
-    const t = Math.min(1, Math.max(0, (v - minV) / span))
-    // 科研感知均匀色阶：清透浅青 (#eef6f3) -> 青松翠绿 (#2d8a6c) -> 琥珀橙 (#d97706) -> 深朱红 (#b91c1c)
-    let r = 238
-    let g = 246
-    let b = 243
-    if (t < 0.45) {
-      const k = t / 0.45
-      r = Math.round(238 - k * 193)
-      g = Math.round(246 - k * 108)
-      b = Math.round(243 - k * 135)
-    } else if (t < 0.78) {
-      const k = (t - 0.45) / 0.33
-      r = Math.round(45 + k * 172)
-      g = Math.round(138 - k * 19)
-      b = Math.round(108 - k * 102)
-    } else {
-      const k = (t - 0.78) / 0.22
-      r = Math.round(217 - k * 32)
-      g = Math.round(119 - k * 91)
-      b = Math.round(6 + k * 22)
-    }
-    return {
-      fill: `rgb(${r},${g},${b})`,
-      fg: t > 0.32 ? '#ffffff' : '#0f172a',
-    }
-  }
+  const colorOf = buildColorScale(minV, maxV)
+  const hasDistinctPeak = maxV - minV > 1e-4
 
   const cells = grid.flatMap((rowArr, ri) =>
     rowArr.map((c, ci) => {
       const st = colorOf(c.val)
       const key = `${ri}_${ci}`
-      const isPeak = key === bestKey && c.val !== null
+      const isPeak = hasDistinctPeak && key === bestKey && c.val !== null
       return {
         key,
+        uid: c.uid,
         rowLabel: rowNames[ri],
         colLabel: colNames[ci],
         count: c.count,
@@ -1977,16 +2715,20 @@ const heatmapSvgData = computed(() => {
         fill: st.fill,
         fg: st.fg,
         text: isPeak ? `★${c.text}` : c.text,
+        subText: c.subText,
+        tip: c.tip,
       }
     }),
   )
 
+  const legendH = Math.max(56, rowNames.length * cellH)
+  const span = Math.max(1e-4, maxV - minV)
   const legendStops = Array.from({ length: 12 }, (_, i) => {
     const t = i / 11
     const v = minV + (1 - t) * span
     return {
-      y: padT + (i / 12) * (rowNames.length * cellH),
-      h: (rowNames.length * cellH) / 12 + 0.6,
+      y: padT + (i / 12) * legendH,
+      h: legendH / 12 + 0.6,
       fill: colorOf(v).fill,
     }
   })
@@ -1998,11 +2740,13 @@ const heatmapSvgData = computed(() => {
     padT,
     cellW,
     cellH,
+    isUnfolded: false,
+    unfoldCaption: '',
     rowNames: rowNames.map((n) => (n.length > 18 ? n.slice(0, 17) + '…' : n)),
     colNames: colNames.map((n) => (n.length > 10 ? n.slice(0, 9) + '…' : n)),
     cells,
     legendX: padL + colNames.length * cellW + 14,
-    legendH: rowNames.length * cellH,
+    legendH,
     legendStops,
     minLabel: fmtMetric(minV),
     maxLabel: fmtMetric(maxV),
@@ -2183,11 +2927,15 @@ function onMcgSvgLeave(chart: string) {
 const ecdfMultiData = computed(() => {
   const data = effectiveRows.value
   if (!data.length) return null
+  const allIdle = data.every((r) => isIdleBaselineRow(r))
+  const effMk: MetricKey = allIdle && metricMeta[metricKey.value].unit === '×' ? 'mean_ms' : metricKey.value
   const buckets = new Map<string, number[]>()
   for (const r of data) {
     const k = dimValOf(r, groupDim.value)
     const arr = buckets.get(k) || []
-    arr.push(metricValOf(r))
+    for (const s of expandRowRoundSamples(r, effMk)) {
+      arr.push(s.val)
+    }
     buckets.set(k, arr)
   }
 
@@ -2200,9 +2948,9 @@ const ecdfMultiData = computed(() => {
   const innerW = W - padL - padR
   const innerH = H - padT - padB
 
-  const allV = data.map((r) => metricValOf(r))
-  const loX = Math.min(...allV) * 0.94
-  const hiX = Math.max(loX + 0.3, Math.max(...allV) * 1.05)
+  const allV = Array.from(buckets.values()).flat()
+  const loX = Math.min(...allV) * 0.96
+  const hiX = Math.max(loX + 0.12, Math.max(...allV) * 1.04)
   const xOf = (v: number) => padL + ((v - loX) / (hiX - loX)) * innerW
   const yOf = (cdf: number) => padT + innerH - cdf * innerH
 
@@ -2222,16 +2970,16 @@ const ecdfMultiData = computed(() => {
       })
       return {
         keyName: k,
-        label: `${k} (n=${n})`,
+        label: `${k} (${n}轮)`,
         sorted,
-        color: PALETTE[idx % PALETTE.length],
+        color: seriesColorOf(k, idx),
         path: cmds.join(' '),
       }
     })
 
   const xTicks = [0, 0.25, 0.5, 0.75, 1.0].map((r) => {
     const v = loX + r * (hiX - loX)
-    return { x: xOf(v), label: fmtMetric(v) }
+    return { x: xOf(v), label: fmtMetric(v, effMk) }
   })
   const yTicks = [0, 0.5, 0.9, 0.95, 1.0].map((q) => ({
     y: yOf(q),
@@ -2689,11 +3437,15 @@ const paramImpactData = computed(() => {
 const ccdfTailData = computed(() => {
   const data = effectiveRows.value
   if (!data.length) return null
+  const allIdle = data.every((r) => isIdleBaselineRow(r))
+  const effMk: MetricKey = allIdle && metricMeta[metricKey.value].unit === '×' ? 'mean_ms' : metricKey.value
   const buckets = new Map<string, number[]>()
   for (const r of data) {
     const k = dimValOf(r, groupDim.value)
     const arr = buckets.get(k) || []
-    arr.push(metricValOf(r))
+    for (const s of expandRowRoundSamples(r, effMk)) {
+      arr.push(s.val)
+    }
     buckets.set(k, arr)
   }
 
@@ -2706,9 +3458,9 @@ const ccdfTailData = computed(() => {
   const innerW = W - padL - padR
   const innerH = H - padT - padB
 
-  const allV = data.map((r) => metricValOf(r))
+  const allV = Array.from(buckets.values()).flat()
   const loX = Math.min(...allV) * 0.94
-  const unit = metricMeta[metricKey.value].unit
+  const unit = metricMeta[effMk].unit
   const soloMed = quantile(
     data.map((r) => r.solo_ms).sort((a, b) => a - b),
     0.5,
@@ -3354,11 +4106,15 @@ const schedHeadroomData = computed(() => {
 const violinRaincloudData = computed(() => {
   const data = effectiveRows.value
   if (!data.length) return null
+  const allIdle = data.every((r) => isIdleBaselineRow(r))
+  const effMk: MetricKey = allIdle && metricMeta[metricKey.value].unit === '×' ? 'mean_ms' : metricKey.value
   const buckets = new Map<string, number[]>()
   for (const r of data) {
     const gk = dimValOf(r, groupDim.value)
     const arr = buckets.get(gk) || []
-    arr.push(metricValOf(r))
+    for (const s of expandRowRoundSamples(r, effMk)) {
+      arr.push(s.val)
+    }
     buckets.set(gk, arr)
   }
 
@@ -3376,7 +4132,7 @@ const violinRaincloudData = computed(() => {
   const innerW = W - padL - padR
 
   const allVals = keys.flatMap((k) => buckets.get(k) || [])
-  const xScale = computeNiceScale(allVals, { zoomAxis: 'x', targetTicks: 5 })
+  const xScale = computeNiceScale(allVals, { mk: effMk, zoomAxis: 'x', targetTicks: 5 })
   const loX = xScale.min
   const hiX = xScale.max
   const spanX = Math.max(1e-4, hiX - loX)
@@ -3847,7 +4603,10 @@ const pieDonutData = computed(() => {
   let centerTitle = ''
   let centerValue = ''
 
-  if (pieMode.value === 'channel_delay') {
+  // 当仅选入 1 组实验时，按分类计数/通道占比只会画出一个 100% 纯色圆环；自动展开为该实验的多阶段耗时或逐轮分布占比
+  const effPieMode = data.length === 1 && pieMode.value !== 'time_4stage' ? 'time_4stage' : pieMode.value
+
+  if (effPieMode === 'channel_delay') {
     const map = new Map<string, number>()
     for (const r of data) {
       const k = channelShort[r.dominant_channel] || r.dominant_channel
@@ -3865,7 +4624,7 @@ const pieDonutData = computed(() => {
       }))
     centerTitle = '总净争用延迟'
     centerValue = `${tot.toFixed(1)} ms`
-  } else if (pieMode.value === 'channel_count') {
+  } else if (effPieMode === 'channel_count') {
     const map = new Map<string, number>()
     for (const r of data) {
       const k = dimValOf(r, groupDim.value)
@@ -3882,7 +4641,7 @@ const pieDonutData = computed(() => {
       }))
     centerTitle = '图示实验样本'
     centerValue = `${data.length} 条`
-  } else if (pieMode.value === 'severity_band') {
+  } else if (effPieMode === 'severity_band') {
     const bands = [
       { key: 'mild', label: '轻度干扰 (<1.4×)', cnt: 0, color: '#3d6b66' },
       { key: 'mid', label: '中度争用 (1.4~2.2×)', cnt: 0, color: '#2b4c7e' },
@@ -3907,7 +4666,7 @@ const pieDonutData = computed(() => {
       }))
     centerTitle = '最坏减速分级'
     centerValue = `${data.length} 条`
-  } else if (pieMode.value === 'program_share') {
+  } else if (effPieMode === 'program_share') {
     const map = new Map<string, number>()
     for (const r of data) {
       const k = r.program_name.slice(0, 15)
@@ -4261,12 +5020,18 @@ const hotspotMapData = computed(() => {
 const symmetricViolinData = computed(() => {
   const data = effectiveRows.value
   if (!data.length) return null
+  const allIdle = data.every((r) => isIdleBaselineRow(r))
+  const effMk: MetricKey = allIdle && metricMeta[metricKey.value].unit === '×' ? 'mean_ms' : metricKey.value
   const buckets = new Map<string, number[]>()
+  const runCounts = new Map<string, number>()
   for (const r of data) {
     const gk = dimValOf(r, groupDim.value)
     const arr = buckets.get(gk) || []
-    arr.push(metricValOf(r))
+    for (const s of expandRowRoundSamples(r, effMk)) {
+      arr.push(s.val)
+    }
     buckets.set(gk, arr)
+    runCounts.set(gk, (runCounts.get(gk) || 0) + 1)
   }
 
   const orderedKeys = companionSeriesRows.value
@@ -4283,7 +5048,7 @@ const symmetricViolinData = computed(() => {
   const innerH = H - padT - padB
 
   const visibleVals = keys.flatMap((k) => buckets.get(k) || [])
-  const yScale = computeNiceScale(visibleVals, { zoomAxis: 'y', targetTicks: 5 })
+  const yScale = computeNiceScale(visibleVals, { mk: effMk, zoomAxis: 'y', targetTicks: 5 })
   const loY = yScale.min
   const hiY = yScale.max
   const spanY = Math.max(1e-4, hiY - loY)
@@ -4338,15 +5103,21 @@ const symmetricViolinData = computed(() => {
     })
     const violinPath = `M ${rightSide[0]} L ${rightSide.join(' L ')} L ${leftSide.join(' L ')} Z`
 
-    const dots = vals.map((v, vi) => ({
-      cx: cx + (((vi * 19 + ki * 7) % 9) - 4) * 1.4,
-      cy: yOf(v),
-    }))
+    const dotStride = vals.length > 36 ? Math.ceil(vals.length / 36) : 1
+    const dots = vals
+      .filter((_, vi) => vi % dotStride === 0 || vi === vals.length - 1)
+      .map((v, vi) => ({
+        cx: cx + (((vi * 19 + ki * 7) % 9) - 4) * 1.4,
+        cy: yOf(v),
+      }))
+    const grpRuns = runCounts.get(k) || 1
 
     return {
       key: k,
       color: seriesColorOf(k, ki),
-      n,
+      n: vals.length,
+      countLabel: `${grpRuns}组·${vals.length}轮`,
+      effMk,
       cx,
       minV,
       q1,
@@ -4363,6 +5134,7 @@ const symmetricViolinData = computed(() => {
     }
   })
 
+  const allMean = visibleVals.length ? visibleVals.reduce((a, b) => a + b, 0) / visibleVals.length : globalMeanValue.value
   return {
     W,
     H,
@@ -4372,10 +5144,11 @@ const symmetricViolinData = computed(() => {
     padB,
     innerW,
     innerH,
+    effMk,
     violins,
     yTicks: yScale.ticks.map((t) => ({ y: yOf(t.val), label: t.label })),
-    meanY: yOf(globalMeanValue.value),
-    meanLabel: fmtMetric(globalMeanValue.value),
+    meanY: yOf(allMean),
+    meanLabel: fmtMetric(allMean, effMk),
   }
 })
 
@@ -4403,6 +5176,11 @@ function resetCanvasZoom() {
 
 watch([activeChart, metricKey, groupDim, lineXMode, violinStyle, schedSubMode, empParamFocus, dataScope], () => {
   resetCanvasZoom()
+})
+
+watch([dataScope, () => basketUids.value.join(','), groupDim, () => hiddenSeriesKeys.value.join(',')], () => {
+  probedSubset.value = null
+  expandedProbeUid.value = null
 })
 
 function onStageMouseDown(ev: MouseEvent) {
@@ -4521,7 +5299,11 @@ function probeByUid(uid: string, label?: string) {
   if (found) openProbe(label || `${found.program_name} · ${found.config_label}`, [found])
 }
 
-function probeHeatmapCell(rowLabel: string, colLabel: string) {
+function probeHeatmapCell(rowLabel: string, colLabel: string, uid?: string) {
+  if (uid) {
+    probeByUid(uid, `${rowLabel} · ${colLabel}`)
+    return
+  }
   const rAxis = heatmapRowAxis.value
   const cAxis: HeatmapAxisKey =
     heatmapColAxis.value === rAxis
@@ -4537,12 +5319,13 @@ function probeHeatmapCell(rowLabel: string, colLabel: string) {
 
 function probePieSlice(sc: { key: string; label: string }) {
   const data = effectiveRows.value
+  const effPieMode = data.length === 1 && pieMode.value !== 'time_4stage' ? 'time_4stage' : pieMode.value
   let matched: DataLedgerRow[] = []
-  if (pieMode.value === 'channel_delay') {
+  if (effPieMode === 'channel_delay') {
     matched = data.filter((r) => (channelShort[r.dominant_channel] || r.dominant_channel) === sc.key)
-  } else if (pieMode.value === 'channel_count') {
+  } else if (effPieMode === 'channel_count') {
     matched = data.filter((r) => dimValOf(r, groupDim.value) === sc.key)
-  } else if (pieMode.value === 'severity_band') {
+  } else if (effPieMode === 'severity_band') {
     matched = data.filter((r) => {
       const v = r.hwm_if
       if (sc.key === 'mild') return v < 1.4
@@ -4550,7 +5333,7 @@ function probePieSlice(sc: { key: string; label: string }) {
       if (sc.key === 'high') return v >= 2.2 && v < 3.2
       return v >= 3.2
     })
-  } else if (pieMode.value === 'program_share') {
+  } else if (effPieMode === 'program_share') {
     matched = data.filter((r) => r.program_name.slice(0, 15) === sc.key)
   } else {
     matched = [...data]
@@ -5061,21 +5844,8 @@ function exportCurrentChart(format: 'svg' | 'png') {
       </div>
     </div>
 
-    <div v-if="!effectiveRows.length" class="mcg-empty">
-      <template v-if="dataScope === 'custom'">
-        <span>自定义列表为空</span>
-        <button type="button" class="btn-fig primary" @click="addBatchToBasket('top6')">+ Top 6</button>
-        <button type="button" class="btn-fig" @click="layoutMode = 'split'; explorerTab = 'runs'">打开选数据栏</button>
-        <button type="button" class="btn-fig" @click="setDataScope('all')">切回全集 ({{ baseAvailableRows.length }})</button>
-      </template>
-      <template v-else>
-        <span>无匹配样本</span>
-        <button type="button" class="btn-fig" @click="layoutMode = 'split'; explorerTab = 'add'">+ 手动录入</button>
-      </template>
-    </div>
-
     <!-- Rapita RVS 主工作台：左侧停靠导航树 (图层 / 选数据 / +录入) + 右侧纯净大画布 -->
-    <div v-else class="mcg-workbench" :class="{ 'split-active': layoutMode === 'split' }">
+    <div class="mcg-workbench" :class="{ 'split-active': layoutMode === 'split' }">
       <!-- 左栏：Rapita RVS 三页签停靠资源树 (256px 紧凑列) -->
       <aside v-if="layoutMode === 'split'" class="mcg-table-dock">
         <div class="rvs-exp-tabs">
@@ -5293,8 +6063,20 @@ function exportCurrentChart(format: 'svg' | 'png') {
 
       <!-- 右栏：停靠式科研图形画布容器 -->
       <div ref="svgContainerRef" class="mcg-canvas-area">
+      <div v-if="!effectiveRows.length" class="mcg-empty">
+        <template v-if="dataScope === 'custom'">
+          <span>自定义列表为空（请在左侧「选数据」勾选实验记录）</span>
+          <button type="button" class="btn-fig primary" @click="addBatchToBasket('top6')">+ Top 6</button>
+          <button v-if="layoutMode !== 'split' || explorerTab !== 'runs'" type="button" class="btn-fig" @click="layoutMode = 'split'; explorerTab = 'runs'">打开选数据栏</button>
+          <button type="button" class="btn-fig" @click="setDataScope('all')">切回全集 ({{ baseAvailableRows.length }})</button>
+        </template>
+        <template v-else>
+          <span>无匹配样本</span>
+          <button type="button" class="btn-fig" @click="layoutMode = 'split'; explorerTab = 'add'">+ 手动录入</button>
+        </template>
+      </div>
       <!-- ==================== A. 四宫格联排总览 (2×2 Dashboard · 支持实时专家套组切换) ==================== -->
-      <div v-if="activeChart === 'quad_overview'">
+      <div v-else-if="activeChart === 'quad_overview'">
         <div class="emp-param-subbar" style="margin-bottom: 8px">
           <span style="font-size: 11px; font-weight: 700; color: #334155">四图组合主题：</span>
           <button
@@ -5772,11 +6554,12 @@ function exportCurrentChart(format: 'svg' | 'png') {
           <div class="mfb-left">
             <strong>{{ metricMeta[metricKey].label }}</strong>
             <span class="mfb-range">
-              聚焦量程 <b>{{ activeFocusSummary.minFmt }} ~ {{ activeFocusSummary.maxFmt }}</b>
+              全轮次量程 <b>{{ activeFocusSummary.minFmt }} ~ {{ activeFocusSummary.maxFmt }}</b> · 均 <b>{{ activeFocusSummary.meanFmt }}</b>
             </span>
             <span class="mfb-meta">
               {{ effectiveRows.length }} 组 · {{ activeFocusSummary.roundsTotal }} 轮
-              <template v-if="activeChart === 'scaling_line' && scalingLineData"> · {{ scalingLineData.modeHint }}</template>
+              <template v-if="activeFocusSummary.idleMsHint"> · {{ activeFocusSummary.idleMsHint }}</template>
+              <template v-else-if="activeChart === 'scaling_line' && scalingLineData"> · {{ scalingLineData.modeHint }}</template>
             </span>
           </div>
           <div class="mfb-right">
@@ -5845,7 +6628,18 @@ function exportCurrentChart(format: 'svg' | 'png') {
             <line :x1="groupedBarData.padL" :y1="groupedBarData.padT + groupedBarData.innerH" :x2="groupedBarData.W - groupedBarData.padR" :y2="groupedBarData.padT + groupedBarData.innerH" stroke="#94a3b8" stroke-width="1.3" />
             <g v-if="showMeanRefLine">
               <line :x1="groupedBarData.padL" :y1="groupedBarData.meanY" :x2="groupedBarData.W - groupedBarData.padR" :y2="groupedBarData.meanY" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5 3" />
-              <text :x="groupedBarData.W - groupedBarData.padR - 4" :y="groupedBarData.meanY - 5" text-anchor="end" font-size="10" font-weight="700" fill="#334155" font-family="Consolas, monospace" class="svg-halo">Mean {{ groupedBarData.meanLabel }}</text>
+              <text
+                :x="groupedBarData.isSingleRunUnfolded ? groupedBarData.padL + 6 : groupedBarData.W - groupedBarData.padR - 4"
+                :y="groupedBarData.meanY - 5"
+                :text-anchor="groupedBarData.isSingleRunUnfolded ? 'start' : 'end'"
+                font-size="10"
+                font-weight="700"
+                fill="#334155"
+                font-family="Consolas, monospace"
+                class="svg-halo"
+              >
+                Mean {{ groupedBarData.meanLabel }}
+              </text>
             </g>
             <g v-for="cl in groupedBarData.positioned" :key="cl.shortProg">
               <text :x="cl.labelX" :y="groupedBarData.H - 20" text-anchor="middle" font-size="11" fill="#0f172a" font-weight="700" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ cl.shortProg }}</text>
@@ -5853,15 +6647,20 @@ function exportCurrentChart(format: 'svg' | 'png') {
                 <g
                   v-if="b"
                   style="cursor: pointer"
-                  @mouseenter="hoveredTip = `${b.progForProbe} × ${b.sk} (${b.count}组/共${b.roundsSum}轮): Mean=${fmtMetric(b.meanV)} · 区间 [${fmtMetric(b.lowV)}, ${fmtMetric(b.peakV)}]`"
-                  @click.stop="probeByProgramAndGroup(b.progForProbe, b.sk)"
+                  @mouseenter="hoveredTip = b.tip"
+                  @click.stop="b.uidForProbe ? probeByUid(b.uidForProbe) : probeByProgramAndGroup(b.progForProbe, b.sk)"
                 >
-                  <rect :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="2" :fill="b.color" :opacity="focusedSeriesKey && focusedSeriesKey !== b.sk && focusedSeriesKey !== cl.shortProg ? 0.24 : 0.88" />
-                  <template v-if="showRangeBand">
+                  <template v-if="b.hasPeakCap">
+                    <rect :x="b.x" :y="b.yPeak" :width="b.w" :height="Math.max(2, b.h)" rx="2" :fill="b.color" :opacity="focusedSeriesKey && focusedSeriesKey !== b.sk && focusedSeriesKey !== cl.shortProg ? 0.14 : 0.28" />
+                    <rect :x="b.x" :y="b.ySteady" :width="b.w" :height="b.hSteady" rx="2" :fill="b.color" :opacity="focusedSeriesKey && focusedSeriesKey !== b.sk && focusedSeriesKey !== cl.shortProg ? 0.26 : 0.9" />
+                    <line :x1="b.x" :y1="b.yPeak" :x2="b.x + b.w" :y2="b.yPeak" :stroke="b.color" stroke-width="2" />
+                  </template>
+                  <rect v-else :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="2" :fill="b.color" :opacity="focusedSeriesKey && focusedSeriesKey !== b.sk && focusedSeriesKey !== cl.shortProg ? 0.24 : 0.88" />
+                  <template v-if="showRangeBand && !groupedBarData.isSingleRunUnfolded">
                     <line :x1="b.x + b.w / 2" :y1="b.yPeak" :x2="b.x + b.w / 2" :y2="Math.min(groupedBarData.padT + groupedBarData.innerH, b.yLow)" stroke="#0f172a" stroke-width="1.35" />
                     <line :x1="b.x + Math.max(1.5, b.w * 0.2)" :y1="b.yPeak" :x2="b.x + b.w - Math.max(1.5, b.w * 0.2)" :y2="b.yPeak" stroke="#0f172a" stroke-width="1.35" />
                   </template>
-                  <text v-if="showValueLabels && b.w >= 15" :x="b.x + b.w / 2" :y="Math.max(groupedBarData.padT + 11, Math.min(b.y, b.yPeak) - 4)" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f172a" font-family="Consolas, monospace" class="svg-halo">{{ fmtMetric(b.meanV) }}</text>
+                  <text v-if="showValueLabels && b.w >= 15" :x="b.x + b.w / 2" :y="Math.max(groupedBarData.padT + 11, Math.min(b.y, b.yPeak) - 4)" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f172a" font-family="Consolas, monospace" class="svg-halo">{{ b.valFmt }}</text>
                 </g>
               </template>
             </g>
@@ -6064,7 +6863,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
               :key="g.key"
               style="cursor: pointer"
               :opacity="focusedSeriesKey && focusedSeriesKey !== g.key ? 0.25 : 1"
-              @mouseenter="hoveredTip = `${g.key} (n=${g.n}): Min=${fmtMetric(g.minV)} · Q1=${fmtMetric(g.q1)} · P50=${fmtMetric(g.med)} · Q3=${fmtMetric(g.q3)} · Max=${fmtMetric(g.maxV)}`"
+              @mouseenter="hoveredTip = `${g.key} (${g.countLabel}): Min=${fmtMetric(g.minV, g.effMk)} · Q1=${fmtMetric(g.q1, g.effMk)} · P50=${fmtMetric(g.med, g.effMk)} · Q3=${fmtMetric(g.q3, g.effMk)} · Max=${fmtMetric(g.maxV, g.effMk)}`"
               @click.stop="probeByGroupKey(g.key)"
             >
               <line :x1="g.cx" :y1="g.yMax" :x2="g.cx" :y2="g.yMin" stroke="#475569" stroke-width="1.4" />
@@ -6073,16 +6872,19 @@ function exportCurrentChart(format: 'svg' | 'png') {
               <rect :x="g.cx - g.boxW / 2" :y="g.yQ3" :width="g.boxW" :height="Math.max(4, g.yQ1 - g.yQ3)" rx="2" :fill="g.color" fill-opacity="0.16" :stroke="g.color" stroke-width="1.8" />
               <line :x1="g.cx - g.boxW / 2" :y1="g.yMed" :x2="g.cx + g.boxW / 2" :y2="g.yMed" :stroke="g.color" stroke-width="2.6" />
               <circle :cx="g.cx" :cy="g.yMean" r="3.2" fill="#ffffff" :stroke="g.color" stroke-width="1.8" />
-              <circle v-for="(d, di) in g.dots" :key="di" :cx="d.x" :cy="d.y" r="2.8" :fill="g.color" opacity="0.72" />
-              <text v-if="showValueLabels" :x="g.cx" :y="Math.max(boxplotStripData.padT + 11, g.yMax - 6)" text-anchor="middle" font-size="9.6" font-weight="700" fill="#0f172a" font-family="Consolas, monospace" class="svg-halo">{{ fmtMetric(g.maxV) }}</text>
+              <circle v-for="(d, di) in g.dots" :key="di" :cx="d.x" :cy="d.y" r="2.6" :fill="g.color" opacity="0.68" />
+              <text v-if="showValueLabels" :x="g.cx" :y="Math.max(boxplotStripData.padT + 11, g.yMax - 6)" text-anchor="middle" font-size="9.6" font-weight="700" fill="#0f172a" font-family="Consolas, monospace" class="svg-halo">{{ fmtMetric(g.maxV, g.effMk) }}</text>
               <text :x="g.cx" :y="boxplotStripData.H - 22" text-anchor="middle" font-size="10.8" fill="#0f172a" font-weight="700" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ g.key }}</text>
-              <text :x="g.cx" :y="boxplotStripData.H - 8" text-anchor="middle" font-size="9.5" fill="#64748b" font-family="Consolas, monospace">n={{ g.n }}</text>
+              <text :x="g.cx" :y="boxplotStripData.H - 8" text-anchor="middle" font-size="9.3" fill="#64748b" font-family="Consolas, 'Microsoft YaHei', monospace">{{ g.countLabel }}</text>
             </g>
           </svg>
         </template>
 
-        <!-- 4. 二维色阶热力图 SVG -->
+        <!-- 4. 二维色阶热力图 SVG（单维子集自动展开逐轮+全分位统计，标准二维格内同屏展示峰值与均值） -->
         <template v-else-if="activeChart === 'heatmap_2d' && heatmapSvgData">
+          <div v-if="heatmapSvgData.unfoldCaption" class="mini-legend">
+            <span class="mfb-meta">{{ heatmapSvgData.unfoldCaption }}</span>
+          </div>
           <svg :viewBox="`0 0 ${heatmapSvgData.W} ${heatmapSvgData.H}`" class="chart-svg large">
             <text
               v-for="(cn, ci) in heatmapSvgData.colNames"
@@ -6090,7 +6892,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
               :x="heatmapSvgData.padL + ci * heatmapSvgData.cellW + heatmapSvgData.cellW / 2"
               :y="heatmapSvgData.padT - 12"
               text-anchor="middle"
-              font-size="10.8"
+              font-size="10.5"
               font-weight="700"
               fill="#0f172a"
               font-family="Consolas, 'Microsoft YaHei', sans-serif"
@@ -6103,7 +6905,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
               :x="heatmapSvgData.padL - 10"
               :y="heatmapSvgData.padT + ri * heatmapSvgData.cellH + heatmapSvgData.cellH / 2 + 4"
               text-anchor="end"
-              font-size="11"
+              font-size="10.8"
               font-weight="700"
               fill="#0f172a"
               font-family="Consolas, 'Microsoft YaHei', sans-serif"
@@ -6115,8 +6917,8 @@ function exportCurrentChart(format: 'svg' | 'png') {
               v-for="c in heatmapSvgData.cells"
               :key="c.key"
               style="cursor: pointer"
-              @mouseenter="hoveredTip = `${c.rowLabel} × ${c.colLabel}: ${c.text} (n=${c.count})`"
-              @click.stop="c.count > 0 && probeHeatmapCell(c.rowLabel, c.colLabel)"
+              @mouseenter="hoveredTip = c.tip"
+              @click.stop="c.count > 0 && probeHeatmapCell(c.rowLabel, c.colLabel, c.uid)"
             >
               <rect
                 :x="c.x"
@@ -6130,14 +6932,27 @@ function exportCurrentChart(format: 'svg' | 'png') {
               />
               <text
                 :x="c.x + heatmapSvgData.cellW / 2"
-                :y="c.y + heatmapSvgData.cellH / 2 + 4"
+                :y="c.y + heatmapSvgData.cellH / 2 + (c.subText && heatmapSvgData.cellH >= 36 ? -1.5 : 4)"
                 text-anchor="middle"
-                font-size="10.6"
+                font-size="10.4"
                 font-weight="700"
                 :fill="c.fg"
                 font-family="Consolas, monospace"
               >
                 {{ c.text }}
+              </text>
+              <text
+                v-if="c.subText && heatmapSvgData.cellH >= 36"
+                :x="c.x + heatmapSvgData.cellW / 2"
+                :y="c.y + heatmapSvgData.cellH / 2 + 11.5"
+                text-anchor="middle"
+                font-size="8.6"
+                font-weight="500"
+                :fill="c.fg"
+                opacity="0.84"
+                font-family="Consolas, 'Microsoft YaHei', monospace"
+              >
+                {{ c.subText }}
               </text>
             </g>
 
@@ -6633,7 +7448,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
                 :key="vl.key"
                 style="cursor: pointer"
                 :opacity="focusedSeriesKey && focusedSeriesKey !== vl.key ? 0.22 : 1"
-                @mouseenter="hoveredTip = `${vl.key} (n=${vl.n}): Min=${fmtMetric(vl.minV)} · Q1=${fmtMetric(vl.q1)} · P50=${fmtMetric(vl.med)} · Q3=${fmtMetric(vl.q3)} · Max=${fmtMetric(vl.maxV)}`"
+                @mouseenter="hoveredTip = `${vl.key} (${vl.countLabel}): Min=${fmtMetric(vl.minV, vl.effMk)} · Q1=${fmtMetric(vl.q1, vl.effMk)} · P50=${fmtMetric(vl.med, vl.effMk)} · Q3=${fmtMetric(vl.q3, vl.effMk)} · Max=${fmtMetric(vl.maxV, vl.effMk)}`"
                 @click.stop="probeByGroupKey(vl.key)"
               >
                 <path :d="vl.violinPath" :fill="vl.color" fill-opacity="0.22" :stroke="vl.color" stroke-width="1.9" />
@@ -6642,9 +7457,9 @@ function exportCurrentChart(format: 'svg' | 'png') {
                 <rect :x="vl.cx - 3.4" :y="vl.yQ3" width="6.8" :height="Math.max(4, vl.yQ1 - vl.yQ3)" rx="2" fill="#1e293b" />
                 <circle :cx="vl.cx" :cy="vl.yMed" r="2.8" fill="#ffffff" stroke="#0f172a" stroke-width="1.2" />
                 <polygon :points="`${vl.cx},${vl.yMax - 4.4} ${vl.cx + 4.4},${vl.yMax} ${vl.cx},${vl.yMax + 4.4} ${vl.cx - 4.4},${vl.yMax}`" fill="#dc2626" stroke="#ffffff" stroke-width="1" />
-                <text v-if="showValueLabels" :x="vl.cx" :y="Math.max(symmetricViolinData.padT + 11, vl.yMax - 7)" text-anchor="middle" font-size="9.6" font-weight="700" fill="#0f172a" font-family="Consolas, monospace" class="svg-halo">{{ fmtMetric(vl.maxV) }}</text>
+                <text v-if="showValueLabels" :x="vl.cx" :y="Math.max(symmetricViolinData.padT + 11, vl.yMax - 7)" text-anchor="middle" font-size="9.6" font-weight="700" fill="#0f172a" font-family="Consolas, monospace" class="svg-halo">{{ fmtMetric(vl.maxV, vl.effMk) }}</text>
                 <text :x="vl.cx" :y="symmetricViolinData.H - 22" text-anchor="middle" font-size="10.8" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ vl.key }}</text>
-                <text :x="vl.cx" :y="symmetricViolinData.H - 8" text-anchor="middle" font-size="9.5" fill="#64748b" font-family="Consolas, monospace">n={{ vl.n }}</text>
+                <text :x="vl.cx" :y="symmetricViolinData.H - 8" text-anchor="middle" font-size="9.3" fill="#64748b" font-family="Consolas, 'Microsoft YaHei', monospace">{{ vl.countLabel }}</text>
               </g>
             </svg>
           </template>
@@ -7101,7 +7916,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
       <!-- Rapita RVS 底部单行等宽状态栏 (24px) -->
       <div class="rvs-status-line">
         <span class="rsl-left">
-          {{ chartTitleOf(activeChart) }} · N={{ effectiveRows.length }} · Mean={{ fmtMetric(globalMeanValue) }}
+          {{ chartTitleOf(activeChart) }} · {{ effectiveRows.length }}组/{{ activeFocusSummary.roundsTotal }}轮 · 区间 [{{ activeFocusSummary.minFmt }} ~ {{ activeFocusSummary.maxFmt }}] · 均 {{ activeFocusSummary.meanFmt }}
           <template v-if="dataScope === 'custom'"> · 自定义集</template>
         </span>
         <span class="rsl-right">
