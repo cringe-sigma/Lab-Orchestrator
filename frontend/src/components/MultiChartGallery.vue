@@ -44,6 +44,7 @@ type ChartKind = GalleryChartKind
 type MetricKey = 'if_trim' | 'hwm_if' | 'p95_ms' | 'net_pct' | 'mean_ms' | 'cv_pct'
 type GroupDimKey = 'dominant_channel' | 'program_name' | 'active_cores' | 'dataset_group'
 type LineXAxisKey =
+  | 'auto'
   | 'selected_items'
   | 'active_cores'
   | 'per_core_ws_kb'
@@ -112,8 +113,8 @@ function syncBasketEmit() {
 function setDataScope(sc: 'all' | 'custom') {
   dataScope.value = sc
   emit('update:forceCustomScope', sc === 'custom')
-  if (sc === 'custom' && activeChart.value === 'scaling_line') {
-    lineXMode.value = 'selected_items'
+  if (sc === 'custom' && activeChart.value === 'scaling_line' && !['auto', 'selected_items'].includes(lineXMode.value)) {
+    lineXMode.value = 'auto'
   }
 }
 
@@ -158,14 +159,16 @@ function togglePinGalleryChart(k: ChartKind) {
 }
 const metricKey = ref<MetricKey>('hwm_if')
 const groupDim = ref<GroupDimKey>('dominant_channel')
-const lineXMode = ref<LineXAxisKey>('selected_items')
+const lineXMode = ref<LineXAxisKey>('auto')
 const stackedNormalized = ref<boolean>(false)
 const bubbleXKey = ref<'total_ws_kb' | 'if_trim' | 'solo_ms' | 'cv_pct'>('total_ws_kb')
 const showValueLabels = ref<boolean>(true)
 const showMeanRefLine = ref<boolean>(true)
 const showRangeBand = ref<boolean>(true)
 const showGridLines = ref<boolean>(true)
-const yZeroBase = ref<boolean>(false)
+const autoFocusAxis = ref<boolean>(true)
+const yZeroBase = computed(() => !autoFocusAxis.value)
+const dataZoom = ref<{ x0: number; x1: number; y0: number; y1: number } | null>(null)
 const fullscreenOpen = ref<boolean>(false)
 const hiddenSeriesKeys = ref<string[]>([])
 const focusedSeriesKey = ref<string | null>(null)
@@ -176,6 +179,7 @@ const svgContainerRef = ref<HTMLElement | null>(null)
 watch([groupDim, activeChart], () => {
   hiddenSeriesKeys.value = []
   focusedSeriesKey.value = null
+  dataZoom.value = null
 })
 
 // 一级常用图示（Rapita RVS 极简 2~3 字图标按钮）
@@ -255,16 +259,16 @@ const channelShort: Record<string, string> = {
   idle: '无干扰基线',
 }
 
-// 低饱和工业科研配色板 (Muted Scientific Steel-Slate Palette)
+// 高辨识度科研仪器调色板（契合青松墨绿主色，剔除浑浊灰褐色）
 const PALETTE = [
-  '#2b4c7e',
-  '#3d6b66',
-  '#876240',
-  '#5e5c84',
-  '#4a738c',
-  '#7a4b47',
-  '#526071',
-  '#6b6f4c',
+  '#1f6f54',
+  '#2563eb',
+  '#d97706',
+  '#dc2626',
+  '#7c3aed',
+  '#0891b2',
+  '#be185d',
+  '#475569',
 ]
 
 function dimValOf(r: DataLedgerRow, dim: GroupDimKey): string {
@@ -539,7 +543,7 @@ const companionSeriesRows = computed(() => {
   }
   const entries = Array.from(map.entries())
   let globalPeak = 0.01
-  const raw = entries.map(([key, list], idx) => {
+  const unsorted = entries.map(([key, list]) => {
     const vals = list.map((x) => metricValOf(x))
     const meanV = vals.reduce((s, v) => s + v, 0) / Math.max(1, vals.length)
     const peakV =
@@ -552,7 +556,6 @@ const companionSeriesRows = computed(() => {
     if (peakV > globalPeak) globalPeak = peakV
     return {
       key,
-      color: PALETTE[idx % PALETTE.length],
       count: list.length,
       minV,
       meanV,
@@ -560,11 +563,26 @@ const companionSeriesRows = computed(() => {
       visible: !hiddenSeriesKeys.value.includes(key),
     }
   })
-  return raw.map((item) => ({
+  unsorted.sort((a, b) => b.peakV - a.peakV || b.count - a.count)
+  return unsorted.map((item, idx) => ({
     ...item,
-    barPct: Number(Math.min(100, Math.max(4, (item.peakV / globalPeak) * 100)).toFixed(1)),
+    color: PALETTE[idx % PALETTE.length],
+    barPct: Number(Math.min(100, Math.max(5, (item.peakV / globalPeak) * 100)).toFixed(1)),
     meanPct: Number(Math.min(100, Math.max(3, (item.meanV / globalPeak) * 100)).toFixed(1)),
   }))
+})
+
+function seriesColorOf(key: string, fallbackIdx = 0): string {
+  const hit = companionSeriesRows.value.find((s) => s.key === key)
+  if (hit) return hit.color
+  return PALETTE[fallbackIdx % PALETTE.length]
+}
+
+const isolatedSeriesKey = computed<string | null>(() => {
+  const all = companionSeriesRows.value
+  if (all.length <= 1) return null
+  const vis = all.filter((s) => s.visible)
+  return vis.length === 1 ? vis[0].key : null
 })
 
 function toggleSeriesVisible(key: string) {
@@ -577,11 +595,13 @@ function toggleSeriesVisible(key: string) {
     if (visibleCount <= 1) return
     hiddenSeriesKeys.value = [...hiddenSeriesKeys.value, key]
   }
+  dataZoom.value = null
 }
 
 function showAllSeries() {
   hiddenSeriesKeys.value = []
   focusedSeriesKey.value = null
+  dataZoom.value = null
 }
 
 function isolateSingleSeries(key: string) {
@@ -591,8 +611,9 @@ function isolateSingleSeries(key: string) {
     focusedSeriesKey.value = null
   } else {
     hiddenSeriesKeys.value = allKeys.filter((k) => k !== key)
-    focusedSeriesKey.value = key
+    focusedSeriesKey.value = null
   }
+  dataZoom.value = null
 }
 
 const effectiveRows = computed(() => {
@@ -613,10 +634,15 @@ function rowRepStats(r: DataLedgerRow) {
   const n = Math.max(1, r.rounds_n || 1)
   const solo = Math.max(0.01, r.solo_ms || 1)
   const stdMs = r.std_ms ?? Number(((r.mean_ms * Math.max(0, r.cv_pct || 1.1)) / 100).toFixed(3))
-  const minMs =
-    r.min_ms > 0 && r.min_ms < r.mean_ms - 1e-5
-      ? r.min_ms
-      : Number(Math.max(0.01, r.mean_ms - (n > 1 ? Math.min(1.5, 0.55 * Math.sqrt(n)) * stdMs : 0)).toFixed(3))
+  const fallbackMinMs = Number(
+    Math.max(0.01, r.mean_ms - (n > 1 ? Math.min(1.5, 0.55 * Math.sqrt(n)) * stdMs : 0)).toFixed(3),
+  )
+  // 剔除早期异常记录中 min_ms 远低于单核基线 (<0.55×Solo) 导致的 0.11× 伪极小刺点
+  const hasValidRawMin =
+    r.min_ms > 0 &&
+    r.min_ms < r.mean_ms - 1e-5 &&
+    !(r.mean_ms >= solo * 0.85 && r.min_ms < solo * 0.55)
+  const minMs = hasValidRawMin ? r.min_ms : Math.max(r.mean_ms >= solo * 0.85 ? solo * 0.88 : 0.01, fallbackMinMs)
   const hwmMs = Math.max(r.mean_ms, r.hwm_ms)
   const q1Ms = r.q1_ms ?? Number((0.5 * (minMs + r.p50_ms)).toFixed(3))
   const q3Ms = r.q3_ms ?? Number((0.5 * (r.p50_ms + r.p95_ms)).toFixed(3))
@@ -624,7 +650,8 @@ function rowRepStats(r: DataLedgerRow) {
   const ciHalf = n > 1 ? tCrit * (stdMs / Math.sqrt(n)) : 0
   const ciLoMs = r.ci95_low_ms ?? Number(Math.max(0.01, r.mean_ms - ciHalf).toFixed(3))
   const ciHiMs = r.ci95_high_ms ?? Number((r.mean_ms + ciHalf).toFixed(3))
-  const minIf = r.min_if ?? Number((minMs / solo).toFixed(3))
+  const rawMinIf = r.min_if ?? Number((minMs / solo).toFixed(3))
+  const minIf = r.if_trim >= 0.85 && rawMinIf < 0.55 ? Number((minMs / solo).toFixed(3)) : rawMinIf
   const ciLoIf = r.ci95_low_if ?? Number((ciLoMs / solo).toFixed(3))
   const ciHiIf = r.ci95_high_if ?? Number((ciHiMs / solo).toFixed(3))
   return {
@@ -739,51 +766,332 @@ function extractRowParams(r: DataLedgerRow): ExtractedRowParams {
 }
 
 // ================================================================
-//  1. 簇状柱形图 + HWM 误差须线 (Grouped Bar + HWM Whisker)
+//  通用数据自适应聚焦引擎 (Wilkinson/Heckbert Nice Scale & Adaptive Geometry)
+// ================================================================
+function fmtScaleTick(val: number, step: number, mk: MetricKey = metricKey.value): string {
+  const u = metricMeta[mk].unit
+  const cleanV = Math.abs(val) < 1e-9 ? 0 : val
+  const absStep = Math.abs(step)
+  let dec = 0
+  if (absStep >= 1) {
+    dec = u === '×' && Math.round(absStep * 10) % 10 !== 0 ? 1 : u === '×' ? 1 : 0
+  } else if (absStep >= 0.1) {
+    dec = Math.round(absStep * 100) % 10 !== 0 ? 2 : 1
+  } else if (absStep >= 0.01) {
+    dec = Math.round(absStep * 1000) % 10 !== 0 ? 3 : 2
+  } else {
+    dec = 3
+  }
+  if (u === '×') return `${cleanV.toFixed(Math.max(1, dec))}×`
+  if (u === '%') return `${cleanV.toFixed(dec)}%`
+  return `${cleanV.toFixed(dec)}ms`
+}
+
+function computeNiceScale(
+  vals: number[],
+  opts?: {
+    mk?: MetricKey
+    forceBaseline?: boolean
+    targetTicks?: number
+    padRatio?: number
+    zoomAxis?: 'y' | 'x' | 'none'
+    hardMin?: number
+  },
+) {
+  const mk = opts?.mk ?? metricKey.value
+  const unit = metricMeta[mk].unit
+  const clean = vals.filter((v) => Number.isFinite(v))
+  if (!clean.length) clean.push(1, 2)
+
+  let rawMin = Math.min(...clean)
+  let rawMax = Math.max(...clean)
+  const dataActualMin = rawMin
+  const forceBase = opts?.forceBaseline ?? !autoFocusAxis.value
+
+  if (forceBase) {
+    if (unit === '×') rawMin = Math.min(rawMin, 1.0)
+    else rawMin = Math.min(rawMin, 0)
+  }
+
+  let span = rawMax - rawMin
+  if (span < 1e-4) {
+    const delta = Math.max(unit === '×' ? 0.04 : 0.4, Math.abs(rawMax) * 0.06)
+    rawMin -= delta
+    rawMax += delta
+    span = rawMax - rawMin
+  }
+
+  const pad = span * (opts?.padRatio ?? 0.045)
+  const floorMin =
+    opts?.hardMin !== undefined
+      ? opts.hardMin
+      : unit === '×' && dataActualMin >= 0.94
+        ? 0.92
+        : 0
+  let lo = Math.max(floorMin, rawMin - pad)
+  let hi = Math.max(lo + (unit === '×' ? 0.04 : 0.2), rawMax + pad)
+
+  if (opts?.zoomAxis === 'y' && dataZoom.value) {
+    const bSpan = hi - lo
+    const zLo = lo + dataZoom.value.y0 * bSpan
+    const zHi = lo + dataZoom.value.y1 * bSpan
+    lo = zLo
+    hi = Math.max(zLo + 1e-4, zHi)
+  } else if (opts?.zoomAxis === 'x' && dataZoom.value) {
+    const bSpan = hi - lo
+    const zLo = lo + dataZoom.value.x0 * bSpan
+    const zHi = lo + dataZoom.value.x1 * bSpan
+    lo = zLo
+    hi = Math.max(zLo + 1e-4, zHi)
+  }
+
+  const target = opts?.targetTicks ?? 6
+  const rawStep = (hi - lo) / Math.max(2, target)
+  const mag = Math.pow(10, Math.floor(Math.log10(Math.max(1e-9, rawStep))))
+  const norm = rawStep / mag
+  const mult =
+    norm <= 1.15 ? 1 : norm <= 1.65 ? 1.5 : norm <= 2.2 ? 2 : norm <= 3.1 ? 2.5 : norm <= 6.2 ? 5 : 10
+  const step = mult * mag
+
+  let niceMin = Math.floor((lo + 1e-9) / step) * step
+  // 减速比指标在数据均 ≥ 0.98× 时，避免整数步长向下跳到 0.0× 浪费底部空间
+  if (unit === '×' && lo >= 0.92 && niceMin < 0.95 && 1.0 <= dataActualMin + 1e-6) {
+    niceMin = 1.0
+  }
+  if (opts?.hardMin !== undefined) {
+    niceMin = Math.max(opts.hardMin, niceMin)
+  }
+
+  const tickVals: number[] = []
+  let cur = niceMin
+  let guard = 0
+  while (cur < hi - 1e-9 && guard < 12) {
+    tickVals.push(Number(cur.toFixed(6)))
+    cur += step
+    guard++
+  }
+  const niceMax = Number(Math.max(cur, niceMin + step).toFixed(6))
+  tickVals.push(niceMax)
+
+  const denom = Math.max(1e-6, niceMax - niceMin)
+  const clampV = (v: number) => Math.min(niceMax, Math.max(niceMin, v))
+  const yOf = (v: number, padT: number, innerH: number) =>
+    padT + innerH - ((clampV(v) - niceMin) / denom) * innerH
+  const xOf = (v: number, padL: number, innerW: number) =>
+    padL + ((clampV(v) - niceMin) / denom) * innerW
+
+  return {
+    min: niceMin,
+    max: niceMax,
+    step,
+    ticks: tickVals.map((tv) => ({
+      val: tv,
+      label: fmtScaleTick(tv, step, mk),
+    })),
+    yOf,
+    xOf,
+  }
+}
+
+function computeCenteredSlots(count: number, padL: number, innerW: number, maxStep = 136, edgePad = 38): number[] {
+  if (count <= 0) return []
+  if (count === 1) return [padL + innerW / 2]
+  const usable = Math.max(60, innerW - edgePad * 2)
+  const span = Math.min(usable, (count - 1) * maxStep)
+  const start = padL + (innerW - span) / 2
+  return Array.from({ length: count }, (_, i) => start + (i / (count - 1)) * span)
+}
+
+function sliceByXZoom<T>(items: T[]): T[] {
+  if (!dataZoom.value || items.length < 3) return items
+  const { x0, x1 } = dataZoom.value
+  if (x0 <= 0.01 && x1 >= 0.99) return items
+  const i0 = Math.max(0, Math.min(items.length - 2, Math.floor(x0 * items.length)))
+  const i1 = Math.min(items.length, Math.max(i0 + 2, Math.ceil(x1 * items.length)))
+  return items.slice(i0, i1)
+}
+
+function buildMonotoneSmoothPath(coords: Array<{ cx: number; cy: number }>): string {
+  const n = coords.length
+  if (n === 0) return ''
+  if (n === 1) return `M${coords[0].cx.toFixed(1)},${coords[0].cy.toFixed(1)}`
+  if (n === 2) {
+    return `M${coords[0].cx.toFixed(1)},${coords[0].cy.toFixed(1)} L${coords[1].cx.toFixed(1)},${coords[1].cy.toFixed(1)}`
+  }
+  const dx: number[] = []
+  const dy: number[] = []
+  const m: number[] = []
+  for (let i = 0; i < n - 1; i++) {
+    const h = Math.max(1e-4, coords[i + 1].cx - coords[i].cx)
+    const d = coords[i + 1].cy - coords[i].cy
+    dx.push(h)
+    dy.push(d)
+    m.push(d / h)
+  }
+  const tg: number[] = [m[0]]
+  for (let i = 1; i < n - 1; i++) {
+    if (m[i - 1] * m[i] <= 0) {
+      tg.push(0)
+    } else {
+      const w1 = 2 * dx[i] + dx[i - 1]
+      const w2 = dx[i] + 2 * dx[i - 1]
+      tg.push((w1 + w2) / (w1 / m[i - 1] + w2 / m[i]))
+    }
+  }
+  tg.push(m[n - 2])
+
+  let dStr = `M${coords[0].cx.toFixed(1)},${coords[0].cy.toFixed(1)}`
+  for (let i = 0; i < n - 1; i++) {
+    const h = dx[i] / 3
+    const cp1x = coords[i].cx + h
+    const cp1y = coords[i].cy + tg[i] * h
+    const cp2x = coords[i + 1].cx - h
+    const cp2y = coords[i + 1].cy - tg[i + 1] * h
+    dStr += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${coords[i + 1].cx.toFixed(1)},${coords[i + 1].cy.toFixed(1)}`
+  }
+  return dStr
+}
+
+function resolveRightEndLabels<T extends { targetY: number }>(
+  items: T[],
+  topBound: number,
+  botBound: number,
+  minGap = 15,
+): Array<T & { labelY: number }> {
+  const sorted = items.map((it) => ({ ...it, labelY: Math.min(botBound, Math.max(topBound, it.targetY)) }))
+  sorted.sort((a, b) => a.labelY - b.labelY)
+  for (let pass = 0; pass < 4; pass++) {
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i].labelY - sorted[i - 1].labelY < minGap) {
+        const mid = (sorted[i].labelY + sorted[i - 1].labelY) / 2
+        sorted[i - 1].labelY = Math.max(topBound, mid - minGap / 2)
+        sorted[i].labelY = Math.min(botBound, sorted[i - 1].labelY + minGap)
+      }
+    }
+    for (let i = sorted.length - 2; i >= 0; i--) {
+      if (sorted[i + 1].labelY - sorted[i].labelY < minGap) {
+        sorted[i].labelY = Math.max(topBound, sorted[i + 1].labelY - minGap)
+      }
+    }
+  }
+  return sorted
+}
+
+const activeFocusSummary = computed(() => {
+  const list = effectiveRows.value
+  if (!list.length) {
+    return {
+      minFmt: '—',
+      maxFmt: '—',
+      roundsTotal: 0,
+      hasSubsetFocus: false,
+      hiddenCount: 0,
+    }
+  }
+  const vals = list.map((r) => metricValOf(r))
+  const lo = Math.min(...vals)
+  const hi = Math.max(...vals)
+  const roundsTotal = list.reduce((s, r) => s + Math.max(1, r.rounds_n || 1), 0)
+  const hiddenCount = hiddenSeriesKeys.value.length
+  return {
+    minFmt: fmtMetric(lo),
+    maxFmt: fmtMetric(hi),
+    roundsTotal,
+    hasSubsetFocus: hiddenCount > 0 || dataScope.value === 'custom' || zoomActive.value,
+    hiddenCount,
+  }
+})
+
+// ================================================================
+//  1. 簇状柱形图 + HWM 误差须线 (自适应聚焦 + 单程序/单原语智能转置)
 // ================================================================
 const groupedBarData = computed(() => {
   const data = effectiveRows.value
   if (!data.length) return null
-  const progs = Array.from(new Set(data.map((r) => r.program_name))).slice(0, 7)
-  const seriesKeys = Array.from(new Set(data.map((r) => dimValOf(r, groupDim.value)))).slice(0, 6)
 
-  const W = 720
-  const H = 265
-  const padL = 52
-  const padR = 18
+  const W = 880
+  const H = 344
+  const padL = 62
+  const padR = 24
   const padT = 26
-  const padB = 46
+  const padB = 54
   const innerW = W - padL - padR
   const innerH = H - padT - padB
 
-  let maxVal = 1.5
-  const clusters = progs.map((pn) => {
-    const bars = seriesKeys.map((sk, si) => {
-      const matched = data.filter((r) => r.program_name === pn && dimValOf(r, groupDim.value) === sk)
+  const rawProgs = Array.from(new Set(data.map((r) => r.program_name)))
+  const subDim: GroupDimKey = groupDim.value === 'program_name' ? 'dominant_channel' : groupDim.value
+  const rawSeriesKeys = Array.from(new Set(data.map((r) => dimValOf(r, subDim)))).slice(0, 7)
+
+  // 智能轴转置：若当前数据仅含 1 个被测程序而有多个原语/核数分组，将分组直接展开为横轴独立柱，避免挤成单簇
+  const pivotSingleProg = rawProgs.length === 1 && rawSeriesKeys.length >= 2
+  const catNames = sliceByXZoom(pivotSingleProg ? rawSeriesKeys : rawProgs.slice(0, 9))
+  const barKeys = pivotSingleProg ? [rawProgs[0]] : rawSeriesKeys
+
+  const scaleVals: number[] = []
+  const clusters = catNames.map((cat) => {
+    const bars = barKeys.map((bk, bi) => {
+      const matched = pivotSingleProg
+        ? data.filter((r) => dimValOf(r, subDim) === cat)
+        : data.filter((r) => r.program_name === cat && dimValOf(r, subDim) === bk)
       if (!matched.length) return null
       const meanV = matched.reduce((s, x) => s + metricValOf(x), 0) / matched.length
       const lowV = Math.min(...matched.map((x) => rowMetricRange(x).lo))
       const peakV = Math.max(...matched.map((x) => Math.max(metricValOf(x), rowMetricRange(x).hi)))
       const roundsSum = matched.reduce((s, x) => s + Math.max(1, x.rounds_n || 1), 0)
-      maxVal = Math.max(maxVal, peakV, meanV)
-      return { sk, color: PALETTE[si % PALETTE.length], meanV, lowV, peakV, count: matched.length, roundsSum }
+      scaleVals.push(meanV, peakV)
+      if (showRangeBand.value) scaleVals.push(lowV)
+      const colorKey = pivotSingleProg
+        ? cat
+        : groupDim.value === 'program_name' && barKeys.length === 1
+          ? cat.slice(0, 16)
+          : bk
+      return {
+        sk: pivotSingleProg ? cat : bk,
+        progForProbe: pivotSingleProg ? rawProgs[0] : cat,
+        color:
+          subDim === companionDimMode() || pivotSingleProg
+            ? seriesColorOf(colorKey, bi)
+            : PALETTE[bi % PALETTE.length],
+        meanV,
+        lowV,
+        peakV,
+        count: matched.length,
+        roundsSum,
+      }
     })
-    return { progName: pn, shortProg: pn.slice(0, 14), bars }
+    return {
+      progName: pivotSingleProg ? rawProgs[0] : cat,
+      shortProg: cat.length > 12 ? cat.slice(0, 11) + '…' : cat,
+      bars,
+    }
   })
 
-  const yMax = maxVal * 1.14
-  const yMin = yZeroBase.value ? 0 : metricMeta[metricKey.value].unit === '×' ? 0.8 : 0
-  const yOf = (v: number) => padT + innerH - ((Math.max(yMin, v) - yMin) / Math.max(0.1, yMax - yMin)) * innerH
+  // 柱状图下界保留轻微底座厚度，且在减速比 ≥1.0× 时不跌破 1.0× 避免退化回 0.0×
+  if (scaleVals.length && autoFocusAxis.value) {
+    const minBar = Math.min(...scaleVals)
+    const maxBar = Math.max(...scaleVals)
+    const padBase = Math.max(0.03, (maxBar - minBar) * 0.1)
+    const floorBase = metricMeta[metricKey.value].unit === '×' && minBar >= 1.0 ? 1.0 : 0
+    scaleVals.push(Math.max(floorBase, minBar - padBase))
+  }
+  const yScale = computeNiceScale(scaleVals, { zoomAxis: 'y', targetTicks: 6 })
+  const yOf = (v: number) => yScale.yOf(v, padT, innerH)
 
-  const groupW = innerW / Math.max(1, clusters.length)
-  const barSlotW = Math.min(22, (groupW * 0.78) / Math.max(1, seriesKeys.length))
+  const centers = computeCenteredSlots(clusters.length, padL, innerW, 148, 56)
+  const effSlotSpan =
+    clusters.length >= 2 ? centers[1] - centers[0] : Math.min(220, innerW * 0.5)
 
   const positioned = clusters.map((cl, ci) => {
-    const gx = padL + ci * groupW + (groupW - barSlotW * seriesKeys.length) / 2
+    const nonNullCnt = Math.max(1, cl.bars.filter(Boolean).length)
+    const useCompactNonNull = barKeys.length > 1 && nonNullCnt < barKeys.length
+    const activeBars = useCompactNonNull ? cl.bars.filter((x): x is NonNullable<typeof x> => Boolean(x)) : cl.bars
+    const slotCount = Math.max(1, activeBars.length)
+    const barSlotW = Math.min(34, Math.max(8, (effSlotSpan * 0.76) / slotCount))
+    const gx = centers[ci] - (barSlotW * slotCount) / 2
     return {
       ...cl,
-      labelX: padL + ci * groupW + groupW / 2,
-      rects: cl.bars.map((b, bi) => {
+      labelX: centers[ci],
+      rects: activeBars.map((b, bi) => {
         if (!b) return null
         const x = gx + bi * barSlotW
         const y = yOf(b.meanV)
@@ -792,9 +1100,9 @@ const groupedBarData = computed(() => {
         return {
           ...b,
           x,
-          w: Math.max(3, barSlotW - 2),
+          w: Math.max(5, barSlotW - (slotCount > 1 ? 3 : 0)),
           y,
-          h: Math.max(1, padT + innerH - y),
+          h: Math.max(2, padT + innerH - y),
           yLow,
           yPeak,
         }
@@ -802,11 +1110,7 @@ const groupedBarData = computed(() => {
     }
   })
 
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => {
-    const v = yMin + r * (yMax - yMin)
-    return { y: yOf(v), label: fmtMetric(v) }
-  })
-
+  const legendKeys = pivotSingleProg ? rawSeriesKeys : barKeys
   return {
     W,
     H,
@@ -816,44 +1120,77 @@ const groupedBarData = computed(() => {
     padB,
     innerW,
     innerH,
-    seriesLegend: seriesKeys.map((sk, i) => ({ label: sk, color: PALETTE[i % PALETTE.length] })),
+    pivotSingleProg,
+    singleProgTitle: pivotSingleProg ? rawProgs[0] : '',
+    seriesLegend: legendKeys.map((sk, i) => ({
+      label: sk,
+      color: subDim === companionDimMode() || pivotSingleProg ? seriesColorOf(sk, i) : PALETTE[i % PALETTE.length],
+    })),
     positioned,
-    yTicks,
+    yTicks: yScale.ticks.map((t) => ({ y: yOf(t.val), label: t.label })),
     meanY: yOf(globalMeanValue.value),
     meanLabel: fmtMetric(globalMeanValue.value),
   }
 })
 
 // ================================================================
-//  2. 多序列参数梯度响应折线图 (Multi-Series Scaling Line Chart)
+//  2. 自适应数据聚焦折线图 (Auto-Focus Multi-Series & Per-Run Profile)
 // ================================================================
 const scalingLineData = computed(() => {
   const data = effectiveRows.value
   if (!data.length) return null
 
-  const W = 720
-  const H = 268
-  const padL = 54
-  const padR = 22
+  const W = 880
+  const H = 352
+  const padL = 62
   const padT = 26
-  const padB = 46
-  const innerW = W - padL - padR
-  const innerH = H - padT - padB
+  const activeGroups = Array.from(new Set(data.map((r) => dimValOf(r, groupDim.value))))
 
-  // 模式 0: 按当前所选实验数据逐条绘制多指标折线图 + 多轮波动区间带 [Min, HWM] & 95%CI
-  if (lineXMode.value === 'selected_items') {
-    const items = data.slice(0, 18)
-    const xLabels = items.map(
-      (r, idx) => `#${idx + 1} ${r.program_name.slice(0, 4)} (${Math.max(1, r.rounds_n || 1)}轮)`,
-    )
+  const useFocusedItemMode =
+    lineXMode.value === 'selected_items' ||
+    (lineXMode.value === 'auto' &&
+      (dataScope.value === 'custom' || data.length <= 16 || activeGroups.length <= 1))
+
+  // 模式 A：单点聚焦剖析（自定义选入数据 / 单一图层聚焦 / ≤16条精简子集 / 显式逐条对比）
+  if (useFocusedItemMode) {
+    const padR = 28
+    const padB = 62
+    const innerW = W - padL - padR
+    const innerH = H - padT - padB
+
+    const orderedBase =
+      dataScope.value === 'custom'
+        ? data.slice(0, 28)
+        : [...data].sort((a, b) => metricValOf(b) - metricValOf(a)).slice(0, 22)
+    const items = sliceByXZoom(orderedBase)
     const unit = metricMeta[metricKey.value].unit
+    const slots = computeCenteredSlots(items.length, padL, innerW, 128, 44)
+    const xOf = (xi: number) => slots[Math.min(slots.length - 1, Math.max(0, xi))] ?? padL + innerW / 2
+
+    const shortRunSub = (r: DataLedgerRow) => {
+      const prim = channelShort[r.dominant_channel] || r.dominant_channel
+      const p = extractRowParams(r)
+      const wsTxt = p.perCoreWsKb >= 1024 ? `${(p.perCoreWsKb / 1024).toFixed(p.perCoreWsKb % 1024 === 0 ? 0 : 1)}M` : `${p.perCoreWsKb}K`
+      if (groupDim.value === 'dominant_channel' && activeGroups.length === 1) {
+        return `${r.active_cores}C·${wsTxt} (×${Math.max(1, r.rounds_n || 1)})`
+      }
+      return `${prim.replace(/原语$/, '')}·${r.active_cores}C`
+    }
+
     let rawLines: Array<{
       progName: string
       shortName: string
       color: string
       shapeIdx: number
       dashed?: boolean
-      pts: Array<{ xi: number; uid: string; xLabel: string; val: number; fullTip: string }>
+      pts: Array<{
+        xi: number
+        uid: string
+        xLabel: string
+        val: number
+        dotColor: string
+        fullTip: string
+      }>
     }> = []
 
     if (unit === 'ms') {
@@ -861,40 +1198,26 @@ const scalingLineData = computed(() => {
         {
           progName: '最坏单轮 HWM (ms)',
           shortName: 'HWM 上界',
-          color: '#8c3f39',
+          color: '#dc2626',
           shapeIdx: 3,
           pts: items.map((r, i) => {
             const st = rowRepStats(r)
+            const gk = dimValOf(r, groupDim.value)
             return {
               xi: i,
               uid: r.uid,
               xLabel: `${r.program_name} · ${r.config_label}`,
               val: r.hwm_ms,
-              fullTip: `#${i + 1} ${r.program_name} · ${r.config_label} (n=${st.n}轮): 区间 [${st.minMs.toFixed(2)}, ${r.hwm_ms.toFixed(2)}]ms · Mean=${r.mean_ms.toFixed(2)}±${st.ciHalfMs.toFixed(2)}ms`,
-            }
-          }),
-        },
-        {
-          progName: 'P95 分位 (ms)',
-          shortName: 'P95 分位',
-          color: '#b07d3b',
-          shapeIdx: 2,
-          pts: items.map((r, i) => {
-            const st = rowRepStats(r)
-            return {
-              xi: i,
-              uid: r.uid,
-              xLabel: `${r.program_name} · ${r.config_label}`,
-              val: r.p95_ms,
-              fullTip: `#${i + 1} ${r.program_name} (n=${st.n}轮): P95=${r.p95_ms.toFixed(2)}ms · 区间 [${st.minMs.toFixed(2)}, ${r.hwm_ms.toFixed(2)}]ms`,
+              dotColor: seriesColorOf(gk, i),
+              fullTip: `#${i + 1} ${r.program_name} · ${r.config_label} (n=${st.n}轮): [${st.minMs.toFixed(2)}, ${r.hwm_ms.toFixed(2)}]ms · Mean=${r.mean_ms.toFixed(2)}±${st.ciHalfMs.toFixed(2)}ms`,
             }
           }),
         },
         {
           progName: '并发均值 Mean (ms)',
           shortName: 'Mean 均值',
-          color: '#2b4c7e',
-          shapeIdx: 1,
+          color: '#2563eb',
+          shapeIdx: 0,
           pts: items.map((r, i) => {
             const st = rowRepStats(r)
             return {
@@ -902,37 +1225,23 @@ const scalingLineData = computed(() => {
               uid: r.uid,
               xLabel: `${r.program_name} · ${r.config_label}`,
               val: r.mean_ms,
+              dotColor: '#2563eb',
               fullTip: `#${i + 1} ${r.program_name} (n=${st.n}轮): Mean=${r.mean_ms.toFixed(2)}ms · 95%CI [${st.ciLoMs.toFixed(2)}, ${st.ciHiMs.toFixed(2)}]ms`,
-            }
-          }),
-        },
-        {
-          progName: '并发最快 Min (ms)',
-          shortName: 'Min 下界',
-          color: '#4a738c',
-          shapeIdx: 0,
-          dashed: true,
-          pts: items.map((r, i) => {
-            const st = rowRepStats(r)
-            return {
-              xi: i,
-              uid: r.uid,
-              xLabel: `${r.program_name} · ${r.config_label}`,
-              val: st.minMs,
-              fullTip: `#${i + 1} ${r.program_name} (n=${st.n}轮): Min=${st.minMs.toFixed(2)}ms · HWM=${r.hwm_ms.toFixed(2)}ms`,
             }
           }),
         },
         {
           progName: '单核基线 Solo (ms)',
           shortName: 'Solo 基线',
-          color: '#3d6b66',
-          shapeIdx: 0,
+          color: '#1f6f54',
+          shapeIdx: 1,
+          dashed: true,
           pts: items.map((r, i) => ({
             xi: i,
             uid: r.uid,
             xLabel: `${r.program_name} · ${r.config_label}`,
             val: r.solo_ms,
+            dotColor: '#1f6f54',
             fullTip: `#${i + 1} ${r.program_name}: Solo=${r.solo_ms.toFixed(2)}ms`,
           })),
         },
@@ -942,55 +1251,25 @@ const scalingLineData = computed(() => {
         {
           progName: '单轮最坏 HWM×',
           shortName: 'HWM× 上界',
-          color: '#8c3f39',
-          shapeIdx: 3,
+          color: '#dc2626',
+          shapeIdx: 0,
           pts: items.map((r, i) => {
             const st = rowRepStats(r)
+            const gk = dimValOf(r, groupDim.value)
             return {
               xi: i,
               uid: r.uid,
               xLabel: `${r.program_name} · ${r.config_label}`,
               val: r.hwm_if,
+              dotColor: seriesColorOf(gk, i),
               fullTip: `#${i + 1} ${r.program_name} · ${r.config_label} (n=${st.n}轮): 区间 [${st.minIf.toFixed(2)}×, ${r.hwm_if.toFixed(2)}×] · 95%CI [${st.ciLoIf.toFixed(2)}×, ${st.ciHiIf.toFixed(2)}×]`,
-            }
-          }),
-        },
-        {
-          progName: 'P95 分位×',
-          shortName: 'P95×',
-          color: '#b07d3b',
-          shapeIdx: 2,
-          pts: items.map((r, i) => {
-            const st = rowRepStats(r)
-            return {
-              xi: i,
-              uid: r.uid,
-              xLabel: `${r.program_name} · ${r.config_label}`,
-              val: r.p95_if,
-              fullTip: `#${i + 1} ${r.program_name} (n=${st.n}轮): P95=${r.p95_if.toFixed(2)}× · 区间 [${st.minIf.toFixed(2)}×, ${r.hwm_if.toFixed(2)}×]`,
             }
           }),
         },
         {
           progName: '平均减速 Mean×',
           shortName: 'Mean× 均值',
-          color: '#2b4c7e',
-          shapeIdx: 0,
-          pts: items.map((r, i) => {
-            const st = rowRepStats(r)
-            return {
-              xi: i,
-              uid: r.uid,
-              xLabel: `${r.program_name} · ${r.config_label}`,
-              val: r.if_trim,
-              fullTip: `#${i + 1} ${r.program_name} (n=${st.n}轮): Mean=${r.if_trim.toFixed(2)}× · 95%CI [${st.ciLoIf.toFixed(2)}×, ${st.ciHiIf.toFixed(2)}×]`,
-            }
-          }),
-        },
-        {
-          progName: '并发最快 Min×',
-          shortName: 'Min× 下界',
-          color: '#4a738c',
+          color: '#2563eb',
           shapeIdx: 1,
           dashed: true,
           pts: items.map((r, i) => {
@@ -999,8 +1278,9 @@ const scalingLineData = computed(() => {
               xi: i,
               uid: r.uid,
               xLabel: `${r.program_name} · ${r.config_label}`,
-              val: st.minIf,
-              fullTip: `#${i + 1} ${r.program_name} (n=${st.n}轮): 最快单轮=${st.minIf.toFixed(2)}× · 最慢=${r.hwm_if.toFixed(2)}×`,
+              val: r.if_trim,
+              dotColor: '#2563eb',
+              fullTip: `#${i + 1} ${r.program_name} (n=${st.n}轮): Mean=${r.if_trim.toFixed(2)}× · P95=${r.p95_if.toFixed(2)}×`,
             }
           }),
         },
@@ -1010,43 +1290,49 @@ const scalingLineData = computed(() => {
         {
           progName: metricMeta[metricKey.value].label,
           shortName: metricMeta[metricKey.value].short,
-          color: '#2b4c7e',
+          color: '#1f6f54',
           shapeIdx: 0,
           pts: items.map((r, i) => ({
             xi: i,
             uid: r.uid,
             xLabel: `${r.program_name} · ${r.config_label}`,
             val: metricValOf(r),
+            dotColor: seriesColorOf(dimValOf(r, groupDim.value), i),
             fullTip: `#${i + 1} ${r.program_name} (n=${Math.max(1, r.rounds_n || 1)}轮): ${fmtMetric(metricValOf(r))}`,
           })),
         },
       ]
     }
 
-    const allVals = rawLines.flatMap((s) => s.pts.map((p) => p.val))
-    const loY = yZeroBase.value ? 0 : unit === '×' ? Math.min(0.95, Math.min(...allVals) * 0.92) : Math.max(0, Math.min(...allVals) * 0.88)
-    const hiY = Math.max(loY + 0.35, Math.max(...allVals) * 1.12)
-    const xOf = (xi: number) =>
-      xLabels.length <= 1 ? padL + innerW / 2 : padL + 22 + (xi / (xLabels.length - 1)) * (innerW - 44)
-    const yOf = (v: number) => padT + innerH - ((v - loY) / (hiY - loY)) * innerH
+    const scalePool: number[] = rawLines.flatMap((s) => s.pts.map((p) => p.val))
+    if (showRangeBand.value && (unit === 'ms' || unit === '×')) {
+      for (const r of items) {
+        const rng = rowMetricRange(r)
+        scalePool.push(rng.lo, rng.hi)
+      }
+    }
+    const yScale = computeNiceScale(scalePool, { zoomAxis: 'y', targetTicks: 5 })
+    const yOf = (v: number) => yScale.yOf(v, padT, innerH)
 
-    const mappedSeries = rawLines.map((s) => {
-      const coords = s.pts.map((p) => ({
+    const labelStep = items.length <= 10 ? 1 : items.length <= 16 ? 2 : 3
+    const mappedSeries = rawLines.map((s, si) => {
+      const coords = s.pts.map((p, pi) => ({
         ...p,
         cx: xOf(p.xi),
         cy: yOf(p.val),
         yLow: undefined as number | undefined,
         yHigh: undefined as number | undefined,
+        showLbl: si === 0 && (pi % labelStep === 0 || pi === s.pts.length - 1),
       }))
-      const path = coords.map((c, i) => `${i === 0 ? 'M' : 'L'}${c.cx.toFixed(1)},${c.cy.toFixed(1)}`).join(' ')
-      return { ...s, coords, path }
+      const path = buildMonotoneSmoothPath(coords)
+      return { ...s, coords, path, endLabel: null as null | { text: string; labelY: number; targetY: number; x: number } }
     })
 
-    // 每个实验点的多轮 [Min, HWM] 波动包络带 + 95%CI 误差框 + 真实逐轮散点
     const intervalBars = items.map((r, i) => {
       const rng = rowMetricRange(r)
       const st = rowRepStats(r)
       const cx = xOf(i)
+      const color = seriesColorOf(dimValOf(r, groupDim.value), i)
       const rawDots =
         r.has_raw_rounds && r.round_samples?.length
           ? r.round_samples.map((rs, ri) => {
@@ -1058,6 +1344,7 @@ const scalingLineData = computed(() => {
       return {
         uid: r.uid,
         cx,
+        color,
         roundsN: st.n,
         yLow: yOf(rng.lo),
         yHigh: yOf(rng.hi),
@@ -1075,16 +1362,18 @@ const scalingLineData = computed(() => {
           ].join(' ')
         : ''
 
-    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => {
-      const v = loY + r * (hiY - loY)
-      return { y: yOf(v), label: fmtMetric(v) }
+    const tickDecim = items.length <= 12 ? 1 : items.length <= 18 ? 2 : 3
+    const xTicks = items.map((r, idx) => {
+      const showTxt = idx % tickDecim === 0 || idx === items.length - 1
+      const pShort = r.program_name.length > 7 ? r.program_name.slice(0, 6) + '…' : r.program_name
+      return {
+        x: xOf(idx),
+        label: showTxt ? pShort : '',
+        subLabel: showTxt ? shortRunSub(r) : '',
+        fullLabel: `#${idx + 1} ${r.program_name} · ${r.config_label}`,
+        idx,
+      }
     })
-    const xTicks = xLabels.map((lbl, idx) => ({
-      x: xOf(idx),
-      label: items.length > 10 ? `#${idx + 1}×${Math.max(1, items[idx].rounds_n || 1)}` : lbl,
-      fullLabel: `#${idx + 1} ${items[idx].program_name} · ${items[idx].config_label}`,
-      idx,
-    }))
 
     let crosshair: null | {
       cx: number
@@ -1126,19 +1415,19 @@ const scalingLineData = computed(() => {
           if (Math.abs(p.cy - vy) < Math.abs(best.cy - vy)) best = p
         }
         const points = rawPts.map((p) => ({ ...p, isPrimary: p.id === best.id }))
-        const boxW = 204
-        const boxH = 22 + points.length * 13.5
-        const boxX = bestTick.x + 10 + boxW > W - padR ? Math.max(padL + 4, bestTick.x - boxW - 10) : bestTick.x + 10
+        const boxW = 216
+        const boxH = 24 + points.length * 14
+        const boxX = bestTick.x + 12 + boxW > W - padR ? Math.max(padL + 4, bestTick.x - boxW - 12) : bestTick.x + 12
         const boxY = Math.min(padT + innerH - boxH - 3, Math.max(padT + 3, best.cy - boxH / 2))
         crosshair = {
           cx: bestTick.x,
           cy: best.cy,
           color: best.color,
-          xHeader: `#${bestTick.idx + 1} ${hitRow.program_name.slice(0, 9)} (n=${hitSt.n}轮)`,
+          xHeader: `${hitRow.program_name.slice(0, 11)} · ×${hitSt.n}轮`,
           xShort: `#${bestTick.idx + 1}·${hitSt.n}轮`,
           yShort: best.yFmt,
-          xPillX: Math.min(W - padR - 72, Math.max(padL, bestTick.x - 36)),
-          yPillY: Math.min(padT + innerH - 14, Math.max(padT, best.cy - 7)),
+          xPillX: Math.min(W - padR - 74, Math.max(padL, bestTick.x - 37)),
+          yPillY: Math.min(padT + innerH - 15, Math.max(padT, best.cy - 7.5)),
           boxX,
           boxY,
           boxW,
@@ -1157,67 +1446,130 @@ const scalingLineData = computed(() => {
       padB,
       innerW,
       innerH,
+      isFocusedItems: true,
+      modeHint:
+        dataScope.value === 'custom'
+          ? `自定义聚焦 (${items.length}组)`
+          : isolatedSeriesKey.value
+            ? `单图层展开 (${isolatedSeriesKey.value} · ${items.length}组)`
+            : `逐条实验聚焦 (${items.length}组)`,
       mappedSeries,
       rangeBandPolygon,
       intervalBars,
       xTicks,
-      yTicks,
+      yTicks: yScale.ticks.map((t) => ({ y: yOf(t.val), label: t.label })),
       meanY: yOf(globalMeanValue.value),
       meanLabel: fmtMetric(globalMeanValue.value),
       crosshair,
     }
   }
 
-  const seriesKeys = Array.from(new Set(data.map((r) => dimValOf(r, groupDim.value)))).slice(0, 8)
+  // 模式 B：多序列对比折线（自适应分位包络 P0→Peak 或显式参数梯度横轴，与左侧图层颜色 1:1 严格对应）
+  const padR = 148
+  const padB = 46
+  const innerW = W - padL - padR
+  const innerH = H - padT - padB
 
-  let xBuckets: Array<{ key: string | number; label: string }> = []
-  if (lineXMode.value === 'active_cores') {
+  const orderedSeriesKeys = companionSeriesRows.value
+    .filter((s) => s.visible && activeGroups.includes(s.key))
+    .map((s) => s.key)
+    .slice(0, 8)
+  const seriesKeys = orderedSeriesKeys.length ? orderedSeriesKeys : activeGroups.slice(0, 8)
+
+  const effXMode: Exclude<LineXAxisKey, 'selected_items'> =
+    lineXMode.value === 'auto' || lineXMode.value === 'selected_items' ? 'auto' : lineXMode.value
+
+  let xBuckets: Array<{ key: string | number; label: string; q?: number }> = []
+  if (effXMode === 'auto') {
+    xBuckets = [
+      { key: 'q0', label: '最快 Min', q: 0 },
+      { key: 'q25', label: 'P25 下四分位', q: 0.25 },
+      { key: 'q50', label: 'P50 中位数', q: 0.5 },
+      { key: 'q75', label: 'P75 上四分位', q: 0.75 },
+      { key: 'q90', label: 'P90 高分位', q: 0.9 },
+      { key: 'q100', label: '最坏 Peak', q: 1.0 },
+    ]
+  } else if (effXMode === 'active_cores') {
     const cores = Array.from(new Set(data.map((r) => r.active_cores))).sort((a, b) => a - b)
     xBuckets = cores.map((c) => ({ key: c, label: `${c}C (${c}核)` }))
-  } else if (lineXMode.value === 'per_core_ws_kb') {
+  } else if (effXMode === 'per_core_ws_kb') {
     const wss = Array.from(new Set(data.map((r) => extractRowParams(r).perCoreWsKb)))
       .sort((a, b) => a - b)
       .slice(0, 9)
-    xBuckets = wss.map((w) => ({ key: w, label: `${w}KiB` }))
-  } else if (lineXMode.value === 'stride_bytes') {
+    xBuckets = wss.map((w) => ({ key: w, label: w >= 1024 ? `${(w / 1024).toFixed(w % 1024 === 0 ? 0 : 1)}MiB` : `${w}KiB` }))
+  } else if (effXMode === 'stride_bytes') {
     const sts = Array.from(new Set(data.map((r) => extractRowParams(r).strideBytes)))
       .sort((a, b) => a - b)
       .slice(0, 9)
     xBuckets = sts.map((st) => ({ key: st, label: st >= 1024 ? `${st / 1024}KiB` : `${st}B` }))
-  } else if (lineXMode.value === 'duty_pct') {
+  } else if (effXMode === 'duty_pct') {
     const dts = Array.from(new Set(data.map((r) => extractRowParams(r).dutyPct))).sort((a, b) => a - b)
     xBuckets = dts.map((d) => ({ key: d, label: `${d}%` }))
-  } else if (lineXMode.value === 'access_mode') {
+  } else if (effXMode === 'access_mode') {
     const order = ['read', 'write', 'read_write', 'random']
     const present = Array.from(new Set(data.map((r) => extractRowParams(r).accessMode)))
     present.sort((a, b) => (order.indexOf(a) === -1 ? 99 : order.indexOf(a)) - (order.indexOf(b) === -1 ? 99 : order.indexOf(b)))
     xBuckets = present.map((m) => ({ key: m, label: m === 'read_write' ? 'RMW' : m.toUpperCase() }))
-  } else if (lineXMode.value === 'total_ws_kb') {
+  } else if (effXMode === 'total_ws_kb') {
     const wss = Array.from(new Set(data.map((r) => r.total_ws_kb))).sort((a, b) => a - b).slice(0, 8)
-    xBuckets = wss.map((w) => ({ key: w, label: `${w}KiB` }))
+    xBuckets = wss.map((w) => ({ key: w, label: w >= 1024 ? `${(w / 1024).toFixed(w % 1024 === 0 ? 0 : 1)}MiB` : `${w}KiB` }))
   } else {
-    xBuckets = ['P1(最轻)', 'P2', 'P3', 'P4', 'P5', 'P6(最重)'].map((l, i) => ({ key: i, label: l }))
+    xBuckets = ['Rank 1(轻)', 'Rank 2', 'Rank 3', 'Rank 4', 'Rank 5', 'Rank 6(重)'].map((l, i) => ({ key: i, label: l }))
   }
-  let xLabels = xBuckets.map((b) => b.label)
 
-  let minY = Infinity
-  let maxY = -Infinity
+  xBuckets = sliceByXZoom(xBuckets)
+  const xLabels = xBuckets.map((b) => b.label)
 
   const matchBucket = (r: DataLedgerRow, key: string | number): boolean => {
     const ep = extractRowParams(r)
-    if (lineXMode.value === 'active_cores') return r.active_cores === key
-    if (lineXMode.value === 'per_core_ws_kb') return ep.perCoreWsKb === key
-    if (lineXMode.value === 'stride_bytes') return ep.strideBytes === key
-    if (lineXMode.value === 'duty_pct') return ep.dutyPct === key
-    if (lineXMode.value === 'access_mode') return ep.accessMode === key
-    if (lineXMode.value === 'total_ws_kb') return r.total_ws_kb === key
+    if (effXMode === 'active_cores') return r.active_cores === key
+    if (effXMode === 'per_core_ws_kb') return ep.perCoreWsKb === key
+    if (effXMode === 'stride_bytes') return ep.strideBytes === key
+    if (effXMode === 'duty_pct') return ep.dutyPct === key
+    if (effXMode === 'access_mode') return ep.accessMode === key
+    if (effXMode === 'total_ws_kb') return r.total_ws_kb === key
     return false
   }
 
+  const scaleVals: number[] = []
   const series = seriesKeys.map((pn, pi) => {
     const pRows = data.filter((r) => dimValOf(r, groupDim.value) === pn)
-    const pts: Array<{ xi: number; uid?: string; xLabel: string; val: number; loV: number; hiV: number; fullTip: string }> = []
-    if (lineXMode.value !== 'rank') {
+    const color = seriesColorOf(pn, pi)
+    const pts: Array<{
+      xi: number
+      uid?: string
+      xLabel: string
+      val: number
+      loV: number
+      hiV: number
+      dotColor: string
+      fullTip: string
+    }> = []
+
+    if (effXMode === 'auto') {
+      const sortedRows = [...pRows].sort((a, b) => metricValOf(a) - metricValOf(b))
+      const sortedVals = sortedRows.map((r) => metricValOf(r))
+      if (sortedVals.length) {
+        const rSum = sortedRows.reduce((s, x) => s + Math.max(1, x.rounds_n || 1), 0)
+        xBuckets.forEach((bk, bi) => {
+          const q = bk.q ?? bi / Math.max(1, xBuckets.length - 1)
+          const v = quantile(sortedVals, q)
+          const nearIdx = Math.min(sortedRows.length - 1, Math.round(q * (sortedRows.length - 1)))
+          const nearRow = sortedRows[nearIdx]
+          const rng = rowMetricRange(nearRow)
+          pts.push({
+            xi: bi,
+            uid: nearRow.uid,
+            xLabel: bk.label,
+            val: v,
+            loV: rng.lo,
+            hiV: rng.hi,
+            dotColor: color,
+            fullTip: `[${pn}] ${bk.label}: ${fmtMetric(v)} (该组 N=${pRows.length}条/${rSum}轮 · 代表项: ${nearRow.program_name})`,
+          })
+        })
+      }
+    } else if (effXMode !== 'rank') {
       xBuckets.forEach((bk, bi) => {
         const sub = pRows.filter((r) => matchBucket(r, bk.key))
         if (sub.length) {
@@ -1232,74 +1584,92 @@ const scalingLineData = computed(() => {
             val: v,
             loV,
             hiV,
+            dotColor: color,
             fullTip: `${pn} @ ${bk.label} (${sub.length}组/共${rSum}轮): Mean=${fmtMetric(v)} · 区间 [${fmtMetric(loV)}, ${fmtMetric(hiV)}]`,
           })
         }
       })
     } else {
       const sorted = [...pRows].sort((a, b) => metricValOf(a) - metricValOf(b))
-      const k = Math.min(6, sorted.length)
-      xLabels = Array.from({ length: k }, (_, i) => `Rank #${i + 1}`)
-      for (let i = 0; i < k; i++) {
-        const idx = Math.min(sorted.length - 1, Math.round((i / Math.max(1, k - 1)) * (sorted.length - 1)))
+      xBuckets.forEach((bk, i) => {
+        if (!sorted.length) return
+        const idx = Math.min(sorted.length - 1, Math.round((i / Math.max(1, xBuckets.length - 1)) * (sorted.length - 1)))
         const r = sorted[idx]
         const rng = rowMetricRange(r)
         pts.push({
           xi: i,
           uid: r.uid,
-          xLabel: `Rank #${i + 1}`,
+          xLabel: bk.label,
           val: metricValOf(r),
           loV: rng.lo,
           hiV: rng.hi,
-          fullTip: `${pn} Rank#${i + 1} (n=${Math.max(1, r.rounds_n || 1)}轮): ${fmtMetric(metricValOf(r))} · 区间 [${fmtMetric(rng.lo)}, ${fmtMetric(rng.hi)}]`,
+          dotColor: color,
+          fullTip: `${pn} ${bk.label} (n=${Math.max(1, r.rounds_n || 1)}轮): ${fmtMetric(metricValOf(r))} · 区间 [${fmtMetric(rng.lo)}, ${fmtMetric(rng.hi)}]`,
         })
-      }
+      })
     }
+
     pts.forEach((p) => {
-      minY = Math.min(minY, p.loV, p.val)
-      maxY = Math.max(maxY, p.hiV, p.val)
+      scaleVals.push(p.val)
+      if (effXMode !== 'auto' && showRangeBand.value) {
+        scaleVals.push(p.loV, p.hiV)
+      }
     })
     return {
       progName: pn,
       shortName: pn.slice(0, 16),
-      color: PALETTE[pi % PALETTE.length],
+      color,
       shapeIdx: pi % 4,
       dashed: false,
       pts,
     }
-  })
+  }).filter((s) => s.pts.length > 0)
 
-  if (!isFinite(minY)) {
-    minY = 1
-    maxY = 2
-  }
-  const loY = yZeroBase.value ? 0 : Math.max(0, minY * 0.9)
-  const hiY = Math.max(loY + 0.3, maxY * 1.1)
+  const yScale = computeNiceScale(scaleVals, { zoomAxis: 'y', targetTicks: 5 })
+  const slots = computeCenteredSlots(xLabels.length, padL, innerW, 160, 26)
+  const xOf = (xi: number) => slots[Math.min(slots.length - 1, Math.max(0, xi))] ?? padL + innerW / 2
+  const yOf = (v: number) => yScale.yOf(v, padT, innerH)
 
-  const xOf = (xi: number) =>
-    xLabels.length <= 1
-      ? padL + innerW / 2
-      : padL + 24 + (xi / (xLabels.length - 1)) * (innerW - 48)
-  const yOf = (v: number) => padT + innerH - ((v - loY) / (hiY - loY)) * innerH
-
-  const mappedSeries = series.map((s) => {
-    const coords = s.pts.map((p) => ({
+  const rawMapped = series.map((s) => {
+    const coords = s.pts.map((p, pi) => ({
       ...p,
       cx: xOf(p.xi),
       cy: yOf(p.val),
-      yLow: yOf(p.loV) as number | undefined,
-      yHigh: yOf(p.hiV) as number | undefined,
+      yLow: effXMode === 'auto' ? undefined : (yOf(p.loV) as number | undefined),
+      yHigh: effXMode === 'auto' ? undefined : (yOf(p.hiV) as number | undefined),
+      showLbl: pi === s.pts.length - 1 && focusedSeriesKey.value === s.shortName,
     }))
-    const path = coords.map((c, i) => `${i === 0 ? 'M' : 'L'}${c.cx.toFixed(1)},${c.cy.toFixed(1)}`).join(' ')
-    return { ...s, coords, path }
+    const path = buildMonotoneSmoothPath(coords)
+    const last = coords[coords.length - 1]
+    return {
+      ...s,
+      coords,
+      path,
+      lastPt: last,
+    }
   })
 
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => {
-    const v = loY + r * (hiY - loY)
-    return { y: yOf(v), label: fmtMetric(v) }
-  })
+  const endCallouts = resolveRightEndLabels(
+    rawMapped
+      .filter((s) => Boolean(s.lastPt))
+      .map((s) => ({
+        key: s.progName,
+        targetY: s.lastPt.cy,
+        text: `${s.shortName.slice(0, 7)} ${fmtMetric(s.lastPt.val)}`,
+        x: s.lastPt.cx + 9,
+      })),
+    padT + 8,
+    padT + innerH - 4,
+    16,
+  )
+  const endMap = new Map(endCallouts.map((c) => [c.key, c]))
 
-  const xTicks = xLabels.map((lbl, idx) => ({ x: xOf(idx), label: lbl, idx }))
+  const mappedSeries = rawMapped.map((s) => ({
+    ...s,
+    endLabel: endMap.get(s.progName) || null,
+  }))
+
+  const xTicks = xLabels.map((lbl, idx) => ({ x: xOf(idx), label: lbl, subLabel: '', idx }))
 
   let crosshair: null | {
     cx: number
@@ -1319,13 +1689,13 @@ const scalingLineData = computed(() => {
 
   if (mcgHover.value?.chart === 'scaling_line' && xTicks.length > 0) {
     const { vx, vy } = mcgHover.value
-    if (vx >= padL && vx <= W - padR) {
+    if (vx >= padL && vx <= W - padR + 20) {
       let bestTick = xTicks[0]
       for (const tk of xTicks) {
         if (Math.abs(vx - tk.x) < Math.abs(vx - bestTick.x)) bestTick = tk
       }
       const rawPts: Array<{ id: string; label: string; yFmt: string; cy: number; color: string }> = []
-      for (const s of mappedSeries.slice(0, 5)) {
+      for (const s of mappedSeries.slice(0, 7)) {
         const hit = s.coords.find((c) => c.xi === bestTick.idx)
         if (hit) {
           rawPts.push({
@@ -1343,19 +1713,19 @@ const scalingLineData = computed(() => {
           if (Math.abs(p.cy - vy) < Math.abs(best.cy - vy)) best = p
         }
         const points = rawPts.map((p) => ({ ...p, isPrimary: p.id === best.id }))
-        const boxW = 172
-        const boxH = 22 + points.length * 13.5
-        const boxX = bestTick.x + 10 + boxW > W - padR ? Math.max(padL + 4, bestTick.x - boxW - 10) : bestTick.x + 10
+        const boxW = 186
+        const boxH = 24 + points.length * 14
+        const boxX = bestTick.x + 12 + boxW > W - padR ? Math.max(padL + 4, bestTick.x - boxW - 12) : bestTick.x + 12
         const boxY = Math.min(padT + innerH - boxH - 3, Math.max(padT + 3, best.cy - boxH / 2))
         crosshair = {
           cx: bestTick.x,
           cy: best.cy,
           color: best.color,
-          xHeader: `X = ${bestTick.label}`,
+          xHeader: `${bestTick.label}`,
           xShort: bestTick.label.slice(0, 9),
           yShort: best.yFmt,
-          xPillX: Math.min(W - padR - 72, Math.max(padL, bestTick.x - 36)),
-          yPillY: Math.min(padT + innerH - 14, Math.max(padT, best.cy - 7)),
+          xPillX: Math.min(W - padR - 64, Math.max(padL, bestTick.x - 36)),
+          yPillY: Math.min(padT + innerH - 15, Math.max(padT, best.cy - 7.5)),
           boxX,
           boxY,
           boxW,
@@ -1375,11 +1745,14 @@ const scalingLineData = computed(() => {
     padB,
     innerW,
     innerH,
+    isFocusedItems: false,
+    modeHint: effXMode === 'auto' ? `多图层分位响应曲线 (点击左侧任意行可单独展开聚焦)` : `参数梯度响应曲线`,
     mappedSeries,
     rangeBandPolygon: '',
     intervalBars: [] as Array<{
       uid: string
       cx: number
+      color: string
       roundsN: number
       yLow: number
       yHigh: number
@@ -1388,7 +1761,7 @@ const scalingLineData = computed(() => {
       rawDots: Array<{ cx: number; cy: number; tip: string }>
     }>,
     xTicks,
-    yTicks,
+    yTicks: yScale.ticks.map((t) => ({ y: yOf(t.val), label: t.label })),
     meanY: yOf(globalMeanValue.value),
     meanLabel: fmtMetric(globalMeanValue.value),
     crosshair,
@@ -1396,7 +1769,7 @@ const scalingLineData = computed(() => {
 })
 
 // ================================================================
-//  3. 垂直箱线图 + 样本散点分布 (Box-and-Whisker + Jitter Strip)
+//  3. 垂直箱线图 + 样本散点分布 (自适应量程聚焦 + 居中间距)
 // ================================================================
 const boxplotStripData = computed(() => {
   const data = effectiveRows.value
@@ -1409,27 +1782,30 @@ const boxplotStripData = computed(() => {
     buckets.set(gk, arr)
   }
 
-  const keys = Array.from(buckets.keys()).slice(0, 9)
-  const W = 720
-  const H = 265
-  const padL = 54
-  const padR = 18
-  const padT = 24
-  const padB = 46
+  const orderedKeys = companionSeriesRows.value
+    .filter((s) => s.visible && buckets.has(s.key))
+    .map((s) => s.key)
+  const keys = sliceByXZoom((orderedKeys.length ? orderedKeys : Array.from(buckets.keys())).slice(0, 10))
+  const W = 880
+  const H = 344
+  const padL = 62
+  const padR = 24
+  const padT = 26
+  const padB = 52
   const innerW = W - padL - padR
   const innerH = H - padT - padB
 
-  const allVals = data.map((r) => metricValOf(r))
-  const loY = yZeroBase.value ? 0 : Math.max(0, Math.min(...allVals) * 0.9)
-  const hiY = Math.max(loY + 0.4, Math.max(...allVals) * 1.1)
-  const yOf = (v: number) => padT + innerH - ((v - loY) / (hiY - loY)) * innerH
+  const visibleVals = keys.flatMap((k) => buckets.get(k) || [])
+  const yScale = computeNiceScale(visibleVals, { zoomAxis: 'y', targetTicks: 5 })
+  const yOf = (v: number) => yScale.yOf(v, padT, innerH)
 
-  const slotW = innerW / Math.max(1, keys.length)
-  const boxW = Math.min(38, slotW * 0.48)
+  const centers = computeCenteredSlots(keys.length, padL, innerW, 132, 54)
+  const effSlotW = keys.length >= 2 ? centers[1] - centers[0] : 140
+  const boxW = Math.min(44, Math.max(18, effSlotW * 0.44))
 
   const groups = keys.map((k, ki) => {
     const vals = (buckets.get(k) || []).slice().sort((a, b) => a - b)
-    const cx = padL + ki * slotW + slotW / 2
+    const cx = centers[ki]
     const minV = vals[0]
     const q1 = quantile(vals, 0.25)
     const med = quantile(vals, 0.5)
@@ -1437,12 +1813,12 @@ const boxplotStripData = computed(() => {
     const maxV = vals[vals.length - 1]
     const meanV = vals.reduce((s, v) => s + v, 0) / vals.length
     const dots = vals.map((v, vi) => {
-      const jitter = (((vi * 37 + ki * 13) % 19) / 18 - 0.5) * (boxW * 0.68)
+      const jitter = (((vi * 37 + ki * 13) % 19) / 18 - 0.5) * (boxW * 0.64)
       return { x: cx + jitter, y: yOf(v), val: v }
     })
     return {
       key: k,
-      color: PALETTE[ki % PALETTE.length],
+      color: seriesColorOf(k, ki),
       cx,
       boxW,
       n: vals.length,
@@ -1462,11 +1838,6 @@ const boxplotStripData = computed(() => {
     }
   })
 
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => {
-    const v = loY + r * (hiY - loY)
-    return { y: yOf(v), label: fmtMetric(v) }
-  })
-
   return {
     W,
     H,
@@ -1477,14 +1848,14 @@ const boxplotStripData = computed(() => {
     innerW,
     innerH,
     groups,
-    yTicks,
+    yTicks: yScale.ticks.map((t) => ({ y: yOf(t.val), label: t.label })),
     meanY: yOf(globalMeanValue.value),
     meanLabel: fmtMetric(globalMeanValue.value),
   }
 })
 
 // ================================================================
-//  4. 二维色阶热力图 SVG (2D Color-Scale Heatmap with Colorbar)
+//  4. 二维色阶热力图 SVG (自动按极值聚类排序 + 自适应色阶)
 // ================================================================
 function heatmapDimValOf(r: DataLedgerRow, ax: HeatmapAxisKey): string {
   if (ax === 'program_name') return r.program_name
@@ -1509,22 +1880,36 @@ const heatmapSvgData = computed(() => {
         : 'program_name'
       : heatmapColAxis.value
 
-  const rowNames = Array.from(new Set(data.map((r) => heatmapDimValOf(r, rAxis)))).slice(0, 10)
-  const colNames = Array.from(new Set(data.map((r) => heatmapDimValOf(r, cAxis)))).slice(0, 10)
+  const rawRows = Array.from(new Set(data.map((r) => heatmapDimValOf(r, rAxis))))
+  const rawCols = Array.from(new Set(data.map((r) => heatmapDimValOf(r, cAxis))))
 
-  const padL = 152
-  const padR = 58
-  const padT = 46
-  const padB = 24
-  const cellW = Math.max(48, Math.min(82, Math.floor(500 / Math.max(1, colNames.length))))
-  const cellH = 29
+  // 按行/列极值降序自动聚类排列，让高敏热区集中在左上象限一目了然
+  const rowPeakOf = (rn: string) =>
+    Math.max(0, ...data.filter((r) => heatmapDimValOf(r, rAxis) === rn).map((x) => metricValOf(x)))
+  const colPeakOf = (cn: string) =>
+    Math.max(0, ...data.filter((r) => heatmapDimValOf(r, cAxis) === cn).map((x) => metricValOf(x)))
+
+  const rowNames = rawRows.sort((a, b) => rowPeakOf(b) - rowPeakOf(a)).slice(0, 10)
+  const colNames = (
+    cAxis === 'active_cores' || cAxis === 'ws_tier' || cAxis === 'stride_tier'
+      ? rawCols.sort((a, b) => parseFloat(a) - parseFloat(b))
+      : rawCols.sort((a, b) => colPeakOf(b) - colPeakOf(a))
+  ).slice(0, 10)
+
+  const padL = 162
+  const padR = 68
+  const padT = 48
+  const padB = 26
+  const cellW = Math.max(58, Math.min(104, Math.floor(620 / Math.max(1, colNames.length))))
+  const cellH = Math.max(32, Math.min(42, Math.floor(276 / Math.max(1, rowNames.length))))
   const W = padL + colNames.length * cellW + padR
   const H = padT + rowNames.length * cellH + padB
 
   let minV = Infinity
   let maxV = -Infinity
-  const grid: Array<Array<{ val: number | null; text: string; count: number }>> = rowNames.map((rn) =>
-    colNames.map((cn) => {
+  let bestKey = ''
+  const grid: Array<Array<{ val: number | null; text: string; count: number }>> = rowNames.map((rn, ri) =>
+    colNames.map((cn, ci) => {
       const sub = data.filter(
         (r) => heatmapDimValOf(r, rAxis) === rn && heatmapDimValOf(r, cAxis) === cn,
       )
@@ -1533,8 +1918,11 @@ const heatmapSvgData = computed(() => {
         heatmapCellAgg.value === 'peak'
           ? Math.max(...sub.map((x) => metricValOf(x)))
           : sub.reduce((s, x) => s + metricValOf(x), 0) / sub.length
-      minV = Math.min(minV, v)
-      maxV = Math.max(maxV, v)
+      if (v < minV) minV = v
+      if (v > maxV) {
+        maxV = v
+        bestKey = `${ri}_${ci}`
+      }
       return { val: v, text: fmtMetric(v), count: sub.length }
     }),
   )
@@ -1543,26 +1931,44 @@ const heatmapSvgData = computed(() => {
     minV = 1
     maxV = 2
   }
-  const span = Math.max(0.1, maxV - minV)
+  const span = Math.max(0.05, maxV - minV)
 
   const colorOf = (v: number | null) => {
-    if (v === null) return { fill: '#f3f5f8', fg: '#94a3b8' }
+    if (v === null) return { fill: '#f4f6f9', fg: '#94a3b8' }
     const t = Math.min(1, Math.max(0, (v - minV) / span))
-    // 青灰 -> 松墨绿 -> 深赭红高对比热力色阶
-    const r = t < 0.5 ? Math.round(240 - (t / 0.5) * 182) : Math.round(58 + ((t - 0.5) / 0.5) * 98)
-    const g = t < 0.5 ? Math.round(246 - (t / 0.5) * 138) : Math.round(108 - ((t - 0.5) / 0.5) * 52)
-    const b = t < 0.5 ? Math.round(244 - (t / 0.5) * 142) : Math.round(102 - ((t - 0.5) / 0.5) * 48)
+    // 科研感知均匀色阶：清透浅青 (#eef6f3) -> 青松翠绿 (#2d8a6c) -> 琥珀橙 (#d97706) -> 深朱红 (#b91c1c)
+    let r = 238
+    let g = 246
+    let b = 243
+    if (t < 0.45) {
+      const k = t / 0.45
+      r = Math.round(238 - k * 193)
+      g = Math.round(246 - k * 108)
+      b = Math.round(243 - k * 135)
+    } else if (t < 0.78) {
+      const k = (t - 0.45) / 0.33
+      r = Math.round(45 + k * 172)
+      g = Math.round(138 - k * 19)
+      b = Math.round(108 - k * 102)
+    } else {
+      const k = (t - 0.78) / 0.22
+      r = Math.round(217 - k * 32)
+      g = Math.round(119 - k * 91)
+      b = Math.round(6 + k * 22)
+    }
     return {
       fill: `rgb(${r},${g},${b})`,
-      fg: t > 0.38 ? '#ffffff' : '#1f2937',
+      fg: t > 0.32 ? '#ffffff' : '#0f172a',
     }
   }
 
   const cells = grid.flatMap((rowArr, ri) =>
     rowArr.map((c, ci) => {
       const st = colorOf(c.val)
+      const key = `${ri}_${ci}`
+      const isPeak = key === bestKey && c.val !== null
       return {
-        key: `${ri}_${ci}`,
+        key,
         rowLabel: rowNames[ri],
         colLabel: colNames[ci],
         count: c.count,
@@ -1570,17 +1976,17 @@ const heatmapSvgData = computed(() => {
         y: padT + ri * cellH,
         fill: st.fill,
         fg: st.fg,
-        text: c.text,
+        text: isPeak ? `★${c.text}` : c.text,
       }
     }),
   )
 
-  const legendStops = Array.from({ length: 10 }, (_, i) => {
-    const t = i / 9
+  const legendStops = Array.from({ length: 12 }, (_, i) => {
+    const t = i / 11
     const v = minV + (1 - t) * span
     return {
-      y: padT + (i / 10) * (rowNames.length * cellH),
-      h: (rowNames.length * cellH) / 10 + 0.5,
+      y: padT + (i / 12) * (rowNames.length * cellH),
+      h: (rowNames.length * cellH) / 12 + 0.6,
       fill: colorOf(v).fill,
     }
   })
@@ -1592,10 +1998,10 @@ const heatmapSvgData = computed(() => {
     padT,
     cellW,
     cellH,
-    rowNames: rowNames.map((n) => (n.length > 19 ? n.slice(0, 18) + '…' : n)),
+    rowNames: rowNames.map((n) => (n.length > 18 ? n.slice(0, 17) + '…' : n)),
     colNames: colNames.map((n) => (n.length > 10 ? n.slice(0, 9) + '…' : n)),
     cells,
-    legendX: padL + colNames.length * cellW + 12,
+    legendX: padL + colNames.length * cellW + 14,
     legendH: rowNames.length * cellH,
     legendStops,
     minLabel: fmtMetric(minV),
@@ -1604,23 +2010,31 @@ const heatmapSvgData = computed(() => {
 })
 
 // ================================================================
-//  5. 多通道敏感度雷达图 / 蜘蛛图 (Multi-Axis Radar / Spider Chart)
+//  5. 多干扰原语敏感度雷达图 (自适应环刻度聚焦 + 图层悬浮联动高亮)
 // ================================================================
 const radarSvgData = computed(() => {
   const data = effectiveRows.value
   if (!data.length) return null
   const axesRaw = Array.from(new Set(data.map((r) => channelShort[r.dominant_channel] || r.dominant_channel)))
   const axes = axesRaw.length >= 3 ? axesRaw.slice(0, 7) : ['缓存写原语', '主存流原语', '跨行步长原语', '跨页步长原语', '多原语异构']
-  const progs = Array.from(new Set(data.map((r) => r.program_name))).slice(0, 5)
+  const orderedProgs = companionSeriesRows.value
+    .filter((s) => s.visible)
+    .map((s) => s.key)
+  const allProgs = Array.from(new Set(data.map((r) => r.program_name)))
+  const progs = (
+    orderedProgs.length && companionDimMode() === 'program_name'
+      ? allProgs.filter((p) => orderedProgs.includes(p.slice(0, 16)))
+      : allProgs
+  ).slice(0, 6)
 
-  const W = 540
-  const H = 265
-  const cx = 215
-  const cy = 136
-  const R = 96
+  const W = 720
+  const H = 330
+  const cx = 258
+  const cy = 168
+  const R = 122
   const N = axes.length
 
-  let maxVal = 1.6
+  const allRadarVals: number[] = []
   const rawSeries = progs.map((pn, pi) => {
     const vals = axes.map((ax) => {
       const sub = data.filter(
@@ -1628,19 +2042,26 @@ const radarSvgData = computed(() => {
       )
       if (!sub.length) {
         const allP = data.filter((r) => r.program_name === pn)
-        return allP.length ? allP.reduce((s, x) => s + metricValOf(x), 0) / allP.length : 1.0
+        const fallback = allP.length ? allP.reduce((s, x) => s + metricValOf(x), 0) / allP.length : 1.0
+        allRadarVals.push(fallback)
+        return fallback
       }
       const v = sub.reduce((s, x) => s + metricValOf(x), 0) / sub.length
-      if (v > maxVal) maxVal = v
+      allRadarVals.push(v)
       return v
     })
-    vals.forEach((v) => {
-      if (v > maxVal) maxVal = v
-    })
-    return { progName: pn, shortName: pn.slice(0, 17), color: PALETTE[pi % PALETTE.length], vals }
+    const shortKey = pn.slice(0, 16)
+    return {
+      progName: pn,
+      shortName: shortKey,
+      color: seriesColorOf(shortKey, pi),
+      vals,
+    }
   })
 
-  const scaleMax = maxVal * 1.1
+  const rScale = computeNiceScale(allRadarVals, { targetTicks: 4, zoomAxis: 'none' })
+  const scaleMin = autoFocusAxis.value ? Math.max(0, rScale.min - rScale.step * 0.35) : 0
+  const scaleMax = Math.max(scaleMin + 0.1, rScale.max)
   const angleOf = (i: number) => -Math.PI / 2 + (i * 2 * Math.PI) / N
   const ptAt = (i: number, radiusRatio: number) => {
     const a = angleOf(i)
@@ -1650,9 +2071,10 @@ const radarSvgData = computed(() => {
     }
   }
 
-  const rings = [0.25, 0.5, 0.75, 1.0].map((rr) => ({
+  const ringRatios = [0.25, 0.5, 0.75, 1.0]
+  const rings = ringRatios.map((rr) => ({
     ratio: rr,
-    valLabel: fmtMetric(scaleMax * rr),
+    valLabel: fmtScaleTick(scaleMin + (scaleMax - scaleMin) * rr, rScale.step),
     points: axes.map((_, i) => {
       const p = ptAt(i, rr)
       return `${p.x.toFixed(1)},${p.y.toFixed(1)}`
@@ -1667,7 +2089,7 @@ const radarSvgData = computed(() => {
 
   const polygons = rawSeries.map((s) => {
     const nodes = s.vals.map((v, i) => {
-      const rr = Math.min(1, Math.max(0.05, v / scaleMax))
+      const rr = Math.min(1, Math.max(0.08, (v - scaleMin) / Math.max(1e-6, scaleMax - scaleMin)))
       const p = ptAt(i, rr)
       return { x: p.x, y: p.y, val: v, axis: axes[i] }
     })
@@ -1678,7 +2100,7 @@ const radarSvgData = computed(() => {
     }
   })
 
-  return { W, H, cx, cy, rings, spokes, polygons }
+  return { W, H, cx, cy, R, rings, spokes, polygons }
 })
 
 // ================================================================
@@ -2927,7 +3349,7 @@ const schedHeadroomData = computed(() => {
 })
 
 // ================================================================
-//  14. 云雨小提琴密度图 (Raincloud Plot: Half-Violin KDE + Box + Raindrops)
+//  14. 云雨小提琴密度图 (自适应 X 轴聚焦 + 图层颜色锁定)
 // ================================================================
 const violinRaincloudData = computed(() => {
   const data = effectiveRows.value
@@ -2940,29 +3362,33 @@ const violinRaincloudData = computed(() => {
     buckets.set(gk, arr)
   }
 
-  const keys = Array.from(buckets.keys()).slice(0, 8)
-  const laneH = 40
-  const W = 730
-  const padL = 136
-  const padR = 92
+  const orderedKeys = companionSeriesRows.value
+    .filter((s) => s.visible && buckets.has(s.key))
+    .map((s) => s.key)
+  const keys = (orderedKeys.length ? orderedKeys : Array.from(buckets.keys())).slice(0, 8)
+  const laneH = 42
+  const W = 880
+  const padL = 142
+  const padR = 112
   const padT = 24
-  const padB = 30
+  const padB = 34
   const H = padT + padB + keys.length * laneH
   const innerW = W - padL - padR
 
-  const allVals = data.map((r) => metricValOf(r))
-  const loX = yZeroBase.value ? 0 : Math.max(0, Math.min(...allVals) * 0.9)
-  const hiX = Math.max(loX + 0.35, Math.max(...allVals) * 1.08)
-  const spanX = Math.max(0.2, hiX - loX)
-  const xOf = (v: number) => padL + ((Math.min(hiX, Math.max(loX, v)) - loX) / spanX) * innerW
+  const allVals = keys.flatMap((k) => buckets.get(k) || [])
+  const xScale = computeNiceScale(allVals, { zoomAxis: 'x', targetTicks: 5 })
+  const loX = xScale.min
+  const hiX = xScale.max
+  const spanX = Math.max(1e-4, hiX - loX)
+  const xOf = (v: number) => xScale.xOf(v, padL, innerW)
 
-  const kdeSteps = 32
+  const kdeSteps = 36
   const gridXs = Array.from({ length: kdeSteps + 1 }, (_, i) => loX + (i / kdeSteps) * spanX)
 
   const lanes = keys.map((k, ki) => {
     const vals = (buckets.get(k) || []).slice().sort((a, b) => a - b)
     const n = vals.length
-    const baseY = padT + ki * laneH + 22
+    const baseY = padT + ki * laneH + 23
     const minV = vals[0]
     const q1 = quantile(vals, 0.25)
     const med = quantile(vals, 0.5)
@@ -2970,19 +3396,23 @@ const violinRaincloudData = computed(() => {
     const maxV = vals[n - 1]
     const meanV = vals.reduce((s, v) => s + v, 0) / n
     const variance = vals.reduce((s, v) => s + (v - meanV) ** 2, 0) / Math.max(1, n)
-    const std = Math.max(spanX * 0.035, Math.sqrt(variance))
-    const bw = Math.max(spanX * 0.04, 1.06 * std * Math.pow(Math.max(2, n), -0.2))
+    const rawStd = Math.sqrt(variance)
+    const iqrSpread = (q3 - q1) / 1.34
+    const robustSpread = iqrSpread > 1e-4 ? Math.min(rawStd, iqrSpread) : rawStd
+    const std = Math.max(spanX * 0.028, robustSpread)
+    const bw = Math.min(spanX * 0.13, Math.max(spanX * 0.032, 0.9 * std * Math.pow(Math.max(2, n), -0.2)))
 
-    const densities = gridXs.map((gx) => {
+    const densities = gridXs.map((gx, gi) => {
       let sum = 0
       for (const v of vals) {
         const u = (gx - v) / bw
         sum += Math.exp(-0.5 * u * u)
       }
-      return sum / (n * bw)
+      const edgeTaper = gi === 0 || gi === gridXs.length - 1 ? 0 : 1
+      return (sum / (n * bw)) * edgeTaper
     })
     const peakD = Math.max(1e-9, ...densities)
-    const maxCloudH = 16.5
+    const maxCloudH = 17.5
 
     const cloudTopPts = gridXs.map((gx, gi) => {
       const h = (densities[gi] / peakD) * maxCloudH
@@ -3002,7 +3432,7 @@ const violinRaincloudData = computed(() => {
 
     return {
       key: k,
-      color: PALETTE[ki % PALETTE.length],
+      color: seriesColorOf(k, ki),
       n,
       baseY,
       minV,
@@ -3023,11 +3453,6 @@ const violinRaincloudData = computed(() => {
     }
   })
 
-  const xTicks = [0, 0.25, 0.5, 0.75, 1.0].map((t) => {
-    const v = loX + t * spanX
-    return { x: xOf(v), label: fmtMetric(v) }
-  })
-
   return {
     W,
     H,
@@ -3037,7 +3462,7 @@ const violinRaincloudData = computed(() => {
     padB,
     innerW,
     lanes,
-    xTicks,
+    xTicks: xScale.ticks.map((t) => ({ x: xOf(t.val), label: t.label })),
     meanX: xOf(globalMeanValue.value),
     meanLabel: fmtMetric(globalMeanValue.value),
   }
@@ -3831,7 +4256,7 @@ const hotspotMapData = computed(() => {
 })
 
 // ================================================================
-//  20. 标准垂直对称核密度小提琴图 (Classic Vertical Symmetric Violin Plot)
+//  20. 标准垂直对称核密度小提琴图 (自适应 Y 轴聚焦 + 居中间距)
 // ================================================================
 const symmetricViolinData = computed(() => {
   const data = effectiveRows.value
@@ -3844,30 +4269,35 @@ const symmetricViolinData = computed(() => {
     buckets.set(gk, arr)
   }
 
-  const keys = Array.from(buckets.keys()).slice(0, 8)
-  const W = 720
-  const H = 276
-  const padL = 56
-  const padR = 20
-  const padT = 24
-  const padB = 46
+  const orderedKeys = companionSeriesRows.value
+    .filter((s) => s.visible && buckets.has(s.key))
+    .map((s) => s.key)
+  const keys = sliceByXZoom((orderedKeys.length ? orderedKeys : Array.from(buckets.keys())).slice(0, 9))
+  const W = 880
+  const H = 344
+  const padL = 62
+  const padR = 24
+  const padT = 26
+  const padB = 52
   const innerW = W - padL - padR
   const innerH = H - padT - padB
 
-  const allVals = data.map((r) => metricValOf(r))
-  const loY = yZeroBase.value ? 0 : Math.max(0, Math.min(...allVals) * 0.88)
-  const hiY = Math.max(loY + 0.35, Math.max(...allVals) * 1.12)
-  const spanY = Math.max(0.2, hiY - loY)
-  const yOf = (v: number) => padT + innerH - ((Math.min(hiY, Math.max(loY, v)) - loY) / spanY) * innerH
+  const visibleVals = keys.flatMap((k) => buckets.get(k) || [])
+  const yScale = computeNiceScale(visibleVals, { zoomAxis: 'y', targetTicks: 5 })
+  const loY = yScale.min
+  const hiY = yScale.max
+  const spanY = Math.max(1e-4, hiY - loY)
+  const yOf = (v: number) => yScale.yOf(v, padT, innerH)
 
-  const slotW = innerW / Math.max(1, keys.length)
-  const maxHalfW = Math.min(34, slotW * 0.38)
-  const kdeSteps = 34
+  const centers = computeCenteredSlots(keys.length, padL, innerW, 132, 56)
+  const effSlotW = keys.length >= 2 ? centers[1] - centers[0] : 140
+  const maxHalfW = Math.min(38, Math.max(16, effSlotW * 0.36))
+  const kdeSteps = 36
 
   const violins = keys.map((k, ki) => {
     const vals = (buckets.get(k) || []).slice().sort((a, b) => a - b)
     const n = vals.length
-    const cx = padL + ki * slotW + slotW / 2
+    const cx = centers[ki]
     const minV = vals[0]
     const q1 = quantile(vals, 0.25)
     const med = quantile(vals, 0.5)
@@ -3875,20 +4305,25 @@ const symmetricViolinData = computed(() => {
     const maxV = vals[n - 1]
     const meanV = vals.reduce((s, v) => s + v, 0) / n
     const variance = vals.reduce((s, v) => s + (v - meanV) ** 2, 0) / Math.max(1, n)
-    const std = Math.max(spanY * 0.04, Math.sqrt(variance))
-    const bw = Math.max(spanY * 0.045, 1.06 * std * Math.pow(Math.max(2, n), -0.2))
+    const rawStd = Math.sqrt(variance)
+    const iqrSpread = (q3 - q1) / 1.34
+    const robustSpread = iqrSpread > 1e-4 ? Math.min(rawStd, iqrSpread) : rawStd
+    const std = Math.max(spanY * 0.028, robustSpread)
+    const bw = Math.min(spanY * 0.13, Math.max(spanY * 0.032, 0.9 * std * Math.pow(Math.max(2, n), -0.2)))
 
-    const vLo = Math.max(loY, minV - bw * 1.35)
-    const vHi = Math.min(hiY, maxV + bw * 1.35)
-    const gridYs = Array.from({ length: kdeSteps + 1 }, (_, i) => vLo + (i / kdeSteps) * Math.max(0.05, vHi - vLo))
+    const vLo = Math.max(loY, minV - bw * 1.15)
+    const vHi = Math.min(hiY, maxV + bw * 1.15)
+    const gridYs = Array.from({ length: kdeSteps + 1 }, (_, i) => vLo + (i / kdeSteps) * Math.max(1e-4, vHi - vLo))
 
-    const densities = gridYs.map((gy) => {
+    const densities = gridYs.map((gy, gi) => {
       let s = 0
       for (const v of vals) {
         const u = (gy - v) / bw
         s += Math.exp(-0.5 * u * u)
       }
-      return s / (n * bw)
+      // 首尾边界柔和收口至 0，防止小样本宽跨度核密度在轴顶平顶截断
+      const edgeTaper = gi === 0 || gi === gridYs.length - 1 ? 0 : gi === 1 || gi === gridYs.length - 2 ? 0.55 : 1
+      return (s / (n * bw)) * edgeTaper
     })
     const peakD = Math.max(1e-9, ...densities)
 
@@ -3910,7 +4345,7 @@ const symmetricViolinData = computed(() => {
 
     return {
       key: k,
-      color: PALETTE[ki % PALETTE.length],
+      color: seriesColorOf(k, ki),
       n,
       cx,
       minV,
@@ -3928,11 +4363,6 @@ const symmetricViolinData = computed(() => {
     }
   })
 
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
-    const v = loY + t * spanY
-    return { y: yOf(v), label: fmtMetric(v) }
-  })
-
   return {
     W,
     H,
@@ -3943,23 +4373,23 @@ const symmetricViolinData = computed(() => {
     innerW,
     innerH,
     violins,
-    yTicks,
+    yTicks: yScale.ticks.map((t) => ({ y: yOf(t.val), label: t.label })),
     meanY: yOf(globalMeanValue.value),
     meanLabel: fmtMetric(globalMeanValue.value),
   }
 })
 
 // ================================================================
-//  Rapita RVS 交互增强 1: 鼠标拖拽框选局部放大 (Rubber-Band Box Zoom)
+//  Rapita RVS 交互增强 1: 真实数据域框选聚焦 (Data-Space Box Zoom, 保持坐标轴清晰不裁切)
 // ================================================================
 const zoomStageRef = ref<HTMLElement | null>(null)
-const zoomActive = ref<boolean>(false)
+const zoomActive = computed(() => dataZoom.value !== null)
 const dragStartPt = ref<{ x: number; y: number } | null>(null)
 const marqueeRect = ref<{ left: number; top: number; width: number; height: number } | null>(null)
 let suppressNextProbeClick = false
 
 function resetCanvasZoom() {
-  zoomActive.value = false
+  dataZoom.value = null
   marqueeRect.value = null
   dragStartPt.value = null
   const stage = zoomStageRef.value
@@ -3971,12 +4401,12 @@ function resetCanvasZoom() {
   }
 }
 
-watch([activeChart, metricKey, groupDim, violinStyle, schedSubMode, empParamFocus], () => {
+watch([activeChart, metricKey, groupDim, lineXMode, violinStyle, schedSubMode, empParamFocus, dataScope], () => {
   resetCanvasZoom()
 })
 
 function onStageMouseDown(ev: MouseEvent) {
-  if (ev.button !== 0 || activeChart.value === 'quad_overview') return
+  if (ev.button !== 0 || ['quad_overview', 'pie_donut', 'radar_spider', 'heatmap_2d', 'contour_surface'].includes(activeChart.value)) return
   const stage = zoomStageRef.value
   if (!stage) return
   const svg = stage.querySelector('svg.chart-svg') as SVGSVGElement | null
@@ -3993,7 +4423,7 @@ function onStageMouseMove(ev: MouseEvent) {
   const curY = Math.max(0, Math.min(sRect.height, ev.clientY - sRect.top))
   const dx = Math.abs(curX - dragStartPt.value.x)
   const dy = Math.abs(curY - dragStartPt.value.y)
-  if (dx > 6 || dy > 6) {
+  if (dx > 8 || dy > 8) {
     marqueeRect.value = {
       left: Math.min(curX, dragStartPt.value.x),
       top: Math.min(curY, dragStartPt.value.y),
@@ -4008,37 +4438,46 @@ function onStageMouseUp(ev: MouseEvent) {
   const mq = marqueeRect.value
   dragStartPt.value = null
   marqueeRect.value = null
-  if (!start || !mq || mq.width < 16 || mq.height < 14) return
+  if (!start || !mq || mq.width < 18 || mq.height < 14) return
   const stage = zoomStageRef.value
   if (!stage) return
   const svg = stage.querySelector('svg.chart-svg') as SVGSVGElement | null
   if (!svg) return
   const svgRect = svg.getBoundingClientRect()
   const stageRect = stage.getBoundingClientRect()
-  if (svgRect.width < 20 || svgRect.height < 20) return
+  if (svgRect.width < 40 || svgRect.height < 40) return
 
-  const curVbStr = svg.getAttribute('viewBox') || '0 0 720 272'
-  if (!svg.dataset.baseVb) {
-    svg.dataset.baseVb = curVbStr
-  }
-  const vb = curVbStr.split(/[\s,]+/).map(Number)
-  if (vb.length < 4) return
-  const [vx0, vy0, vw, vh] = vb
+  const vb = (svg.getAttribute('viewBox') || '0 0 880 352').split(/[\s,]+/).map(Number)
+  const vw = vb[2] || 880
+  const vh = vb[3] || 352
+  const padL = 62
+  const padR = activeChart.value === 'scaling_line' && scalingLineData.value ? scalingLineData.value.padR : 28
+  const padT = 26
+  const padB = activeChart.value === 'scaling_line' && scalingLineData.value ? scalingLineData.value.padB : 52
+  const innerW = Math.max(80, vw - padL - padR)
+  const innerH = Math.max(60, vh - padT - padB)
 
   const offX = svgRect.left - stageRect.left
   const offY = svgRect.top - stageRect.top
-  const rx0 = Math.max(0, Math.min(1, (mq.left - offX) / svgRect.width))
-  const ry0 = Math.max(0, Math.min(1, (mq.top - offY) / svgRect.height))
-  const rx1 = Math.max(0, Math.min(1, (mq.left + mq.width - offX) / svgRect.width))
-  const ry1 = Math.max(0, Math.min(1, (mq.top + mq.height - offY) / svgRect.height))
+  const svgX0 = ((mq.left - offX) / svgRect.width) * vw
+  const svgX1 = ((mq.left + mq.width - offX) / svgRect.width) * vw
+  const svgY0 = ((mq.top - offY) / svgRect.height) * vh
+  const svgY1 = ((mq.top + mq.height - offY) / svgRect.height) * vh
 
-  if (rx1 - rx0 < 0.04 || ry1 - ry0 < 0.04) return
-  const nx = vx0 + rx0 * vw
-  const ny = vy0 + ry0 * vh
-  const nw = Math.max(24, (rx1 - rx0) * vw)
-  const nh = Math.max(18, (ry1 - ry0) * vh)
-  svg.setAttribute('viewBox', `${nx.toFixed(1)} ${ny.toFixed(1)} ${nw.toFixed(1)} ${nh.toFixed(1)}`)
-  zoomActive.value = true
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v))
+  const sx0 = clamp01((svgX0 - padL) / innerW)
+  const sx1 = clamp01((svgX1 - padL) / innerW)
+  const syTop = 1 - clamp01((svgY0 - padT) / innerH)
+  const syBot = 1 - clamp01((svgY1 - padT) / innerH)
+
+  if (sx1 - sx0 < 0.04 && syTop - syBot < 0.04) return
+  const prev = dataZoom.value || { x0: 0, x1: 1, y0: 0, y1: 1 }
+  const nx0 = sx1 - sx0 >= 0.04 ? prev.x0 + sx0 * (prev.x1 - prev.x0) : prev.x0
+  const nx1 = sx1 - sx0 >= 0.04 ? prev.x0 + sx1 * (prev.x1 - prev.x0) : prev.x1
+  const ny0 = syTop - syBot >= 0.04 ? prev.y0 + syBot * (prev.y1 - prev.y0) : prev.y0
+  const ny1 = syTop - syBot >= 0.04 ? prev.y0 + syTop * (prev.y1 - prev.y0) : prev.y1
+
+  dataZoom.value = { x0: nx0, x1: nx1, y0: ny0, y1: ny1 }
   suppressNextProbeClick = true
   setTimeout(() => {
     suppressNextProbeClick = false
@@ -4352,10 +4791,11 @@ function exportCurrentChart(format: 'svg' | 'png') {
         </label>
 
         <!-- 当前激活图专属单行紧凑控件 -->
-        <label v-if="activeChart === 'scaling_line'" class="rcb-ax" title="折线图横轴">
+        <label v-if="activeChart === 'scaling_line'" class="rcb-ax" title="折线图横轴（默认根据数据规模自动在多图层分位包络与单实验展开聚焦间切换）">
           <span>X</span>
           <select v-model="lineXMode">
-            <option value="selected_items">逐条对比 (#1..N)</option>
+            <option value="auto">自适应聚焦</option>
+            <option value="selected_items">逐条对比 (排序)</option>
             <option value="stride_bytes">步长 Stride</option>
             <option value="per_core_ws_kb">工作集 WS</option>
             <option value="duty_pct">占空比 Duty%</option>
@@ -4543,6 +4983,14 @@ function exportCurrentChart(format: 'svg' | 'png') {
         <div class="rcb-toggle-grp">
           <button
             type="button"
+            :class="{ on: autoFocusAxis }"
+            title="开启后坐标轴紧贴当前可见数据范围自动聚焦重算刻度；关闭后包含 1.0× / 0 基线"
+            @click="autoFocusAxis = !autoFocusAxis"
+          >
+            聚焦
+          </button>
+          <button
+            type="button"
             :class="{ on: showValueLabels }"
             title="显示/隐藏数值读数标签"
             @click="showValueLabels = !showValueLabels"
@@ -4564,14 +5012,6 @@ function exportCurrentChart(format: 'svg' | 'png') {
             @click="showRangeBand = !showRangeBand"
           >
             ±
-          </button>
-          <button
-            type="button"
-            :class="{ on: yZeroBase }"
-            title="Y 轴从 0 起算 / 自适应区间"
-            @click="yZeroBase = !yZeroBase"
-          >
-            0
           </button>
           <button
             type="button"
@@ -4692,14 +5132,15 @@ function exportCurrentChart(format: 'svg' | 'png') {
                   :key="sr.key"
                   :class="{
                     muted: !sr.visible,
-                    focused: focusedSeriesKey === sr.key,
+                    focused: focusedSeriesKey === sr.key || isolatedSeriesKey === sr.key,
                   }"
+                  :title="`点击单独聚焦「${sr.key}」并自动缩放坐标轴（再点恢复全部）`"
                   @mouseenter="
                     focusedSeriesKey = sr.key;
                     hoveredTip = `[${sr.key}] N=${sr.count} · Min=${fmtMetric(sr.minV)} · Mean=${fmtMetric(sr.meanV)} · Peak=${fmtMetric(sr.peakV)}`
                   "
                   @mouseleave="focusedSeriesKey = null"
-                  @click="probeByGroupKey(sr.key)"
+                  @click="isolateSingleSeries(sr.key)"
                 >
                   <td class="chk-cell" @click.stop>
                     <input
@@ -4726,10 +5167,11 @@ function exportCurrentChart(format: 'svg' | 'png') {
                     <button
                       type="button"
                       class="btn-only-xs"
-                      title="仅显示该序列（再点恢复）"
-                      @click="isolateSingleSeries(sr.key)"
+                      :class="{ on: isolatedSeriesKey === sr.key }"
+                      :title="isolatedSeriesKey === sr.key ? '恢复显示全部图层' : '查看该组逐轮明细表'"
+                      @click="isolatedSeriesKey === sr.key ? showAllSeries() : probeByGroupKey(sr.key)"
                     >
-                      仅
+                      {{ isolatedSeriesKey === sr.key ? '全' : '表' }}
                     </button>
                   </td>
                 </tr>
@@ -5314,7 +5756,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
         </div>
       </div>
 
-      <!-- ==================== B. 单一大图精细检视模式（支持拖拽框选局部放大 + 点击图元下钻） ==================== -->
+      <!-- ==================== B. 单一大图精细检视模式（支持数据域自适应聚焦 + 拖拽框选放大 + 点击图元下钻） ==================== -->
       <div
         v-else
         ref="zoomStageRef"
@@ -5325,6 +5767,54 @@ function exportCurrentChart(format: 'svg' | 'png') {
         @mouseleave="dragStartPt = null; marqueeRect = null"
         @dblclick="resetCanvasZoom"
       >
+        <!-- 实时数据聚焦上下文单行状态条 -->
+        <div class="mcg-focus-banner">
+          <div class="mfb-left">
+            <strong>{{ metricMeta[metricKey].label }}</strong>
+            <span class="mfb-range">
+              聚焦量程 <b>{{ activeFocusSummary.minFmt }} ~ {{ activeFocusSummary.maxFmt }}</b>
+            </span>
+            <span class="mfb-meta">
+              {{ effectiveRows.length }} 组 · {{ activeFocusSummary.roundsTotal }} 轮
+              <template v-if="activeChart === 'scaling_line' && scalingLineData"> · {{ scalingLineData.modeHint }}</template>
+            </span>
+          </div>
+          <div class="mfb-right">
+            <button
+              v-if="isolatedSeriesKey"
+              type="button"
+              class="mfb-chip accent"
+              @click.stop="showAllSeries"
+            >
+              聚焦图层: {{ isolatedSeriesKey }} ✕ 恢复全部({{ scopedSourceRows.length }})
+            </button>
+            <button
+              v-else-if="activeFocusSummary.hiddenCount > 0"
+              type="button"
+              class="mfb-chip accent"
+              @click.stop="showAllSeries"
+            >
+              已筛除 {{ activeFocusSummary.hiddenCount }} 个图层 ✕ 全显
+            </button>
+            <button
+              v-if="dataScope === 'custom'"
+              type="button"
+              class="mfb-chip"
+              @click.stop="setDataScope('all')"
+            >
+              自定义入图 ({{ customBasketRows.length }}组) ✕ 切回全集
+            </button>
+            <button
+              v-if="zoomActive"
+              type="button"
+              class="mfb-chip warn"
+              @click.stop="resetCanvasZoom"
+            >
+              局部框选聚焦中 ✕ 重置 1:1
+            </button>
+          </div>
+        </div>
+
         <div
           v-if="marqueeRect"
           class="rvs-zoom-marquee"
@@ -5335,63 +5825,62 @@ function exportCurrentChart(format: 'svg' | 'png') {
             height: `${marqueeRect.height}px`,
           }"
         ></div>
-        <button
-          v-if="zoomActive"
-          type="button"
-          class="rvs-zoom-badge"
-          title="双击画布或点击重置 1:1 视图"
-          @click.stop="resetCanvasZoom"
-        >
-          已框选放大 · ↺ 重置
-        </button>
 
-        <!-- 1. 簇状柱形 + [Min, HWM] 区间须线大图 -->
+        <!-- 1. 簇状柱形 + [Min, HWM] 区间须线大图 (开放式科研坐标轴) -->
         <template v-if="activeChart === 'grouped_bar' && groupedBarData">
           <div class="mini-legend">
+            <span v-if="groupedBarData.pivotSingleProg" class="mfb-meta">被测程序：<b>{{ groupedBarData.singleProgTitle }}</b></span>
             <span v-for="lg in groupedBarData.seriesLegend" :key="lg.label">
               <i :style="{ background: lg.color }"></i>{{ lg.label }}
             </span>
-            <span class="whisker-hint">┴─┬ [Min, HWM]</span>
+            <span v-if="showRangeBand" class="whisker-hint">┴─┬ [Min, HWM]</span>
           </div>
           <svg :viewBox="`0 0 ${groupedBarData.W} ${groupedBarData.H}`" class="chart-svg large">
-            <rect :x="groupedBarData.padL" :y="groupedBarData.padT" :width="groupedBarData.innerW" :height="groupedBarData.innerH" fill="#f9fbfd" stroke="#c5ceda" />
             <g v-for="(yt, i) in groupedBarData.yTicks" :key="i">
-              <line v-if="showGridLines" :x1="groupedBarData.padL" :y1="yt.y" :x2="groupedBarData.W - groupedBarData.padR" :y2="yt.y" stroke="#e2e8f0" />
-              <text :x="groupedBarData.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="10" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+              <line v-if="showGridLines" :x1="groupedBarData.padL" :y1="yt.y" :x2="groupedBarData.W - groupedBarData.padR" :y2="yt.y" stroke="#e9eef5" stroke-width="1" />
+              <line :x1="groupedBarData.padL - 4" :y1="yt.y" :x2="groupedBarData.padL" :y2="yt.y" stroke="#94a3b8" stroke-width="1" />
+              <text :x="groupedBarData.padL - 8" :y="yt.y + 4" text-anchor="end" font-size="11" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
             </g>
+            <line :x1="groupedBarData.padL" :y1="groupedBarData.padT" :x2="groupedBarData.padL" :y2="groupedBarData.padT + groupedBarData.innerH" stroke="#cbd5e1" stroke-width="1.1" />
+            <line :x1="groupedBarData.padL" :y1="groupedBarData.padT + groupedBarData.innerH" :x2="groupedBarData.W - groupedBarData.padR" :y2="groupedBarData.padT + groupedBarData.innerH" stroke="#94a3b8" stroke-width="1.3" />
             <g v-if="showMeanRefLine">
-              <line :x1="groupedBarData.padL" :y1="groupedBarData.meanY" :x2="groupedBarData.W - groupedBarData.padR" :y2="groupedBarData.meanY" stroke="#526071" stroke-width="1.2" stroke-dasharray="4 3" />
-              <text :x="groupedBarData.W - groupedBarData.padR - 4" :y="groupedBarData.meanY - 4" text-anchor="end" font-size="9" font-weight="700" fill="#334155" font-family="Consolas, monospace">Mean {{ groupedBarData.meanLabel }}</text>
+              <line :x1="groupedBarData.padL" :y1="groupedBarData.meanY" :x2="groupedBarData.W - groupedBarData.padR" :y2="groupedBarData.meanY" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5 3" />
+              <text :x="groupedBarData.W - groupedBarData.padR - 4" :y="groupedBarData.meanY - 5" text-anchor="end" font-size="10" font-weight="700" fill="#334155" font-family="Consolas, monospace" class="svg-halo">Mean {{ groupedBarData.meanLabel }}</text>
             </g>
-            <g v-for="cl in groupedBarData.positioned" :key="cl.progName">
-              <text :x="cl.labelX" :y="groupedBarData.H - 14" text-anchor="middle" font-size="10" fill="#0f172a" font-weight="700" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ cl.shortProg }}</text>
+            <g v-for="cl in groupedBarData.positioned" :key="cl.shortProg">
+              <text :x="cl.labelX" :y="groupedBarData.H - 20" text-anchor="middle" font-size="11" fill="#0f172a" font-weight="700" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ cl.shortProg }}</text>
               <template v-for="(b, bi) in cl.rects" :key="bi">
                 <g
                   v-if="b"
                   style="cursor: pointer"
-                  @mouseenter="hoveredTip = `${cl.progName} × ${b.sk} (${b.count}组/共${b.roundsSum}轮): Mean=${fmtMetric(b.meanV)} · 区间 [${fmtMetric(b.lowV)}, ${fmtMetric(b.peakV)}]`"
-                  @click.stop="probeByProgramAndGroup(cl.progName, b.sk)"
+                  @mouseenter="hoveredTip = `${b.progForProbe} × ${b.sk} (${b.count}组/共${b.roundsSum}轮): Mean=${fmtMetric(b.meanV)} · 区间 [${fmtMetric(b.lowV)}, ${fmtMetric(b.peakV)}]`"
+                  @click.stop="probeByProgramAndGroup(b.progForProbe, b.sk)"
                 >
-                  <rect :x="b.x" :y="b.y" :width="b.w" :height="b.h" :fill="b.color" :opacity="focusedSeriesKey && focusedSeriesKey !== b.sk && focusedSeriesKey !== cl.shortProg ? 0.32 : 0.9" />
+                  <rect :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="2" :fill="b.color" :opacity="focusedSeriesKey && focusedSeriesKey !== b.sk && focusedSeriesKey !== cl.shortProg ? 0.24 : 0.88" />
                   <template v-if="showRangeBand">
-                    <line :x1="b.x + b.w / 2" :y1="b.yPeak" :x2="b.x + b.w / 2" :y2="Math.min(groupedBarData.padT + groupedBarData.innerH, b.yLow)" stroke="#0f172a" stroke-width="1.3" />
-                    <line :x1="b.x + 1.5" :y1="b.yPeak" :x2="b.x + b.w - 1.5" :y2="b.yPeak" stroke="#0f172a" stroke-width="1.3" />
-                    <line v-if="b.yLow > b.y + 1" :x1="b.x + 2" :y1="b.yLow" :x2="b.x + b.w - 2" :y2="b.yLow" stroke="#ffffff" stroke-width="1.3" />
+                    <line :x1="b.x + b.w / 2" :y1="b.yPeak" :x2="b.x + b.w / 2" :y2="Math.min(groupedBarData.padT + groupedBarData.innerH, b.yLow)" stroke="#0f172a" stroke-width="1.35" />
+                    <line :x1="b.x + Math.max(1.5, b.w * 0.2)" :y1="b.yPeak" :x2="b.x + b.w - Math.max(1.5, b.w * 0.2)" :y2="b.yPeak" stroke="#0f172a" stroke-width="1.35" />
                   </template>
-                  <text v-if="showValueLabels && b.w >= 12" :x="b.x + b.w / 2" :y="Math.max(groupedBarData.padT + 9, Math.min(b.y, b.yPeak) - 3)" text-anchor="middle" font-size="8.2" fill="#1e293b" font-family="Consolas, monospace">{{ fmtMetric(b.meanV) }}</text>
+                  <text v-if="showValueLabels && b.w >= 15" :x="b.x + b.w / 2" :y="Math.max(groupedBarData.padT + 11, Math.min(b.y, b.yPeak) - 4)" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f172a" font-family="Consolas, monospace" class="svg-halo">{{ fmtMetric(b.meanV) }}</text>
                 </g>
               </template>
             </g>
           </svg>
         </template>
 
-        <!-- 2. 多序列折线图（含多轮 [Min, HWM] 区间包络带、95% CI 误差柱与逐轮散点） -->
+        <!-- 2. 自适应数据聚焦折线图（开放式坐标轴 + 单调平滑曲线 + 右侧直标序列名 / 双行可读横轴） -->
         <template v-else-if="activeChart === 'scaling_line' && scalingLineData">
           <div class="mini-legend">
-            <span v-for="s in scalingLineData.mappedSeries" :key="s.progName">
+            <span
+              v-for="s in scalingLineData.mappedSeries"
+              :key="s.progName"
+              style="cursor: pointer"
+              @mouseenter="focusedSeriesKey = s.shortName"
+              @mouseleave="focusedSeriesKey = null"
+            >
               <i :style="{ background: s.color }"></i>{{ s.shortName }}
             </span>
-            <span v-if="showRangeBand" class="whisker-hint">┴─█─┬ [Min, 95%CI, HWM]</span>
+            <span v-if="showRangeBand && scalingLineData.isFocusedItems" class="whisker-hint">┴─█─┬ [Min, 95%CI, HWM]</span>
           </div>
           <svg
             :viewBox="`0 0 ${scalingLineData.W} ${scalingLineData.H}`"
@@ -5400,26 +5889,31 @@ function exportCurrentChart(format: 'svg' | 'png') {
             @mousemove="onMcgSvgMove('scaling_line', $event, scalingLineData.W, scalingLineData.H)"
             @mouseleave="onMcgSvgLeave('scaling_line')"
           >
-            <rect :x="scalingLineData.padL" :y="scalingLineData.padT" :width="scalingLineData.innerW" :height="scalingLineData.innerH" fill="#f9fbfd" stroke="#c5ceda" />
             <g v-for="(yt, i) in scalingLineData.yTicks" :key="i">
-              <line v-if="showGridLines" :x1="scalingLineData.padL" :y1="yt.y" :x2="scalingLineData.W - scalingLineData.padR" :y2="yt.y" stroke="#e2e8f0" />
-              <text :x="scalingLineData.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="10" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+              <line v-if="showGridLines" :x1="scalingLineData.padL" :y1="yt.y" :x2="scalingLineData.padL + scalingLineData.innerW" :y2="yt.y" stroke="#e9eef5" stroke-width="1" />
+              <line :x1="scalingLineData.padL - 4" :y1="yt.y" :x2="scalingLineData.padL" :y2="yt.y" stroke="#94a3b8" stroke-width="1" />
+              <text :x="scalingLineData.padL - 8" :y="yt.y + 4" text-anchor="end" font-size="11" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
             </g>
             <g v-for="(xt, i) in scalingLineData.xTicks" :key="i">
-              <line v-if="showGridLines" :x1="xt.x" :y1="scalingLineData.padT" :x2="xt.x" :y2="scalingLineData.padT + scalingLineData.innerH" stroke="#edf2f7" />
-              <text :x="xt.x" :y="scalingLineData.H - 12" text-anchor="middle" font-size="9.5" fill="#1e293b" font-weight="600" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ xt.label }}</text>
+              <line v-if="showGridLines" :x1="xt.x" :y1="scalingLineData.padT" :x2="xt.x" :y2="scalingLineData.padT + scalingLineData.innerH" stroke="#f1f5f9" stroke-width="1" />
+              <line :x1="xt.x" :y1="scalingLineData.padT + scalingLineData.innerH" :x2="xt.x" :y2="scalingLineData.padT + scalingLineData.innerH + 4" stroke="#94a3b8" stroke-width="1" />
+              <text v-if="xt.label" :x="xt.x" :y="scalingLineData.padT + scalingLineData.innerH + 18" text-anchor="middle" font-size="10.8" fill="#0f172a" font-weight="700" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ xt.label }}</text>
+              <text v-if="xt.subLabel" :x="xt.x" :y="scalingLineData.padT + scalingLineData.innerH + 33" text-anchor="middle" font-size="9.6" fill="#64748b" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ xt.subLabel }}</text>
             </g>
+            <line :x1="scalingLineData.padL" :y1="scalingLineData.padT" :x2="scalingLineData.padL" :y2="scalingLineData.padT + scalingLineData.innerH" stroke="#cbd5e1" stroke-width="1.1" />
+            <line :x1="scalingLineData.padL" :y1="scalingLineData.padT + scalingLineData.innerH" :x2="scalingLineData.padL + scalingLineData.innerW" :y2="scalingLineData.padT + scalingLineData.innerH" stroke="#94a3b8" stroke-width="1.3" />
+
             <g v-if="showMeanRefLine">
-              <line :x1="scalingLineData.padL" :y1="scalingLineData.meanY" :x2="scalingLineData.W - scalingLineData.padR" :y2="scalingLineData.meanY" stroke="#526071" stroke-width="1.2" stroke-dasharray="4 3" />
-              <text :x="scalingLineData.W - scalingLineData.padR - 4" :y="scalingLineData.meanY - 4" text-anchor="end" font-size="9" font-weight="700" fill="#334155" font-family="Consolas, monospace">Mean {{ scalingLineData.meanLabel }}</text>
+              <line :x1="scalingLineData.padL" :y1="scalingLineData.meanY" :x2="scalingLineData.padL + scalingLineData.innerW" :y2="scalingLineData.meanY" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5 3" />
+              <text :x="scalingLineData.padL + 6" :y="Math.max(scalingLineData.padT + 11, scalingLineData.meanY - 5)" font-size="9.8" font-weight="700" fill="#475569" font-family="Consolas, monospace" class="svg-halo">Mean {{ scalingLineData.meanLabel }}</text>
             </g>
 
-            <!-- 多轮实测 [Min, HWM] 阴影包络与 95%CI 竖向误差须 -->
-            <template v-if="showRangeBand">
+            <!-- 单点聚焦模式下的多轮实测 [Min, HWM] 阴影包络与 95%CI 胶囊误差柱 -->
+            <template v-if="showRangeBand && scalingLineData.intervalBars.length">
               <polygon
                 v-if="scalingLineData.rangeBandPolygon"
                 :points="scalingLineData.rangeBandPolygon"
-                fill="rgba(43, 76, 126, 0.09)"
+                fill="rgba(31, 111, 84, 0.07)"
               />
               <g
                 v-for="ib in scalingLineData.intervalBars"
@@ -5427,101 +5921,162 @@ function exportCurrentChart(format: 'svg' | 'png') {
                 style="cursor: pointer"
                 @click.stop="probeByUid(ib.uid)"
               >
-                <line :x1="ib.cx" :y1="ib.yHigh" :x2="ib.cx" :y2="ib.yLow" stroke="#64748b" stroke-width="1.2" />
-                <line :x1="ib.cx - 3.5" :y1="ib.yHigh" :x2="ib.cx + 3.5" :y2="ib.yHigh" stroke="#8c3f39" stroke-width="1.3" />
-                <line :x1="ib.cx - 3.5" :y1="ib.yLow" :x2="ib.cx + 3.5" :y2="ib.yLow" stroke="#4a738c" stroke-width="1.3" />
+                <line :x1="ib.cx" :y1="ib.yHigh" :x2="ib.cx" :y2="ib.yLow" :stroke="ib.color" stroke-width="1.35" opacity="0.55" />
+                <line :x1="ib.cx - 4" :y1="ib.yHigh" :x2="ib.cx + 4" :y2="ib.yHigh" :stroke="ib.color" stroke-width="1.4" opacity="0.8" />
+                <line :x1="ib.cx - 4" :y1="ib.yLow" :x2="ib.cx + 4" :y2="ib.yLow" :stroke="ib.color" stroke-width="1.4" opacity="0.8" />
                 <rect
                   v-if="Math.abs(ib.yCiLo - ib.yCiHi) >= 1.5"
-                  :x="ib.cx - 2.4"
+                  :x="ib.cx - 3"
                   :y="Math.min(ib.yCiLo, ib.yCiHi)"
-                  width="4.8"
-                  :height="Math.max(2, Math.abs(ib.yCiLo - ib.yCiHi))"
-                  rx="1"
-                  fill="rgba(43, 76, 126, 0.35)"
+                  width="6"
+                  :height="Math.max(2.5, Math.abs(ib.yCiLo - ib.yCiHi))"
+                  rx="2"
+                  :fill="ib.color"
+                  fill-opacity="0.28"
                 />
                 <circle
                   v-for="(rd, ri) in ib.rawDots"
                   :key="ri"
                   :cx="rd.cx"
                   :cy="rd.cy"
-                  r="1.9"
-                  fill="#1e293b"
-                  opacity="0.55"
+                  r="2.1"
+                  :fill="ib.color"
+                  opacity="0.65"
                   @mouseenter="hoveredTip = rd.tip"
                 />
               </g>
             </template>
 
-            <g v-for="s in scalingLineData.mappedSeries" :key="s.progName" :opacity="focusedSeriesKey && focusedSeriesKey !== s.shortName ? 0.28 : 1">
-              <path :d="s.path" fill="none" :stroke="s.color" :stroke-width="focusedSeriesKey === s.shortName ? 2.8 : s.dashed ? 1.5 : 2.1" :stroke-dasharray="s.dashed ? '4 2' : undefined" />
+            <g
+              v-for="s in scalingLineData.mappedSeries"
+              :key="s.progName"
+              :opacity="focusedSeriesKey && focusedSeriesKey !== s.shortName && !scalingLineData.isFocusedItems ? 0.18 : 1"
+            >
+              <path
+                :d="s.path"
+                fill="none"
+                :stroke="s.color"
+                :stroke-width="focusedSeriesKey === s.shortName ? 3.0 : s.dashed ? 1.65 : 2.25"
+                :stroke-dasharray="s.dashed ? '5 3' : undefined"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <!-- 右侧直接尾标（免去视线在图例与曲线间来回跳动） -->
+              <g
+                v-if="s.endLabel && !scalingLineData.isFocusedItems"
+                style="cursor: pointer"
+                @mouseenter="focusedSeriesKey = s.shortName"
+                @mouseleave="focusedSeriesKey = null"
+                @click.stop="isolateSingleSeries(s.shortName)"
+              >
+                <line
+                  v-if="Math.abs(s.endLabel.labelY - s.endLabel.targetY) > 2"
+                  :x1="s.endLabel.x - 6"
+                  :y1="s.endLabel.targetY"
+                  :x2="s.endLabel.x - 2"
+                  :y2="s.endLabel.labelY"
+                  :stroke="s.color"
+                  stroke-width="1"
+                  opacity="0.6"
+                />
+                <text
+                  :x="s.endLabel.x"
+                  :y="s.endLabel.labelY + 3.5"
+                  font-size="10.4"
+                  font-weight="700"
+                  :fill="s.color"
+                  font-family="Consolas, 'Microsoft YaHei', sans-serif"
+                >
+                  {{ s.endLabel.text }}
+                </text>
+              </g>
+
               <g
                 v-for="(pt, pi) in s.coords"
                 :key="pi"
                 style="cursor: pointer"
                 @mouseenter="hoveredTip = (pt as any).fullTip || `${s.progName} @ ${pt.xLabel}: ${fmtMetric(pt.val)}`"
-                @click.stop="(pt as any).uid ? probeByUid((pt as any).uid) : probeByGroupKey(s.shortName)"
+                @click.stop="(pt as any).uid ? probeByUid((pt as any).uid) : isolateSingleSeries(s.shortName)"
               >
                 <template v-if="showRangeBand && pt.yLow !== undefined && pt.yHigh !== undefined && Math.abs(pt.yLow - pt.yHigh) > 2">
-                  <line :x1="pt.cx" :y1="pt.yHigh" :x2="pt.cx" :y2="pt.yLow" :stroke="s.color" stroke-width="1.2" opacity="0.6" />
-                  <line :x1="pt.cx - 3" :y1="pt.yHigh" :x2="pt.cx + 3" :y2="pt.yHigh" :stroke="s.color" stroke-width="1.2" opacity="0.7" />
-                  <line :x1="pt.cx - 3" :y1="pt.yLow" :x2="pt.cx + 3" :y2="pt.yLow" :stroke="s.color" stroke-width="1.2" opacity="0.7" />
+                  <line :x1="pt.cx" :y1="pt.yHigh" :x2="pt.cx" :y2="pt.yLow" :stroke="s.color" stroke-width="1.25" opacity="0.55" />
+                  <line :x1="pt.cx - 3.5" :y1="pt.yHigh" :x2="pt.cx + 3.5" :y2="pt.yHigh" :stroke="s.color" stroke-width="1.25" opacity="0.7" />
+                  <line :x1="pt.cx - 3.5" :y1="pt.yLow" :x2="pt.cx + 3.5" :y2="pt.yLow" :stroke="s.color" stroke-width="1.25" opacity="0.7" />
                 </template>
-                <circle v-if="s.shapeIdx === 0" :cx="pt.cx" :cy="pt.cy" r="4.0" :fill="s.color" stroke="#fff" stroke-width="1.1" />
-                <rect v-else-if="s.shapeIdx === 1" :x="pt.cx - 3.4" :y="pt.cy - 3.4" width="6.8" height="6.8" :fill="s.color" stroke="#fff" stroke-width="1" />
-                <polygon v-else-if="s.shapeIdx === 2" :points="`${pt.cx},${pt.cy - 4.6} ${pt.cx + 4.2},${pt.cy + 3.6} ${pt.cx - 4.2},${pt.cy + 3.6}`" :fill="s.color" stroke="#fff" stroke-width="1" />
-                <polygon v-else :points="`${pt.cx},${pt.cy - 4.6} ${pt.cx + 4.6},${pt.cy} ${pt.cx},${pt.cy + 4.6} ${pt.cx - 4.6},${pt.cy}`" :fill="s.color" stroke="#fff" stroke-width="1" />
-                <text v-if="showValueLabels && !s.dashed && (focusedSeriesKey === s.shortName || scalingLineData.mappedSeries.length <= 2)" :x="pt.cx" :y="Math.max(scalingLineData.padT + 10, pt.cy - 7)" text-anchor="middle" font-size="8.5" fill="#1e293b" font-family="Consolas, monospace">{{ fmtMetric(pt.val) }}</text>
+                <circle
+                  :cx="pt.cx"
+                  :cy="pt.cy"
+                  :r="s.dashed ? 3.2 : 4.3"
+                  :fill="scalingLineData.isFocusedItems && !s.dashed ? ((pt as any).dotColor || s.color) : '#ffffff'"
+                  :stroke="scalingLineData.isFocusedItems && !s.dashed ? '#ffffff' : s.color"
+                  :stroke-width="scalingLineData.isFocusedItems && !s.dashed ? 1.5 : 2.1"
+                />
+                <text
+                  v-if="showValueLabels && !s.dashed && ((pt as any).showLbl || focusedSeriesKey === s.shortName)"
+                  :x="pt.cx"
+                  :y="Math.max(scalingLineData.padT + 11, pt.cy - 9)"
+                  text-anchor="middle"
+                  font-size="9.8"
+                  font-weight="700"
+                  fill="#0f172a"
+                  font-family="Consolas, monospace"
+                  class="svg-halo"
+                >
+                  {{ fmtMetric(pt.val) }}
+                </text>
               </g>
             </g>
+
             <g v-if="scalingLineData.crosshair" style="pointer-events: none">
               <line :x1="scalingLineData.crosshair.cx" :y1="scalingLineData.padT" :x2="scalingLineData.crosshair.cx" :y2="scalingLineData.padT + scalingLineData.innerH" stroke="#334155" stroke-width="1.15" stroke-dasharray="3 2" />
-              <line :x1="scalingLineData.padL" :y1="scalingLineData.crosshair.cy" :x2="scalingLineData.W - scalingLineData.padR" :y2="scalingLineData.crosshair.cy" :stroke="scalingLineData.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
+              <line :x1="scalingLineData.padL" :y1="scalingLineData.crosshair.cy" :x2="scalingLineData.padL + scalingLineData.innerW" :y2="scalingLineData.crosshair.cy" :stroke="scalingLineData.crosshair.color" stroke-width="1.15" stroke-dasharray="3 2" />
               <g v-for="pt in scalingLineData.crosshair.points" :key="'sl-pt-' + pt.id">
-                <circle :cx="scalingLineData.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 4 : 3" :fill="pt.color" stroke="#ffffff" stroke-width="1" />
+                <circle :cx="scalingLineData.crosshair.cx" :cy="pt.cy" :r="pt.isPrimary ? 4.5 : 3.2" :fill="pt.color" stroke="#ffffff" stroke-width="1.2" />
               </g>
-              <rect :x="scalingLineData.crosshair.xPillX" :y="scalingLineData.padT + scalingLineData.innerH + 2" width="72" height="14" rx="2" fill="#1e293b" />
-              <text :x="scalingLineData.crosshair.xPillX + 36" :y="scalingLineData.padT + scalingLineData.innerH + 12" text-anchor="middle" font-size="8.5" font-weight="700" fill="#f8fafc" font-family="Consolas, monospace">X={{ scalingLineData.crosshair.xShort }}</text>
-              <rect x="2" :y="scalingLineData.crosshair.yPillY" :width="scalingLineData.padL - 5" height="14" rx="2" :fill="scalingLineData.crosshair.color" />
-              <text :x="2 + (scalingLineData.padL - 5) / 2" :y="scalingLineData.crosshair.yPillY + 10" text-anchor="middle" font-size="8.3" font-weight="700" fill="#ffffff" font-family="Consolas, monospace">{{ scalingLineData.crosshair.yShort }}</text>
-              <rect :x="scalingLineData.crosshair.boxX" :y="scalingLineData.crosshair.boxY" :width="scalingLineData.crosshair.boxW" :height="scalingLineData.crosshair.boxH" rx="2.5" fill="rgba(255,255,255,0.96)" stroke="#334155" stroke-width="1" />
-              <text :x="scalingLineData.crosshair.boxX + 7" :y="scalingLineData.crosshair.boxY + 13" font-size="9" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ scalingLineData.crosshair.xHeader }}</text>
+              <rect x="2" :y="scalingLineData.crosshair.yPillY" :width="scalingLineData.padL - 7" height="16" rx="2.5" :fill="scalingLineData.crosshair.color" />
+              <text :x="2 + (scalingLineData.padL - 7) / 2" :y="scalingLineData.crosshair.yPillY + 11.5" text-anchor="middle" font-size="9.2" font-weight="700" fill="#ffffff" font-family="Consolas, monospace">{{ scalingLineData.crosshair.yShort }}</text>
+              <rect :x="scalingLineData.crosshair.boxX" :y="scalingLineData.crosshair.boxY" :width="scalingLineData.crosshair.boxW" :height="scalingLineData.crosshair.boxH" rx="3" fill="rgba(255,255,255,0.97)" stroke="#94a3b8" stroke-width="1" />
+              <text :x="scalingLineData.crosshair.boxX + 8" :y="scalingLineData.crosshair.boxY + 14" font-size="9.8" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', monospace">{{ scalingLineData.crosshair.xHeader }}</text>
               <g v-for="(pt, pi) in scalingLineData.crosshair.points" :key="'sl-r-' + pt.id">
-                <rect :x="scalingLineData.crosshair.boxX + 7" :y="scalingLineData.crosshair.boxY + 18.5 + pi * 13.5" width="6" height="6" rx="1" :fill="pt.color" />
-                <text :x="scalingLineData.crosshair.boxX + 16" :y="scalingLineData.crosshair.boxY + 24.5 + pi * 13.5" font-size="8.8" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }} Y = {{ pt.yFmt }}</text>
+                <rect :x="scalingLineData.crosshair.boxX + 8" :y="scalingLineData.crosshair.boxY + 20 + pi * 14" width="7" height="7" rx="1.5" :fill="pt.color" />
+                <text :x="scalingLineData.crosshair.boxX + 19" :y="scalingLineData.crosshair.boxY + 26.5 + pi * 14" font-size="9.4" :font-weight="pt.isPrimary ? '700' : '500'" :fill="pt.isPrimary ? pt.color : '#334155'" font-family="Consolas, 'Microsoft YaHei', monospace">{{ pt.label }}  {{ pt.yFmt }}</text>
               </g>
             </g>
           </svg>
         </template>
 
-        <!-- 3. 垂直箱线 + 抖动散点分布大图 -->
+        <!-- 3. 垂直箱线 + 抖动散点分布大图 (开放式科研坐标轴) -->
         <template v-else-if="activeChart === 'boxplot_strip' && boxplotStripData">
           <svg :viewBox="`0 0 ${boxplotStripData.W} ${boxplotStripData.H}`" class="chart-svg large">
-            <rect :x="boxplotStripData.padL" :y="boxplotStripData.padT" :width="boxplotStripData.innerW" :height="boxplotStripData.innerH" fill="#f9fbfd" stroke="#c5ceda" />
             <g v-for="(yt, i) in boxplotStripData.yTicks" :key="i">
-              <line v-if="showGridLines" :x1="boxplotStripData.padL" :y1="yt.y" :x2="boxplotStripData.W - boxplotStripData.padR" :y2="yt.y" stroke="#e2e8f0" />
-              <text :x="boxplotStripData.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="10" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+              <line v-if="showGridLines" :x1="boxplotStripData.padL" :y1="yt.y" :x2="boxplotStripData.W - boxplotStripData.padR" :y2="yt.y" stroke="#e9eef5" stroke-width="1" />
+              <line :x1="boxplotStripData.padL - 4" :y1="yt.y" :x2="boxplotStripData.padL" :y2="yt.y" stroke="#94a3b8" stroke-width="1" />
+              <text :x="boxplotStripData.padL - 8" :y="yt.y + 4" text-anchor="end" font-size="11" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
             </g>
+            <line :x1="boxplotStripData.padL" :y1="boxplotStripData.padT" :x2="boxplotStripData.padL" :y2="boxplotStripData.padT + boxplotStripData.innerH" stroke="#cbd5e1" stroke-width="1.1" />
+            <line :x1="boxplotStripData.padL" :y1="boxplotStripData.padT + boxplotStripData.innerH" :x2="boxplotStripData.W - boxplotStripData.padR" :y2="boxplotStripData.padT + boxplotStripData.innerH" stroke="#94a3b8" stroke-width="1.3" />
             <g v-if="showMeanRefLine">
-              <line :x1="boxplotStripData.padL" :y1="boxplotStripData.meanY" :x2="boxplotStripData.W - boxplotStripData.padR" :y2="boxplotStripData.meanY" stroke="#526071" stroke-width="1.2" stroke-dasharray="4 3" />
-              <text :x="boxplotStripData.W - boxplotStripData.padR - 4" :y="boxplotStripData.meanY - 4" text-anchor="end" font-size="9" font-weight="700" fill="#334155" font-family="Consolas, monospace">Mean {{ boxplotStripData.meanLabel }}</text>
+              <line :x1="boxplotStripData.padL" :y1="boxplotStripData.meanY" :x2="boxplotStripData.W - boxplotStripData.padR" :y2="boxplotStripData.meanY" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5 3" />
+              <text :x="boxplotStripData.W - boxplotStripData.padR - 4" :y="boxplotStripData.meanY - 5" text-anchor="end" font-size="10" font-weight="700" fill="#334155" font-family="Consolas, monospace" class="svg-halo">Mean {{ boxplotStripData.meanLabel }}</text>
             </g>
             <g
               v-for="g in boxplotStripData.groups"
               :key="g.key"
               style="cursor: pointer"
-              :opacity="focusedSeriesKey && focusedSeriesKey !== g.key ? 0.32 : 1"
+              :opacity="focusedSeriesKey && focusedSeriesKey !== g.key ? 0.25 : 1"
               @mouseenter="hoveredTip = `${g.key} (n=${g.n}): Min=${fmtMetric(g.minV)} · Q1=${fmtMetric(g.q1)} · P50=${fmtMetric(g.med)} · Q3=${fmtMetric(g.q3)} · Max=${fmtMetric(g.maxV)}`"
               @click.stop="probeByGroupKey(g.key)"
             >
               <line :x1="g.cx" :y1="g.yMax" :x2="g.cx" :y2="g.yMin" stroke="#475569" stroke-width="1.4" />
-              <line :x1="g.cx - g.boxW * 0.35" :y1="g.yMax" :x2="g.cx + g.boxW * 0.35" :y2="g.yMax" stroke="#475569" stroke-width="1.4" />
-              <line :x1="g.cx - g.boxW * 0.35" :y1="g.yMin" :x2="g.cx + g.boxW * 0.35" :y2="g.yMin" stroke="#475569" stroke-width="1.4" />
-              <rect :x="g.cx - g.boxW / 2" :y="g.yQ3" :width="g.boxW" :height="Math.max(3, g.yQ1 - g.yQ3)" :fill="g.color" fill-opacity="0.18" :stroke="g.color" stroke-width="1.5" />
-              <line :x1="g.cx - g.boxW / 2" :y1="g.yMed" :x2="g.cx + g.boxW / 2" :y2="g.yMed" :stroke="g.color" stroke-width="2.4" />
-              <polygon :points="`${g.cx},${g.yMean - 4} ${g.cx + 4},${g.yMean} ${g.cx},${g.yMean + 4} ${g.cx - 4},${g.yMean}`" fill="#0f172a" />
-              <circle v-for="(d, di) in g.dots" :key="di" :cx="d.x" :cy="d.y" r="2.8" :fill="g.color" opacity="0.78" />
-              <text v-if="showValueLabels" :x="g.cx" :y="Math.max(boxplotStripData.padT + 10, g.yMax - 5)" text-anchor="middle" font-size="8.6" font-weight="700" fill="#1e293b" font-family="Consolas, monospace">{{ fmtMetric(g.maxV) }}</text>
-              <text :x="g.cx" :y="boxplotStripData.H - 14" text-anchor="middle" font-size="10" fill="#0f172a" font-weight="700" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ g.key }} (n={{ g.n }})</text>
+              <line :x1="g.cx - g.boxW * 0.34" :y1="g.yMax" :x2="g.cx + g.boxW * 0.34" :y2="g.yMax" stroke="#475569" stroke-width="1.4" />
+              <line :x1="g.cx - g.boxW * 0.34" :y1="g.yMin" :x2="g.cx + g.boxW * 0.34" :y2="g.yMin" stroke="#475569" stroke-width="1.4" />
+              <rect :x="g.cx - g.boxW / 2" :y="g.yQ3" :width="g.boxW" :height="Math.max(4, g.yQ1 - g.yQ3)" rx="2" :fill="g.color" fill-opacity="0.16" :stroke="g.color" stroke-width="1.8" />
+              <line :x1="g.cx - g.boxW / 2" :y1="g.yMed" :x2="g.cx + g.boxW / 2" :y2="g.yMed" :stroke="g.color" stroke-width="2.6" />
+              <circle :cx="g.cx" :cy="g.yMean" r="3.2" fill="#ffffff" :stroke="g.color" stroke-width="1.8" />
+              <circle v-for="(d, di) in g.dots" :key="di" :cx="d.x" :cy="d.y" r="2.8" :fill="g.color" opacity="0.72" />
+              <text v-if="showValueLabels" :x="g.cx" :y="Math.max(boxplotStripData.padT + 11, g.yMax - 6)" text-anchor="middle" font-size="9.6" font-weight="700" fill="#0f172a" font-family="Consolas, monospace" class="svg-halo">{{ fmtMetric(g.maxV) }}</text>
+              <text :x="g.cx" :y="boxplotStripData.H - 22" text-anchor="middle" font-size="10.8" fill="#0f172a" font-weight="700" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ g.key }}</text>
+              <text :x="g.cx" :y="boxplotStripData.H - 8" text-anchor="middle" font-size="9.5" fill="#64748b" font-family="Consolas, monospace">n={{ g.n }}</text>
             </g>
           </svg>
         </template>
@@ -5533,11 +6088,11 @@ function exportCurrentChart(format: 'svg' | 'png') {
               v-for="(cn, ci) in heatmapSvgData.colNames"
               :key="'hc-' + ci"
               :x="heatmapSvgData.padL + ci * heatmapSvgData.cellW + heatmapSvgData.cellW / 2"
-              :y="heatmapSvgData.padT - 10"
+              :y="heatmapSvgData.padT - 12"
               text-anchor="middle"
-              font-size="10"
+              font-size="10.8"
               font-weight="700"
-              fill="#1e293b"
+              fill="#0f172a"
               font-family="Consolas, 'Microsoft YaHei', sans-serif"
             >
               {{ cn }}
@@ -5545,10 +6100,10 @@ function exportCurrentChart(format: 'svg' | 'png') {
             <text
               v-for="(rn, ri) in heatmapSvgData.rowNames"
               :key="'hr-' + ri"
-              :x="heatmapSvgData.padL - 8"
-              :y="heatmapSvgData.padT + ri * heatmapSvgData.cellH + 18"
+              :x="heatmapSvgData.padL - 10"
+              :y="heatmapSvgData.padT + ri * heatmapSvgData.cellH + heatmapSvgData.cellH / 2 + 4"
               text-anchor="end"
-              font-size="10.2"
+              font-size="11"
               font-weight="700"
               fill="#0f172a"
               font-family="Consolas, 'Microsoft YaHei', sans-serif"
@@ -5568,15 +6123,16 @@ function exportCurrentChart(format: 'svg' | 'png') {
                 :y="c.y"
                 :width="heatmapSvgData.cellW"
                 :height="heatmapSvgData.cellH"
+                rx="2"
                 :fill="c.fill"
                 stroke="#ffffff"
-                stroke-width="1.2"
+                stroke-width="2"
               />
               <text
                 :x="c.x + heatmapSvgData.cellW / 2"
-                :y="c.y + 18"
+                :y="c.y + heatmapSvgData.cellH / 2 + 4"
                 text-anchor="middle"
-                font-size="10"
+                font-size="10.6"
                 font-weight="700"
                 :fill="c.fg"
                 font-family="Consolas, monospace"
@@ -5601,40 +6157,52 @@ function exportCurrentChart(format: 'svg' | 'png') {
               width="12"
               :height="heatmapSvgData.legendH"
               fill="none"
-              stroke="#64748b"
+              stroke="#94a3b8"
             />
-            <text :x="heatmapSvgData.legendX + 16" :y="heatmapSvgData.padT + 9" font-size="9.2" fill="#0f172a" font-family="Consolas, monospace">{{ heatmapSvgData.maxLabel }}</text>
-            <text :x="heatmapSvgData.legendX + 16" :y="heatmapSvgData.padT + heatmapSvgData.legendH" font-size="9.2" fill="#475569" font-family="Consolas, monospace">{{ heatmapSvgData.minLabel }}</text>
+            <text :x="heatmapSvgData.legendX + 17" :y="heatmapSvgData.padT + 10" font-size="10" font-weight="700" fill="#0f172a" font-family="Consolas, monospace">{{ heatmapSvgData.maxLabel }}</text>
+            <text :x="heatmapSvgData.legendX + 17" :y="heatmapSvgData.padT + heatmapSvgData.legendH" font-size="10" fill="#475569" font-family="Consolas, monospace">{{ heatmapSvgData.minLabel }}</text>
           </svg>
         </template>
 
-        <!-- 5. 多通道敏感度雷达图 -->
+        <!-- 5. 多干扰原语敏感度雷达图 -->
         <template v-else-if="activeChart === 'radar_spider' && radarSvgData">
-          <svg :viewBox="`0 0 ${radarSvgData.W} ${radarSvgData.H}`" class="chart-svg large" style="max-width: 680px; margin: 0 auto">
+          <svg :viewBox="`0 0 ${radarSvgData.W} ${radarSvgData.H}`" class="chart-svg large" style="max-width: 780px; margin: 0 auto">
             <g v-for="(rg, ri) in radarSvgData.rings" :key="ri">
-              <polygon :points="rg.points" fill="none" stroke="#cbd5e1" stroke-width="1" />
-              <text :x="radarSvgData.cx + 4" :y="radarSvgData.cy - 96 * rg.ratio + 9" font-size="8.8" fill="#64748b" font-family="Consolas, monospace">{{ rg.valLabel }}</text>
+              <polygon :points="rg.points" :fill="ri % 2 === 0 ? 'rgba(241,245,249,0.45)' : 'none'" stroke="#cbd5e1" stroke-width="1" />
+              <text :x="radarSvgData.cx + 5" :y="radarSvgData.cy - radarSvgData.R * rg.ratio + 11" font-size="9.6" fill="#475569" font-family="Consolas, monospace" class="svg-halo">{{ rg.valLabel }}</text>
             </g>
             <g v-for="(sp, si) in radarSvgData.spokes" :key="si">
               <line :x1="radarSvgData.cx" :y1="radarSvgData.cy" :x2="sp.x2" :y2="sp.y2" stroke="#cbd5e1" />
-              <text :x="sp.lx" :y="sp.ly + 3.5" text-anchor="middle" font-size="10.2" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ sp.label }}</text>
+              <text :x="sp.lx" :y="sp.ly + 4" text-anchor="middle" font-size="11.2" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ sp.label }}</text>
             </g>
-            <g v-for="pg in radarSvgData.polygons" :key="pg.progName">
-              <polygon :points="pg.points" :fill="pg.color" fill-opacity="0.14" :stroke="pg.color" stroke-width="2.2" />
+            <g
+              v-for="pg in radarSvgData.polygons"
+              :key="pg.progName"
+              :opacity="focusedSeriesKey && focusedSeriesKey !== pg.shortName ? 0.16 : 1"
+            >
+              <polygon :points="pg.points" :fill="pg.color" :fill-opacity="focusedSeriesKey === pg.shortName ? 0.24 : 0.12" :stroke="pg.color" :stroke-width="focusedSeriesKey === pg.shortName ? 3 : 2.2" />
               <circle
                 v-for="(nd, ni) in pg.nodes"
                 :key="ni"
                 :cx="nd.x"
                 :cy="nd.y"
-                r="3.6"
+                r="4"
                 :fill="pg.color"
                 stroke="#fff"
+                stroke-width="1.3"
                 @mouseenter="hoveredTip = `${pg.progName} [${nd.axis}]: ${fmtMetric(nd.val)}`"
               />
             </g>
-            <g v-for="(pg, pi) in radarSvgData.polygons" :key="'rl-' + pi">
-              <rect x="372" :y="34 + pi * 24" width="12" height="12" :fill="pg.color" />
-              <text x="390" :y="44 + pi * 24" font-size="10.5" fill="#0f172a" font-weight="700" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ pg.shortName }}</text>
+            <g
+              v-for="(pg, pi) in radarSvgData.polygons"
+              :key="'rl-' + pi"
+              style="cursor: pointer"
+              @mouseenter="focusedSeriesKey = pg.shortName"
+              @mouseleave="focusedSeriesKey = null"
+              @click.stop="isolateSingleSeries(pg.shortName)"
+            >
+              <rect x="462" :y="42 + pi * 27" width="12" height="12" rx="2" :fill="pg.color" />
+              <text x="480" :y="52.5 + pi * 27" font-size="11.2" fill="#0f172a" font-weight="700" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ pg.shortName }}</text>
             </g>
           </svg>
         </template>
@@ -6042,73 +6610,75 @@ function exportCurrentChart(format: 'svg' | 'png') {
           </template>
         </template>
 
-        <!-- 13. 小提琴图 (对称小提琴 / 横向云雨图) -->
+        <!-- 13. 小提琴图 (对称小提琴 / 横向云雨图 · 开放式科研坐标轴) -->
         <template v-else-if="activeChart === 'violin_raincloud' && violinRaincloudData && symmetricViolinData">
           <template v-if="violinStyle === 'symmetric'">
             <div class="mini-legend">
-              <span>KDE · [Q1, Q3] · ○ P50 · ◆ Max</span>
+              <span>KDE 核密度 · 黑柱 [Q1, Q3] · ○ P50 中位 · ◆ 极值上界</span>
             </div>
             <svg :viewBox="`0 0 ${symmetricViolinData.W} ${symmetricViolinData.H}`" class="chart-svg large">
-              <rect :x="symmetricViolinData.padL" :y="symmetricViolinData.padT" :width="symmetricViolinData.innerW" :height="symmetricViolinData.innerH" fill="#f9fbfd" stroke="#c5ceda" />
               <g v-for="(yt, yi) in symmetricViolinData.yTicks" :key="yi">
-                <line v-if="showGridLines" :x1="symmetricViolinData.padL" :y1="yt.y" :x2="symmetricViolinData.W - symmetricViolinData.padR" :y2="yt.y" stroke="#e2e8f0" />
-                <text :x="symmetricViolinData.padL - 6" :y="yt.y + 3.5" text-anchor="end" font-size="9.8" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
+                <line v-if="showGridLines" :x1="symmetricViolinData.padL" :y1="yt.y" :x2="symmetricViolinData.W - symmetricViolinData.padR" :y2="yt.y" stroke="#e9eef5" stroke-width="1" />
+                <line :x1="symmetricViolinData.padL - 4" :y1="yt.y" :x2="symmetricViolinData.padL" :y2="yt.y" stroke="#94a3b8" stroke-width="1" />
+                <text :x="symmetricViolinData.padL - 8" :y="yt.y + 4" text-anchor="end" font-size="11" fill="#475569" font-family="Consolas, monospace">{{ yt.label }}</text>
               </g>
+              <line :x1="symmetricViolinData.padL" :y1="symmetricViolinData.padT" :x2="symmetricViolinData.padL" :y2="symmetricViolinData.padT + symmetricViolinData.innerH" stroke="#cbd5e1" stroke-width="1.1" />
+              <line :x1="symmetricViolinData.padL" :y1="symmetricViolinData.padT + symmetricViolinData.innerH" :x2="symmetricViolinData.W - symmetricViolinData.padR" :y2="symmetricViolinData.padT + symmetricViolinData.innerH" stroke="#94a3b8" stroke-width="1.3" />
               <g v-if="showMeanRefLine">
-                <line :x1="symmetricViolinData.padL" :y1="symmetricViolinData.meanY" :x2="symmetricViolinData.W - symmetricViolinData.padR" :y2="symmetricViolinData.meanY" stroke="#526071" stroke-width="1.2" stroke-dasharray="4 3" />
-                <text :x="symmetricViolinData.W - symmetricViolinData.padR - 4" :y="symmetricViolinData.meanY - 4" text-anchor="end" font-size="9" font-weight="700" fill="#334155" font-family="Consolas, monospace">Mean {{ symmetricViolinData.meanLabel }}</text>
+                <line :x1="symmetricViolinData.padL" :y1="symmetricViolinData.meanY" :x2="symmetricViolinData.W - symmetricViolinData.padR" :y2="symmetricViolinData.meanY" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5 3" />
+                <text :x="symmetricViolinData.W - symmetricViolinData.padR - 4" :y="symmetricViolinData.meanY - 5" text-anchor="end" font-size="10" font-weight="700" fill="#334155" font-family="Consolas, monospace" class="svg-halo">Mean {{ symmetricViolinData.meanLabel }}</text>
               </g>
               <g
                 v-for="vl in symmetricViolinData.violins"
                 :key="vl.key"
                 style="cursor: pointer"
-                :opacity="focusedSeriesKey && focusedSeriesKey !== vl.key ? 0.28 : 1"
+                :opacity="focusedSeriesKey && focusedSeriesKey !== vl.key ? 0.22 : 1"
                 @mouseenter="hoveredTip = `${vl.key} (n=${vl.n}): Min=${fmtMetric(vl.minV)} · Q1=${fmtMetric(vl.q1)} · P50=${fmtMetric(vl.med)} · Q3=${fmtMetric(vl.q3)} · Max=${fmtMetric(vl.maxV)}`"
                 @click.stop="probeByGroupKey(vl.key)"
               >
-                <path :d="vl.violinPath" :fill="vl.color" fill-opacity="0.28" :stroke="vl.color" stroke-width="1.8" />
-                <circle v-for="(d, di) in vl.dots" :key="di" :cx="d.cx" :cy="d.cy" r="2.0" :fill="vl.color" opacity="0.52" />
-                <!-- 内部极值细须线 + 四分位粗黑柱 + 中位数白圆点 -->
-                <line :x1="vl.cx" :y1="vl.yMax" :x2="vl.cx" :y2="vl.yMin" stroke="#1e293b" stroke-width="1.3" />
-                <rect :x="vl.cx - 3.2" :y="vl.yQ3" width="6.4" :height="Math.max(4, vl.yQ1 - vl.yQ3)" rx="2" fill="#1e293b" />
-                <circle :cx="vl.cx" :cy="vl.yMed" r="2.6" fill="#ffffff" stroke="#0f172a" stroke-width="1.1" />
-                <polygon :points="`${vl.cx},${vl.yMax - 4.2} ${vl.cx + 4.2},${vl.yMax} ${vl.cx},${vl.yMax + 4.2} ${vl.cx - 4.2},${vl.yMax}`" fill="#8c3f39" stroke="#ffffff" stroke-width="0.9" />
-                <text v-if="showValueLabels" :x="vl.cx" :y="Math.max(symmetricViolinData.padT + 10, vl.yMax - 6)" text-anchor="middle" font-size="8.6" font-weight="700" fill="#1e293b" font-family="Consolas, monospace">{{ fmtMetric(vl.maxV) }}</text>
-                <text :x="vl.cx" :y="symmetricViolinData.H - 14" text-anchor="middle" font-size="9.8" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ vl.key }} (n={{ vl.n }})</text>
+                <path :d="vl.violinPath" :fill="vl.color" fill-opacity="0.22" :stroke="vl.color" stroke-width="1.9" />
+                <circle v-for="(d, di) in vl.dots" :key="di" :cx="d.cx" :cy="d.cy" r="2.1" :fill="vl.color" opacity="0.5" />
+                <line :x1="vl.cx" :y1="vl.yMax" :x2="vl.cx" :y2="vl.yMin" stroke="#1e293b" stroke-width="1.35" />
+                <rect :x="vl.cx - 3.4" :y="vl.yQ3" width="6.8" :height="Math.max(4, vl.yQ1 - vl.yQ3)" rx="2" fill="#1e293b" />
+                <circle :cx="vl.cx" :cy="vl.yMed" r="2.8" fill="#ffffff" stroke="#0f172a" stroke-width="1.2" />
+                <polygon :points="`${vl.cx},${vl.yMax - 4.4} ${vl.cx + 4.4},${vl.yMax} ${vl.cx},${vl.yMax + 4.4} ${vl.cx - 4.4},${vl.yMax}`" fill="#dc2626" stroke="#ffffff" stroke-width="1" />
+                <text v-if="showValueLabels" :x="vl.cx" :y="Math.max(symmetricViolinData.padT + 11, vl.yMax - 7)" text-anchor="middle" font-size="9.6" font-weight="700" fill="#0f172a" font-family="Consolas, monospace" class="svg-halo">{{ fmtMetric(vl.maxV) }}</text>
+                <text :x="vl.cx" :y="symmetricViolinData.H - 22" text-anchor="middle" font-size="10.8" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ vl.key }}</text>
+                <text :x="vl.cx" :y="symmetricViolinData.H - 8" text-anchor="middle" font-size="9.5" fill="#64748b" font-family="Consolas, monospace">n={{ vl.n }}</text>
               </g>
             </svg>
           </template>
           <template v-else>
           <div class="mini-legend">
-            <span>Half-KDE · Box [Q1, P50, Q3] · ◆ Max</span>
+            <span>Half-KDE 半小提琴 · Box [Q1, P50, Q3] · ◆ Max</span>
           </div>
           <svg :viewBox="`0 0 ${violinRaincloudData.W} ${violinRaincloudData.H}`" class="chart-svg large">
-            <rect :x="violinRaincloudData.padL" :y="violinRaincloudData.padT" :width="violinRaincloudData.innerW" :height="violinRaincloudData.H - violinRaincloudData.padT - violinRaincloudData.padB" fill="#f9fbfd" stroke="#c5ceda" />
             <g v-for="(xt, xi) in violinRaincloudData.xTicks" :key="xi">
-              <line v-if="showGridLines" :x1="xt.x" :y1="violinRaincloudData.padT" :x2="xt.x" :y2="violinRaincloudData.H - violinRaincloudData.padB" stroke="#e2e8f0" />
-              <text :x="xt.x" :y="violinRaincloudData.H - 9" text-anchor="middle" font-size="9.6" fill="#475569" font-family="Consolas, monospace">{{ xt.label }}</text>
+              <line v-if="showGridLines" :x1="xt.x" :y1="violinRaincloudData.padT" :x2="xt.x" :y2="violinRaincloudData.H - violinRaincloudData.padB" stroke="#e9eef5" />
+              <text :x="xt.x" :y="violinRaincloudData.H - 9" text-anchor="middle" font-size="10.5" fill="#475569" font-family="Consolas, monospace">{{ xt.label }}</text>
             </g>
+            <line :x1="violinRaincloudData.padL" :y1="violinRaincloudData.H - violinRaincloudData.padB" :x2="violinRaincloudData.W - violinRaincloudData.padR" :y2="violinRaincloudData.H - violinRaincloudData.padB" stroke="#94a3b8" stroke-width="1.25" />
             <g v-if="showMeanRefLine">
-              <line :x1="violinRaincloudData.meanX" :y1="violinRaincloudData.padT" :x2="violinRaincloudData.meanX" :y2="violinRaincloudData.H - violinRaincloudData.padB" stroke="#526071" stroke-width="1.2" stroke-dasharray="4 3" />
-              <text :x="violinRaincloudData.meanX + 4" :y="violinRaincloudData.padT - 6" font-size="9" font-weight="700" fill="#334155" font-family="Consolas, monospace">Mean {{ violinRaincloudData.meanLabel }}</text>
+              <line :x1="violinRaincloudData.meanX" :y1="violinRaincloudData.padT" :x2="violinRaincloudData.meanX" :y2="violinRaincloudData.H - violinRaincloudData.padB" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5 3" />
+              <text :x="violinRaincloudData.meanX + 4" :y="violinRaincloudData.padT - 6" font-size="9.8" font-weight="700" fill="#334155" font-family="Consolas, monospace">Mean {{ violinRaincloudData.meanLabel }}</text>
             </g>
             <g
               v-for="ln in violinRaincloudData.lanes"
               :key="ln.key"
               style="cursor: pointer"
-              :opacity="focusedSeriesKey && focusedSeriesKey !== ln.key ? 0.28 : 1"
+              :opacity="focusedSeriesKey && focusedSeriesKey !== ln.key ? 0.24 : 1"
               @mouseenter="hoveredTip = `${ln.key} (n=${ln.n}): Min=${fmtMetric(ln.minV)} · Q1=${fmtMetric(ln.q1)} · P50=${fmtMetric(ln.med)} · Q3=${fmtMetric(ln.q3)} · Max=${fmtMetric(ln.maxV)}`"
               @click.stop="probeByGroupKey(ln.key)"
             >
-              <text :x="violinRaincloudData.padL - 8" :y="ln.baseY + 2" text-anchor="end" font-size="9.8" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ ln.key }} (n={{ ln.n }})</text>
-              <polygon :points="ln.cloudPolygon" :fill="ln.color" fill-opacity="0.22" />
-              <path :d="ln.cloudStroke" fill="none" :stroke="ln.color" stroke-width="1.7" />
-              <line :x1="ln.xMin" :y1="ln.baseY + 2" :x2="ln.xMax" :y2="ln.baseY + 2" stroke="#475569" stroke-width="1.2" />
-              <rect :x="ln.xQ1" :y="ln.baseY - 1.5" :width="Math.max(3, ln.xQ3 - ln.xQ1)" height="7" rx="1.5" fill="#ffffff" :stroke="ln.color" stroke-width="1.5" />
+              <text :x="violinRaincloudData.padL - 10" :y="ln.baseY + 3" text-anchor="end" font-size="10.8" font-weight="700" fill="#0f172a" font-family="Consolas, 'Microsoft YaHei', sans-serif">{{ ln.key }} (n={{ ln.n }})</text>
+              <polygon :points="ln.cloudPolygon" :fill="ln.color" fill-opacity="0.2" />
+              <path :d="ln.cloudStroke" fill="none" :stroke="ln.color" stroke-width="1.85" />
+              <line :x1="ln.xMin" :y1="ln.baseY + 2" :x2="ln.xMax" :y2="ln.baseY + 2" stroke="#475569" stroke-width="1.3" />
+              <rect :x="ln.xQ1" :y="ln.baseY - 1.5" :width="Math.max(3, ln.xQ3 - ln.xQ1)" height="7" rx="1.5" fill="#ffffff" :stroke="ln.color" stroke-width="1.6" />
               <line :x1="ln.xMed" :y1="ln.baseY - 2" :x2="ln.xMed" :y2="ln.baseY + 6" stroke="#0f172a" stroke-width="2.2" />
-              <polygon :points="`${ln.xMax},${ln.baseY - 2} ${ln.xMax + 3.8},${ln.baseY + 2} ${ln.xMax},${ln.baseY + 6} ${ln.xMax - 3.8},${ln.baseY + 2}`" fill="#8c3f39" />
-              <circle v-for="(d, di) in ln.drops" :key="di" :cx="d.cx" :cy="d.cy" r="2.2" :fill="ln.color" opacity="0.74" />
-              <text v-if="showValueLabels" :x="violinRaincloudData.W - violinRaincloudData.padR + 7" :y="ln.baseY + 4" font-size="9" font-weight="700" fill="#334155" font-family="Consolas, monospace">{{ ln.summary }}</text>
+              <polygon :points="`${ln.xMax},${ln.baseY - 2} ${ln.xMax + 4},${ln.baseY + 2} ${ln.xMax},${ln.baseY + 6} ${ln.xMax - 4},${ln.baseY + 2}`" fill="#dc2626" />
+              <circle v-for="(d, di) in ln.drops" :key="di" :cx="d.cx" :cy="d.cy" r="2.3" :fill="ln.color" opacity="0.72" />
+              <text v-if="showValueLabels" :x="violinRaincloudData.W - violinRaincloudData.padR + 9" :y="ln.baseY + 4" font-size="9.6" font-weight="700" fill="#334155" font-family="Consolas, monospace">{{ ln.summary }}</text>
             </g>
           </svg>
           </template>
@@ -7030,7 +7600,8 @@ function exportCurrentChart(format: 'svg' | 'png') {
   border-radius: 2px;
   cursor: pointer;
 }
-.btn-only-xs:hover { background: var(--rvs-accent); border-color: var(--rvs-accent); color: #ffffff; }
+.btn-only-xs:hover,
+.btn-only-xs.on { background: var(--rvs-accent); border-color: var(--rvs-accent); color: #ffffff; }
 .mcg-pane-foot {
   background: #eef2f7;
   border-top: 1px solid #d5dde8;
@@ -7065,12 +7636,82 @@ function exportCurrentChart(format: 'svg' | 'png') {
 .whisker-hint { color: #526071; font-size: 10.5px; margin-left: auto; }
 
 .chart-svg { width: 100%; height: auto; display: block; }
-.chart-svg.large { max-height: 380px; }
-.mcg-root.is-fullscreen .chart-svg.large { max-height: 620px; }
+.chart-svg.large { max-height: 432px; }
+.mcg-root.is-fullscreen .chart-svg.large { max-height: 660px; }
+.svg-halo {
+  paint-order: stroke;
+  stroke: #ffffff;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.mcg-focus-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 0 0 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--rvs-border, #e5e9ef);
+  font-size: 11.4px;
+}
+.mfb-left {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.mfb-left strong {
+  font-size: 12.8px;
+  color: #0f172a;
+}
+.mfb-range {
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-size: 11.2px;
+  color: #1f6f54;
+  background: #edf7f3;
+  padding: 1px 7px;
+  border-radius: 2px;
+}
+.mfb-range b { font-weight: 800; }
+.mfb-meta {
+  font-size: 11px;
+  color: #64748b;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.mfb-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mfb-chip {
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e293b;
+  padding: 2px 8px;
+  border-radius: 2px;
+  font-size: 10.8px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+}
+.mfb-chip:hover { background: #e2e8f0; }
+.mfb-chip.accent {
+  background: #e8f4ef;
+  border-color: #9ec5b5;
+  color: #165645;
+}
+.mfb-chip.accent:hover { background: #d6ede3; }
+.mfb-chip.warn {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #92400e;
+}
 .single-chart-stage {
   border: none;
   background: transparent;
-  padding: 4px 0;
+  padding: 2px 0;
 }
 
 .param-impact-stage { display: flex; flex-direction: column; gap: 10px; }
@@ -7516,8 +8157,8 @@ function exportCurrentChart(format: 'svg' | 'png') {
 }
 .mcg-workbench.split-active {
   display: grid;
-  grid-template-columns: 244px minmax(0, 1fr);
-  gap: 22px;
+  grid-template-columns: 276px minmax(0, 1fr);
+  gap: 20px;
   align-items: start;
 }
 @media (max-width: 1080px) {
@@ -7562,7 +8203,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
   background: transparent;
 }
 .sr-name-cell span {
-  max-width: 76px;
+  max-width: 114px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
