@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -27,54 +28,129 @@ class BatchCurateRequest(BaseModel):
 
 CHANNEL_FAMILY_META: dict[str, dict[str, str]] = {
     "LLC_CACHE": {
-        "label": "缓存写入测试 (WS≤LLC 缓存内工作集)",
-        "short": "缓存写入测试(≤LLC)",
-        "hw_unit": "测试配置名 · 预设目标: 共享缓存内工作集（非硬件通道占用率实测）",
-        "ac20193_id": "TEST-CACHE-IN",
+        "label": "缓存写原语 (WS≤LLC 缓存内工作集)",
+        "short": "缓存写原语(≤LLC)",
+        "hw_unit": "干扰原语配置 · 预设目标: 共享缓存内工作集（非硬件通道占用率实测）",
+        "ac20193_id": "PRIM-CACHE-IN",
     },
     "CACHE_SPILL": {
-        "label": "缓存溢出写入测试 (WS>LLC 超缓存工作集)",
-        "short": "缓存溢出测试(>LLC)",
-        "hw_unit": "测试配置名 · 总工作集超出板载 LLC 容量（同时触发缓存替换与主存访存）",
-        "ac20193_id": "TEST-CACHE-SPILL",
+        "label": "缓存溢出原语 (WS>LLC 超缓存工作集)",
+        "short": "缓存溢出原语(>LLC)",
+        "hw_unit": "干扰原语配置 · 总工作集超出板载 LLC 容量（同时触发缓存替换与主存访存）",
+        "ac20193_id": "PRIM-CACHE-SPILL",
     },
     "DRAM_ROW": {
-        "label": "跨行步长访存测试 (Row-Stride 测试名)",
-        "short": "跨行步长测试",
-        "hw_unit": "测试配置名 · 大步长跨行访存负载（非 DRAM 行缓冲硬件占用率实测）",
-        "ac20193_id": "TEST-ROW-STRIDE",
+        "label": "跨行步长原语 (Row-Stride 干扰原语)",
+        "short": "跨行步长原语",
+        "hw_unit": "干扰原语配置 · 大步长跨行访存原语（非 DRAM 行缓冲硬件占用率实测）",
+        "ac20193_id": "PRIM-ROW-STRIDE",
     },
     "MMU_TLB": {
-        "label": "跨页步长访存测试 (Page-Stride 测试名)",
-        "short": "跨页步长测试",
-        "hw_unit": "测试配置名 · 4KiB 跨页步长负载（需勾选 perf dTLB 计数核实页表缺失）",
-        "ac20193_id": "TEST-PAGE-STRIDE",
+        "label": "跨页步长原语 (Page-Stride 干扰原语)",
+        "short": "跨页步长原语",
+        "hw_unit": "干扰原语配置 · 4KiB 跨页步长原语（需勾选 perf dTLB 计数核实页表缺失）",
+        "ac20193_id": "PRIM-PAGE-STRIDE",
     },
     "MEM_BW": {
-        "label": "主存连续流测试 (Memory-Stream 测试名)",
-        "short": "主存连续流测试",
-        "hw_unit": "测试配置名 · 大工作集连续流读写负载（非主存控制器带宽占用率实测）",
-        "ac20193_id": "TEST-MEM-STREAM",
+        "label": "主存连续流原语 (Memory-Stream 干扰原语)",
+        "short": "主存连续流原语",
+        "hw_unit": "干扰原语配置 · 大工作集连续流读写原语（非主存控制器带宽占用率实测）",
+        "ac20193_id": "PRIM-MEM-STREAM",
     },
     "BUS_COH": {
-        "label": "原子锁争用测试 (Atomic-Lock 测试名)",
-        "short": "原子锁争用测试",
-        "hw_unit": "测试配置名 · 跨核共享缓存行原子读改写负载（非互连总线占用率实测）",
-        "ac20193_id": "TEST-ATOMIC-LOCK",
+        "label": "原子锁原语 (Atomic-Lock 干扰原语)",
+        "short": "原子锁原语",
+        "hw_unit": "干扰原语配置 · 跨核共享缓存行原子读改写原语（非互连总线占用率实测）",
+        "ac20193_id": "PRIM-ATOMIC-LOCK",
     },
     "HETERO_MULTI": {
-        "label": "多类型混合施压测试 (Hetero-Mix 测试名)",
-        "short": "多类型混合测试",
-        "hw_unit": "测试配置名 · 多核并发运行不同施压测试程序（组合耗时观测）",
-        "ac20193_id": "TEST-HETERO-MIX",
+        "label": "多原语异构组合 (Hetero-Mix 复合原语)",
+        "short": "多原语异构",
+        "hw_unit": "干扰原语配置 · 多核并发运行不同干扰原语（组合耗时观测）",
+        "ac20193_id": "PRIM-HETERO-MIX",
     },
     "IDLE_BASE": {
         "label": "无后台干扰基线 (0 干扰核对照)",
         "short": "无干扰基线",
         "hw_unit": "0 后台干扰核对照运行",
-        "ac20193_id": "TEST-IDLE",
+        "ac20193_id": "PRIM-IDLE",
     },
 }
+
+
+_CANONICAL_PROGRAM_NAMES: dict[str, str] = {
+    "disparity_sad": "双目视差滑窗计算",
+    "bfs_csr_traverse": "稀疏图广度遍历",
+    "graph_bfs_sparse": "稀疏图广度遍历",
+    "stencil_conv2d": "二维图像卷积滤波",
+    "conv2d_3x3": "二维图像卷积滤波",
+    "conv2d_filter": "二维图像卷积滤波",
+    "fft_butterfly": "FFT频谱蝶形变换",
+    "fft_radix2": "FFT频谱蝶形变换",
+    "fft_1d": "FFT频谱蝶形变换",
+    "kalman_mat_mul": "状态估计矩阵乘法",
+    "kalman_filter": "状态估计矩阵乘法",
+    "matrix_mul_state": "状态估计矩阵乘法",
+    "btree_cursor_scan": "B树索引随机查找",
+    "btree_lookup": "B树索引随机查找",
+    "hash_page_probe": "跨页哈希表随机探测",
+    "hash_probe": "跨页哈希表随机探测",
+    "wal_page_memcpy": "日志页批量内存拷贝",
+    "wal_memcpy": "日志页批量内存拷贝",
+    "ring_lz_compress": "环形缓冲滑动压缩",
+    "lz_ring_compress": "环形缓冲滑动压缩",
+    "sensor_stream_fuse": "传感器连续数据流合成",
+    "sensor_fusion": "传感器连续数据流合成",
+    "sliding_window_2d": "二维滑窗图像规约",
+    "pointer_chase_lat": "随机链表指针访存",
+    "随机指针追逐": "随机链表指针访存",
+    "stream_triad": "连续数组流式读写",
+    "page_table_walk": "跨页稀疏内存访问",
+    "ss_ptr_chase": "指针链原语",
+    "cache": "缓存写原语",
+    "row_buffer": "跨行步长原语",
+    "tlb": "跨页步长原语",
+    "memory": "主存流原语",
+    "bus_coherency": "原子锁原语",
+    "tim_duty_mixer": "占空比流原语",
+    "asm_micro": "缓存刷回原语",
+    "shell_cmd": "板端可执行程序",
+}
+
+
+def _normalize_program_display_name(raw_name: str, prog_key: str = "") -> str:
+    """统一历史单测/批跑/调参记录中的被测程序名称（合并英文 key、中英双语括号写法与同义别名）"""
+    clean_key = str(prog_key or "").strip()
+    if clean_key.startswith("builtin:"):
+        clean_key = clean_key[len("builtin:") :]
+    clean_key_low = clean_key.lower()
+
+    if clean_key_low in _CANONICAL_PROGRAM_NAMES:
+        return _CANONICAL_PROGRAM_NAMES[clean_key_low]
+
+    s = str(raw_name or "").strip()
+    if s.startswith("builtin:"):
+        s = s[len("builtin:") :]
+    # 剥离末尾附带的英文标识符括号，如 "双目视差滑窗计算 (disparity_sad)"
+    s = re.sub(r"\s*[\(（][A-Za-z0-9_:+\-.\s]+[\)）]\s*$", "", s).strip()
+
+    if s in _CANONICAL_PROGRAM_NAMES:
+        return _CANONICAL_PROGRAM_NAMES[s]
+    if s.lower() in _CANONICAL_PROGRAM_NAMES:
+        return _CANONICAL_PROGRAM_NAMES[s.lower()]
+
+    # 处理 "english_key (中文名)" 或 "english_key · 说明" 格式
+    lead = re.match(r"^([A-Za-z0-9_:-]+)\s*(?:[\(（·\-].*)?$", s)
+    if lead:
+        lk = lead.group(1).lower()
+        if lk.startswith("builtin:"):
+            lk = lk[len("builtin:") :]
+        if lk in _CANONICAL_PROGRAM_NAMES:
+            return _CANONICAL_PROGRAM_NAMES[lk]
+
+    if not s and clean_key:
+        return _CANONICAL_PROGRAM_NAMES.get(clean_key_low, clean_key)
+    return s or "未命名被测程序"
 
 
 def classify_primitive_channel_family(prim: str, ws_kb: int = 0, llc_kb: int = 0) -> str:
@@ -146,7 +222,7 @@ def _core_mechanism_note(prim: str, ws_kb: int, llc_kb: int, stride_b: int, mode
     }
     mode_cn = mode_cn_map.get(mode, mode)
     ws_tag = f"{ws_kb}KiB ({ratio:.2f}×LLC{', 超出LLC' if ratio > 1.0 else ', LLC内'})"
-    return f"施压参数: {prim} · 工作集 {ws_tag} · 步长 {stride_b}B · {mode_cn}"
+    return f"干扰原语: {prim} · 工作集 {ws_tag} · 步长 {stride_b}B · {mode_cn}"
 
 
 def _compute_per_core_shares(
@@ -252,7 +328,7 @@ def _compute_per_core_shares(
 
 
 def _build_reference_ledger_rows(board_id: int = 1, board_name: str = "Pi4-CortexA72") -> list[dict[str, Any]]:
-    """提供 4 款代表受测基准 × 6 类典型干扰通道 (共 24 条) Cortex-A72 实测参考台账，支持离线探索透视与差分对比"""
+    """提供 4 款代表被测基准 × 6 类典型干扰原语配置 (共 24 条) Cortex-A72 实测参考台账，支持离线探索透视与差分对比"""
     progs = [
         ("builtin:disparity_sad", "双目视差滑窗计算", 11.73, 0.17),
         ("builtin:stencil_conv2d", "二维图像卷积滤波", 9.42, 0.14),
@@ -671,24 +747,11 @@ async def query_unified_data_ledger(
         cores = cfg.get("interferers") or []
         victim = cfg.get("victim") or {}
         vkind = str(victim.get("kind") or "sliding_window_2d")
-        victim_cn_map = {
-            "sliding_window_2d": "二维滑窗图像规约",
-            "pointer_chase_lat": "随机链表指针访存",
-            "stream_triad": "连续数组流式读写",
-            "page_table_walk": "跨页稀疏内存访问",
-            "ss_ptr_chase": "随机指针探针",
-            "cache": "共享缓存写入探针",
-            "row_buffer": "DRAM跨行冲突探针",
-            "tlb": "TLB跨页访问探针",
-            "memory": "主存带宽探针",
-            "shell_cmd": "板端可执行程序",
-        }
-        v_disp = str(victim.get("prog_label") or "").strip()
-        if not v_disp:
-            if vkind == "custom_c" and "(" in (r.name or ""):
-                v_disp = r.name.split("(")[0].strip()
-            else:
-                v_disp = victim_cn_map.get(vkind, vkind)
+        pkey_raw = str(victim.get("prog_key") or vkind)
+        v_raw_lbl = str(victim.get("prog_label") or "").strip()
+        if not v_raw_lbl and vkind == "custom_c" and "(" in (r.name or ""):
+            v_raw_lbl = r.name.split("(")[0].strip()
+        v_disp = _normalize_program_display_name(v_raw_lbl or vkind, pkey_raw)
 
         bname = board_names.get(r.board_id, f"Board#{r.board_id}")
         b_llc = int((board_hw_map.get(r.board_id) or {}).get("llc_kb") or 1024)
@@ -779,7 +842,11 @@ async def query_unified_data_ledger(
             cm = cfg_by_idx.get(cidx, {})
             cores = cm.get("interferers") or []
             dom_ch = _dominant_channel(cores)
-            pname = str(cell.get("prog_name") or f"程序 #{pidx + 1}")
+            pkey_cell = str(cell.get("prog_key") or f"prog_{pidx}")
+            pname = _normalize_program_display_name(
+                str(cell.get("prog_name") or f"程序 #{pidx + 1}"),
+                pkey_cell,
+            )
             mean_ms = float(cell.get("mean_ms") or 1.0)
             hwm_ms = float(cell.get("hwm_ms") or cell.get("p95_ms") or mean_ms)
             if_trim = float(cell.get("if_trim") or 1.0)
@@ -871,7 +938,11 @@ async def query_unified_data_ledger(
                 p95_ms = round(corun_ms * 1.025, 3)
                 hwm_ms = round(corun_ms * 1.042, 3)
                 hwm_if = round(hwm_ms / solo_ms, 3)
-                pname = str(pp.get("prog_name") or f"程序 #{p_idx + 1}")
+                pkey_pp = str(pp.get("prog_key") or f"prog_{p_idx}")
+                pname = _normalize_program_display_name(
+                    str(pp.get("prog_name") or f"程序 #{p_idx + 1}"),
+                    pkey_pp,
+                )
 
                 _register_batch_row(
                     bkey=bkey,

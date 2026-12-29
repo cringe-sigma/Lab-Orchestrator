@@ -193,7 +193,7 @@ onMounted(fetchOverview)
           <router-link :to="{ path: '/contention', query: { tab: 'workbook', wb: 'charts' } }" class="dsr-item">
             <div class="dsri-main">
               <strong>图表与数据台账</strong>
-              <span>折线、小提琴、热力图、施压测试对比与逐轮区间筛选</span>
+              <span>折线、小提琴、热力图、干扰原语对比与逐轮区间筛选</span>
             </div>
             <code class="mono">{{ totalRuns }} 组</code>
           </router-link>

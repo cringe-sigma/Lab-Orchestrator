@@ -173,7 +173,7 @@ const hoveredTip = ref<string>('')
 
 const svgContainerRef = ref<HTMLElement | null>(null)
 
-watch(groupDim, () => {
+watch([groupDim, activeChart], () => {
   hiddenSeriesKeys.value = []
   focusedSeriesKey.value = null
 })
@@ -181,13 +181,13 @@ watch(groupDim, () => {
 // 一级常用图示（Rapita RVS 极简 2~3 字图标按钮）
 const coreVisualCharts: Array<{ key: ChartKind; label: string; icon: string; tip: string }> = [
   { key: 'scaling_line', label: '折线', icon: 'line', tip: '折线图：按所选实验逐条对比或按参数梯度观察趋势' },
-  { key: 'pie_donut', label: '饼图', icon: 'pie', tip: '饼图/环形图：各施压测试类型累计 ΔT、样本分布、严重度或四段耗时占比（注：测试类型名非硬件通道占用率）' },
+  { key: 'pie_donut', label: '饼图', icon: 'pie', tip: '饼图/环形图：各干扰原语累计 ΔT、样本分布、严重度或四段耗时占比（注：干扰原语名非硬件通道占用率）' },
   { key: 'violin_raincloud', label: '小提琴', icon: 'violin', tip: '小提琴图：对称核密度分布与云雨图切换' },
   { key: 'heatmap_2d', label: '热力', icon: 'heatmap', tip: '二维热力图：任意双维度交叉色阶矩阵' },
   { key: 'hotspot_map', label: '热点', icon: 'hotspot', tip: '二维高斯核密度热点场与极值定位' },
   { key: 'grouped_bar', label: '柱状', icon: 'bar', tip: '分组簇状柱形图（含 HWM 上界须线）' },
   { key: 'boxplot_strip', label: '箱线', icon: 'box', tip: '四分位箱线与离散样本分布' },
-  { key: 'radar_spider', label: '雷达', icon: 'radar', tip: '跨施压测试类型致慢包络雷达图' },
+  { key: 'radar_spider', label: '雷达', icon: 'radar', tip: '跨干扰原语致慢包络雷达图' },
 ]
 
 // 二级专业实时与高维图示（悬浮菜单按需选择，不撑开第二排工具栏）
@@ -242,16 +242,16 @@ const metricMeta: Record<MetricKey, { label: string; short: string; unit: string
 }
 
 const channelShort: Record<string, string> = {
-  hetero: '多类型混合测试',
-  cache: '缓存写测试',
-  memory: '主存流测试',
-  row_buffer: '跨行步长测试',
-  tlb: '跨页步长测试',
-  ss_ptr_chase: '指针链测试',
-  bus_coherency: '原子锁测试',
-  tim_duty_mixer: '混合占空测试',
-  asm_micro: '缓存刷回测试',
-  custom_c: '自定义C测试',
+  hetero: '多原语异构',
+  cache: '缓存写原语',
+  memory: '主存流原语',
+  row_buffer: '跨行步长原语',
+  tlb: '跨页步长原语',
+  ss_ptr_chase: '指针链原语',
+  bus_coherency: '原子锁原语',
+  tim_duty_mixer: '占空比流原语',
+  asm_micro: '缓存刷回原语',
+  custom_c: '自定义C原语',
   idle: '无干扰基线',
 }
 
@@ -275,7 +275,7 @@ function dimValOf(r: DataLedgerRow, dim: GroupDimKey): string {
 }
 
 function companionDimMode(): GroupDimKey {
-  if (activeChart.value === 'scaling_line' || activeChart.value === 'radar_spider') {
+  if (activeChart.value === 'radar_spider') {
     return 'program_name'
   }
   return groupDim.value
@@ -1168,7 +1168,7 @@ const scalingLineData = computed(() => {
     }
   }
 
-  const progs = Array.from(new Set(data.map((r) => r.program_name))).slice(0, 6)
+  const seriesKeys = Array.from(new Set(data.map((r) => dimValOf(r, groupDim.value)))).slice(0, 8)
 
   let xBuckets: Array<{ key: string | number; label: string }> = []
   if (lineXMode.value === 'active_cores') {
@@ -1214,8 +1214,8 @@ const scalingLineData = computed(() => {
     return false
   }
 
-  const series = progs.map((pn, pi) => {
-    const pRows = data.filter((r) => r.program_name === pn)
+  const series = seriesKeys.map((pn, pi) => {
+    const pRows = data.filter((r) => dimValOf(r, groupDim.value) === pn)
     const pts: Array<{ xi: number; uid?: string; xLabel: string; val: number; loV: number; hiV: number; fullTip: string }> = []
     if (lineXMode.value !== 'rank') {
       xBuckets.forEach((bk, bi) => {
@@ -1610,7 +1610,7 @@ const radarSvgData = computed(() => {
   const data = effectiveRows.value
   if (!data.length) return null
   const axesRaw = Array.from(new Set(data.map((r) => channelShort[r.dominant_channel] || r.dominant_channel)))
-  const axes = axesRaw.length >= 3 ? axesRaw.slice(0, 7) : ['Cache写', 'Memory流', 'DRAM跨行', 'TLB页表', '异构复合']
+  const axes = axesRaw.length >= 3 ? axesRaw.slice(0, 7) : ['缓存写原语', '主存流原语', '跨行步长原语', '跨页步长原语', '多原语异构']
   const progs = Array.from(new Set(data.map((r) => r.program_name))).slice(0, 5)
 
   const W = 540
@@ -4338,16 +4338,16 @@ function exportCurrentChart(format: 'svg' | 'png') {
           </select>
         </label>
         <label
-          v-if="!['heatmap_2d', 'contour_surface', 'hotspot_map', 'stacked_decomp'].includes(activeChart)"
+          v-if="!['heatmap_2d', 'contour_surface', 'hotspot_map', 'stacked_decomp', 'radar_spider'].includes(activeChart)"
           class="rcb-ax"
-          title="分组/颜色维度"
+          title="分组/图层维度"
         >
           <span>组</span>
           <select v-model="groupDim">
-            <option value="dominant_channel">测试类型</option>
-            <option value="active_cores">核数</option>
-            <option value="dataset_group">分组</option>
-            <option value="program_name">程序</option>
+            <option value="dominant_channel">干扰原语</option>
+            <option value="program_name">被测程序</option>
+            <option value="active_cores">干扰核数</option>
+            <option value="dataset_group">实验分组</option>
           </select>
         </label>
 
@@ -4367,13 +4367,13 @@ function exportCurrentChart(format: 'svg' | 'png') {
         </label>
 
         <template v-else-if="activeChart === 'pie_donut'">
-          <label class="rcb-ax" title="饼图占比口径（测试类型仅代表施压负载名，非硬件通道占用率）">
+          <label class="rcb-ax" title="饼图占比口径（干扰原语仅代表后台软件原语，非硬件通道占用率）">
             <span>口径</span>
             <select v-model="pieMode">
-              <option value="channel_delay">测试类型 ΣΔT</option>
+              <option value="channel_delay">干扰原语 ΣΔT</option>
               <option value="channel_count">样本数 N</option>
               <option value="severity_band">减速四级</option>
-              <option value="program_share">程序份额</option>
+              <option value="program_share">被测程序份额</option>
               <option value="time_4stage">四段耗时</option>
             </select>
           </label>
@@ -4400,18 +4400,18 @@ function exportCurrentChart(format: 'svg' | 'png') {
           <label class="rcb-ax" title="热力图行×列">
             <span>行×列</span>
             <select v-model="heatmapRowAxis">
-              <option value="program_name">程序</option>
-              <option value="dominant_channel">测试类型</option>
+              <option value="program_name">被测程序</option>
+              <option value="dominant_channel">干扰原语</option>
               <option value="ws_tier">工作集</option>
-              <option value="active_cores">核数</option>
-              <option value="dataset_group">分组</option>
+              <option value="active_cores">干扰核数</option>
+              <option value="dataset_group">实验分组</option>
             </select>
             <select v-model="heatmapColAxis">
-              <option value="dominant_channel">测试类型</option>
-              <option value="active_cores">核数</option>
+              <option value="dominant_channel">干扰原语</option>
+              <option value="active_cores">干扰核数</option>
               <option value="stride_tier">步长</option>
               <option value="ws_tier">工作集</option>
-              <option value="program_name">程序</option>
+              <option value="program_name">被测程序</option>
             </select>
           </label>
           <select v-model="heatmapCellAgg" class="rcb-bare-sel" title="格内聚合方式">
@@ -4665,7 +4665,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
         <!-- 页签 1：序列图层显隐与上界条 -->
         <template v-if="explorerTab === 'series'">
           <div class="rvs-exp-subhd">
-            <span>{{ groupDim === 'dominant_channel' ? '按干扰通道' : groupDim === 'active_cores' ? '按激活核数' : groupDim === 'dataset_group' ? '按课题组' : '按受测程序' }}</span>
+            <span>{{ companionDimMode() === 'dominant_channel' ? '按干扰原语' : companionDimMode() === 'active_cores' ? '按干扰核数' : companionDimMode() === 'dataset_group' ? '按实验分组' : '按被测程序' }}</span>
             <button
               v-if="hiddenSeriesKeys.length > 0 || focusedSeriesKey"
               type="button"
@@ -4789,7 +4789,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
                   <option v-for="p in pickerProgramOptions" :key="p" :value="p">{{ p }}</option>
                 </select>
                 <select v-model="pickerChan" class="rrp-sel">
-                  <option value="ALL">通道</option>
+                  <option value="ALL">原语</option>
                   <option v-for="ch in pickerChannelOptions" :key="ch" :value="ch">{{ channelShort[ch] || ch }}</option>
                 </select>
               </div>
@@ -4822,7 +4822,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
             <label><span>程序</span><input v-model="manualDraft.program_name" /></label>
             <label><span>配置</span><input v-model="manualDraft.config_label" /></label>
             <label>
-              <span>通道</span>
+              <span>原语</span>
               <select v-model="manualDraft.dominant_channel">
                 <option v-for="(lbl, ck) in channelShort" :key="ck" :value="ck">{{ lbl }}</option>
               </select>
@@ -5033,7 +5033,7 @@ function exportCurrentChart(format: 'svg' | 'png') {
         <!-- Q3: 多通道敏感度雷达图 -->
         <div class="quad-card" v-if="radarSvgData">
           <div class="qc-head">
-            <strong>[RADAR] 受测程序跨干扰通道敏感度特征雷达图</strong>
+            <strong>[RADAR] 被测程序跨干扰原语敏感度特征雷达图</strong>
             <button type="button" class="btn-zoom" @click="activeChart = 'radar_spider'">放大检视 →</button>
           </div>
           <svg :viewBox="`0 0 ${radarSvgData.W} ${radarSvgData.H}`" class="chart-svg">

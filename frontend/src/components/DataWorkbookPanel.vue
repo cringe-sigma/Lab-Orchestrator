@@ -145,16 +145,16 @@ const exportScope = ref<'filtered' | 'starred' | 'selected' | 'pivot'>('filtered
 const exportFormat = ref<'csv' | 'latex' | 'markdown' | 'python' | 'json'>('latex')
 
 const channelLabels: Record<string, string> = {
-  hetero: '多类型混合施压测试',
-  cache: '共享缓存写入测试',
-  memory: '主存连续流测试',
-  row_buffer: '跨行步长访存测试',
-  tlb: '跨页步长访存测试',
-  ss_ptr_chase: '随机指针链测试',
-  bus_coherency: '原子锁争用测试',
-  tim_duty_mixer: '占空比混合访存测试',
-  asm_micro: '缓存行刷回测试 (ARM64)',
-  custom_c: '自定义 C 施压程序',
+  hetero: '多原语异构组合',
+  cache: '缓存写原语',
+  memory: '主存连续流原语',
+  row_buffer: '跨行步长原语',
+  tlb: '跨页步长原语',
+  ss_ptr_chase: '指针链原语',
+  bus_coherency: '原子锁原语',
+  tim_duty_mixer: '占空比流原语',
+  asm_micro: '缓存刷回原语 (ARM64)',
+  custom_c: '自定义 C 原语',
   idle: '无后台干扰基线',
 }
 
@@ -242,14 +242,14 @@ function resolveRowChannelFamily(r: DataLedgerRow): string {
 }
 
 const CHANNEL_FAMILY_PILLS: Array<{ key: string; label: string }> = [
-  { key: 'ALL', label: '全部施压测试类型' },
-  { key: 'LLC_CACHE', label: '缓存写入测试(≤LLC)' },
-  { key: 'CACHE_SPILL', label: '缓存溢出测试(>LLC)' },
-  { key: 'MEM_BW', label: '主存连续流测试' },
-  { key: 'DRAM_ROW', label: '跨行步长测试' },
-  { key: 'MMU_TLB', label: '跨页步长测试' },
-  { key: 'BUS_COH', label: '原子锁争用测试' },
-  { key: 'HETERO_MULTI', label: '多类型混合测试' },
+  { key: 'ALL', label: '全部干扰原语' },
+  { key: 'LLC_CACHE', label: '缓存写原语(≤LLC)' },
+  { key: 'CACHE_SPILL', label: '缓存溢出原语(>LLC)' },
+  { key: 'MEM_BW', label: '主存连续流原语' },
+  { key: 'DRAM_ROW', label: '跨行步长原语' },
+  { key: 'MMU_TLB', label: '跨页步长原语' },
+  { key: 'BUS_COH', label: '原子锁原语' },
+  { key: 'HETERO_MULTI', label: '多原语异构' },
 ]
 
 const channelFamilyCounts = computed(() => {
@@ -1170,7 +1170,7 @@ function downloadExportFile() {
           图表<small v-if="chartBasketUids.length" class="rwr-badge">{{ chartBasketUids.length }}</small>
         </button>
         <button type="button" :class="{ active: wbView === 'attribution' }" @click="switchWbView('attribution')">
-          测试对比
+          原语对比
         </button>
         <button type="button" :class="{ active: wbView === 'grid' }" @click="switchWbView('grid')">
           数据表<small class="rwr-cnt">{{ filteredRows.length }}</small>
@@ -1691,8 +1691,8 @@ function downloadExportFile() {
           <div class="pv-controls">
             <span>按维度聚合：</span>
             <select v-model="pivotDim">
-              <option value="program_name">按受测程序汇总 (Victim Program)</option>
-              <option value="dominant_channel">按主导干扰通道汇总 (Interference Channel)</option>
+              <option value="program_name">按被测程序汇总 (Victim Program)</option>
+              <option value="dominant_channel">按主导干扰原语汇总 (Interference Primitive)</option>
               <option value="active_cores">按激活后台核数汇总 (Active Cores 1C/2C/3C)</option>
               <option value="dataset_group">按自定义课题实验组汇总 (Dataset Group)</option>
               <option value="source_title">按实验批次来源汇总 (Source Batch)</option>
@@ -1786,7 +1786,7 @@ function downloadExportFile() {
             <label>
               列维度：
               <select v-model="crossColDim">
-                <option value="dominant_channel">主导干扰通道</option>
+                <option value="dominant_channel">主导干扰原语</option>
                 <option value="active_cores">激活后台核数</option>
                 <option value="dataset_group">课题实验组</option>
               </select>
@@ -1881,9 +1881,9 @@ function downloadExportFile() {
           </thead>
           <tbody>
             <tr>
-              <td><strong>主导通道 / 激活核数</strong></td>
+              <td><strong>主导原语 / 激活核数</strong></td>
               <td v-for="cr in comparedRows" :key="cr.uid">
-                <span class="ch-chip">{{ cr.dominant_channel }}</span>
+                <span class="ch-chip">{{ channelLabels[cr.dominant_channel] || cr.dominant_channel }}</span>
                 <strong>{{ cr.active_cores }}C</strong> (总工作集 {{ cr.total_ws_kb }} KiB)
               </td>
             </tr>
@@ -2013,7 +2013,7 @@ function downloadExportFile() {
           <label>
             着色依据：
             <select v-model="scatterColorBy">
-              <option value="channel">按主导干扰通道</option>
+              <option value="channel">按主导干扰原语</option>
               <option value="cores">按激活后台核数 (1C/2C/3C)</option>
               <option value="starred">按 ★ 论文精选标记</option>
             </select>

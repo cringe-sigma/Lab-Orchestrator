@@ -48,59 +48,59 @@ const CHANNEL_FAMILIES: Array<{
 }> = [
   {
     key: 'LLC_CACHE',
-    label: '缓存写入测试 (WS≤LLC 缓存内工作集)',
-    short: '缓存写入测试(≤LLC)',
+    label: '缓存写原语 (WS≤LLC 缓存内工作集)',
+    short: '缓存写原语(≤LLC)',
     color: '#1e6f5c',
-    hwUnit: '施压配置名 · 总工作集位于板载 LLC 容量内（非硬件通道占用率实测）',
+    hwUnit: '干扰原语配置 · 总工作集位于板载 LLC 容量内（非硬件通道占用率实测）',
     mitigation: '若经 perf cache-misses 证实为末级缓存替换导致，可考虑缓存路分区 / 页着色 (Cache Coloring) 隔离关键任务热数据。',
   },
   {
     key: 'CACHE_SPILL',
-    label: '缓存溢出写入测试 (WS>LLC 超缓存工作集)',
-    short: '缓存溢出测试(>LLC)',
+    label: '缓存溢出原语 (WS>LLC 超缓存工作集)',
+    short: '缓存溢出原语(>LLC)',
     color: '#0f766e',
-    hwUnit: '施压配置名 · 总工作集超出板载 LLC 容量（同时触发缓存替换与主存读写）',
-    mitigation: '当前 cache 测试总工作集已超过板载 LLC 容量；若需单独观察缓存内争用，请将活跃核总工作集收窄至 ≤ 1×LLC 并勾选 perf 核实。',
+    hwUnit: '干扰原语配置 · 总工作集超出板载 LLC 容量（同时触发缓存替换与主存读写）',
+    mitigation: '当前缓存写原语总工作集已超过板载 LLC 容量；若需单独观察缓存内争用，请将活跃核总工作集收窄至 ≤ 1×LLC 并勾选 perf 核实。',
   },
   {
     key: 'MEM_BW',
-    label: '主存连续流测试 (Memory-Stream 测试名)',
-    short: '主存连续流测试',
+    label: '主存连续流原语 (Memory-Stream 干扰原语)',
+    short: '主存连续流原语',
     color: '#2b547e',
-    hwUnit: '施压配置名 · 大工作集连续流读写负载（非主存控制器带宽占用率实测）',
+    hwUnit: '干扰原语配置 · 大工作集连续流读写原语（非主存控制器带宽占用率实测）',
     mitigation: '建议勾选 perf 采集 cache-misses 与 bus-cycles 核实访存流量，必要时采用 MemGuard / QoS 节流非关键核突发写流。',
   },
   {
     key: 'DRAM_ROW',
-    label: '跨行步长访存测试 (Row-Stride 测试名)',
-    short: '跨行步长测试',
+    label: '跨行步长原语 (Row-Stride 干扰原语)',
+    short: '跨行步长原语',
     color: '#9e3b33',
-    hwUnit: '施压配置名 · 大步长跨行访存负载（非 DRAM 行缓冲硬件占用率实测）',
-    mitigation: '建议在同程序、同核数下与 64B 连续流测试对照，若大步长显著更慢可评估 DRAM Bank 页着色隔离。',
+    hwUnit: '干扰原语配置 · 大步长跨行访存原语（非 DRAM 行缓冲硬件占用率实测）',
+    mitigation: '建议在同程序、同核数下与 64B 连续流原语对照，若大步长显著更慢可评估 DRAM Bank 页着色隔离。',
   },
   {
     key: 'MMU_TLB',
-    label: '跨页步长访存测试 (Page-Stride 测试名)',
-    short: '跨页步长测试',
+    label: '跨页步长原语 (Page-Stride 干扰原语)',
+    short: '跨页步长原语',
     color: '#7a4b8c',
-    hwUnit: '施压配置名 · 4KiB 跨页步长负载（需 perf dTLB-load-misses 核实页表缺失）',
-    mitigation: '建议勾选 perf 核实 dTLB-load-misses 增量；若受测程序页表敏感，可评估 2MB 静态大页 (HugePages) + mlockall。',
+    hwUnit: '干扰原语配置 · 4KiB 跨页步长原语（需 perf dTLB-load-misses 核实页表缺失）',
+    mitigation: '建议勾选 perf 核实 dTLB-load-misses 增量；若被测程序页表敏感，可评估 2MB 静态大页 (HugePages) + mlockall。',
   },
   {
     key: 'BUS_COH',
-    label: '原子锁争用测试 (Atomic-Lock 测试名)',
-    short: '原子锁争用测试',
+    label: '原子锁原语 (Atomic-Lock 干扰原语)',
+    short: '原子锁原语',
     color: '#b06a27',
-    hwUnit: '施压配置名 · 跨核共享行原子读改写负载（非一致性总线占用率实测）',
+    hwUnit: '干扰原语配置 · 跨核共享行原子读改写原语（非一致性总线占用率实测）',
     mitigation: '建议按 64B 缓存行对齐核间状态变量消除伪共享，用无锁单写者环形队列替代跨核高频原子锁。',
   },
   {
     key: 'HETERO_MULTI',
-    label: '多类型混合施压测试 (Hetero-Mix 测试名)',
-    short: '多类型混合测试',
+    label: '多原语异构组合 (Hetero-Mix 复合原语)',
+    short: '多原语异构',
     color: '#374151',
-    hwUnit: '施压配置名 · 多核同时运行不同类型施压程序（组合耗时观测）',
-    mitigation: '建议与同核数单类型施压测试在相同受测程序下对照，观察组合负载是否高于单类型测试上界。',
+    hwUnit: '干扰原语配置 · 多核同时运行不同干扰原语（组合耗时观测）',
+    mitigation: '建议与同核数单类干扰原语在相同被测程序下对照，观察组合原语是否高于单一原语上界。',
   },
 ]
 
@@ -629,9 +629,9 @@ function downloadDrilledCsv() {
         <div class="mrb-tabs">
           <div
             v-for="tab in [
-              { key: 'waterfall_channel' as AttrLayerKey, label: '瀑布与测试对比' },
-              { key: 'core_scaling' as AttrLayerKey, label: '核数与配置拆解' },
-              { key: 'vuln_matrix' as AttrLayerKey, label: '程序×测试矩阵' },
+              { key: 'waterfall_channel' as AttrLayerKey, label: '瀑布与原语对比' },
+              { key: 'core_scaling' as AttrLayerKey, label: '核数与原语拆解' },
+              { key: 'vuln_matrix' as AttrLayerKey, label: '程序×原语矩阵' },
             ]"
             :key="tab.key"
             class="mlb-chip"
@@ -687,13 +687,13 @@ function downloadDrilledCsv() {
         >
           ⚠ 含混排 · 一键对齐变量
         </button>
-        <span v-else class="mrb-pill ok-chip" title="已固定同一受测程序与相同干扰核数，可横向对比各施压测试">
+        <span v-else class="mrb-pill ok-chip" title="已固定同一被测程序与相同干扰核数，可横向对比各干扰原语">
           ✓ 已对齐控制变量
         </span>
 
         <div v-if="scopedRows.length > 0" class="mrb-telemetry">
           <span v-if="primaryChannel" class="mrb-pill">
-            最慢测试 <b class="danger">{{ primaryChannel.short }} {{ primaryChannel.maxHwmIf }}×</b>
+            最慢原语 <b class="danger">{{ primaryChannel.short }} {{ primaryChannel.maxHwmIf }}×</b>
           </span>
           <span v-if="waterfallModel" class="mrb-pill">
             构成 <b>Solo {{ waterfallModel.soloPct }}% / 并发增量 {{ waterfallModel.contentionTotalPct }}%</b>
@@ -701,7 +701,7 @@ function downloadDrilledCsv() {
           <span
             v-if="primaryChannel"
             class="mrb-pill rx-tip"
-            :title="`排查与隔离参考：${primaryChannel.mitigation}${secondaryChannel ? `\n次高测试类型：${secondaryChannel.short}` : ''}`"
+            :title="`排查与隔离参考：${primaryChannel.mitigation}${secondaryChannel ? `\n次高干扰原语：${secondaryChannel.short}` : ''}`"
           >
             排查参考 ⓘ
           </span>
@@ -787,10 +787,10 @@ function downloadDrilledCsv() {
             </svg>
           </div>
 
-          <!-- 右：各类施压测试致慢对比（测试负载名称分组，特殊状态才贴标签） -->
+          <!-- 右：各类干扰原语致慢对比（按干扰原语分组，特殊状态才贴标签） -->
           <div class="mca-panel">
             <div class="mp-head">
-              <strong title="此处名称仅代表施压测试负载类型，非物理硬件通道实际占用率">各类施压测试致慢对比</strong>
+              <strong title="此处名称仅代表后台干扰原语类型，非物理硬件通道实际占用率">各类干扰原语致慢对比</strong>
               <div class="mp-head-right">
                 <select v-model="rankSortBy" class="mp-sel-xs" title="排序口径">
                   <option value="hwm">按峰值 HWM×</option>
@@ -883,10 +883,10 @@ function downloadDrilledCsv() {
             </div>
           </div>
 
-          <!-- 右：具体实验记录的 CPU 1 / CPU 2 / CPU 3 施压配置与单核对照拆解检视器 -->
+          <!-- 右：具体实验记录的 CPU 1 / CPU 2 / CPU 3 干扰原语配置与单核对照拆解检视器 -->
           <div class="mca-panel">
             <div class="mp-head">
-              <strong>多核施压配置拆解 (CPU 1..N)</strong>
+              <strong>多核干扰原语配置拆解 (CPU 1..N)</strong>
               <select v-model="selectedMultiRowUid" class="mp-sel">
                 <option v-for="cand in multiCoreCandidates" :key="cand.uid" :value="cand.uid">
                   [{{ cand.hwm_if.toFixed(2) }}× · {{ cand.active_cores }}C] {{ cand.program_name }} · {{ cand.config_label.slice(0, 24) }}
@@ -966,21 +966,21 @@ function downloadDrilledCsv() {
           </div>
         </div>
 
-        <!-- ==================== 视角 3：受测程序 × 施压测试类型 致慢热力矩阵 ==================== -->
+        <!-- ==================== 视角 3：被测程序 × 干扰原语 致慢热力矩阵 ==================== -->
         <div
           v-if="activeLayer === 'vuln_matrix' || isPinned('vuln_matrix')"
           class="mca-panel"
         >
           <div class="mp-head">
-            <strong>受测程序 × 施压测试类型 致慢矩阵</strong>
-            <span class="mp-sub">HWM× / ΔT% · 列名为施压测试类型（点击单元格下钻）</span>
+            <strong>被测程序 × 干扰原语 致慢矩阵</strong>
+            <span class="mp-sub">HWM× / ΔT% · 列名为干扰原语（点击单元格下钻）</span>
           </div>
           <div class="vm-table-wrap">
             <table class="vm-tbl">
               <thead>
                 <tr>
-                  <th>受测程序 (CPU 0)</th>
-                  <th>★ 最慢单类施压测试</th>
+                  <th>被测程序 (CPU 0)</th>
+                  <th>★ 最慢单类干扰原语</th>
                   <th v-for="col in vulnerabilityMatrix.columns" :key="col.key" class="num">
                     {{ col.short }}
                   </th>

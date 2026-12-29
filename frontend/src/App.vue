@@ -254,7 +254,7 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
     label: '测试结果与数据',
     icon: 'chart',
     to: { path: '/contention', query: { tab: 'workbook', wb: 'charts' } },
-    summary: 'RVS 图表台、多核施压测试对比、数据工作表、单次耗时/PMU 与 AC 20-193 适航报告',
+    summary: 'RVS 图表台、多核干扰原语对比、数据工作表、单次耗时/PMU 与 AC 20-193 适航报告',
     match: () =>
       route.path === '/contention' &&
       (['analytics', 'workbook'].includes(String(route.query.tab || '')) ||
@@ -271,7 +271,7 @@ const primaryNavItems = computed<NavPrimaryItem[]>(() => [
       },
       {
         id: 'wb_attribution',
-        label: '测试对比',
+        label: '原语对比',
         to: { path: '/contention', query: { tab: 'workbook', wb: 'attribution' } },
         match: () =>
           route.path === '/contention' &&

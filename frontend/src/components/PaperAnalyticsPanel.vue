@@ -66,7 +66,7 @@ function selectPaLayer(k: PaLayerKey) {
 
 const panelHeaderTitle = computed(() => {
   if (paLayer.value === 'pmu_attribution') return 'PMU 硬件性能计数器 (Linux perf)'
-  if (paLayer.value === 'channel_coupling') return '施压测试占空比与组合对比'
+  if (paLayer.value === 'channel_coupling') return '干扰原语占空比与组合对比'
   if (paLayer.value === 'steady_ecdf') return '累积分布 (ECDF) 与 95% 置信区间'
   if (paLayer.value === 'mechanisms') return '搜索机制对比'
   return '执行耗时分布'
@@ -80,7 +80,7 @@ const availablePaLayers = computed<Array<{ key: PaLayerKey; label: string; tip: 
       label: 'PMU 计数',
       tip: 'Linux perf 硬件事件原始计数值及算术派生比率（未开启 perf 时如实提示未采集）',
     },
-    { key: 'channel_coupling', label: '测试组合对比', tip: '占空比响应曲线、单类施压多核增益与混合施压对比 η' },
+    { key: 'channel_coupling', label: '原语组合对比', tip: '占空比响应曲线、单类干扰原语多核增益与多原语异构对比 η' },
     { key: 'steady_ecdf', label: '稳态 ECDF', tip: 'Solo vs Co-Run 累积分布与 Bootstrap 95% 置信区间' },
   ]
   if (payload.value && payload.value.source !== 'live_board') {
@@ -676,12 +676,12 @@ function onPaDutyLeave() {
           </svg>
         </div>
 
-        <!-- 子图 B: 单类施压测试 1核 vs 多核同构增益 -->
+        <!-- 子图 B: 单类干扰原语 1核 vs 多核同构增益 -->
         <div v-else-if="couplingSubTab === 'single_ch'">
           <div class="sec-hd" style="margin-bottom: 8px">
             <div style="display: flex; align-items: center; gap: 8px">
-              <h4>单类施压测试 (1C vs 多核同构) 实测耗时增幅对比</h4>
-              <span class="rvs-info-dot" data-hover-tip="按施压测试程序类型对比 1 干扰核与多干扰核同构运行时的净耗时增幅 ΔT%（注：名称代表施压负载类型，非物理通道占用率）。">说明</span>
+              <h4>单类干扰原语 (1C vs 多核同构) 实测耗时增幅对比</h4>
+              <span class="rvs-info-dot" data-hover-tip="按干扰原语类型对比 1 干扰核与多干扰核同构运行时的净耗时增幅 ΔT%（注：名称代表后台干扰原语，非物理通道占用率）。">说明</span>
             </div>
           </div>
           <div class="single-ch-list">
@@ -715,12 +715,12 @@ function onPaDutyLeave() {
           </div>
         </div>
 
-        <!-- 子图 C: 多类混合施压 vs 单类叠加对比 η_synergy -->
+        <!-- 子图 C: 多原语异构 vs 单原语线性叠加比值 η_synergy -->
         <div v-else>
           <div class="sec-hd" style="margin-bottom: 8px">
             <div style="display: flex; align-items: center; gap: 8px">
-              <h4>多类混合施压 vs 单类线性叠加比值 η<sub>synergy</sub></h4>
-              <span class="rvs-info-dot" data-hover-tip="η = ΔT_comb / ΣΔT_single。对比多核运行不同施压测试程序时的实测 ΔT% 与各单类测试线性之和（仅基于耗时观测）。">公式</span>
+              <h4>多原语异构 vs 单原语线性叠加比值 η<sub>synergy</sub></h4>
+              <span class="rvs-info-dot" data-hover-tip="η = ΔT_comb / ΣΔT_single。对比多核运行不同干扰原语时的实测 ΔT% 与各单原语线性之和（仅基于耗时观测）。">公式</span>
             </div>
           </div>
           <div v-if="payload.tim_coupling.combined_synergy.length === 0" class="empty-note">

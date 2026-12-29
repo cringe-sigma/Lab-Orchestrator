@@ -255,15 +255,15 @@ def compute_slow_and_steady_stats(rounds_data: list[dict[str, Any]]) -> dict[str
 
 
 CHANNEL_LABELS: dict[str, str] = {
-    "cache": "共享缓存写入测试",
-    "memory": "主存连续流测试",
-    "row_buffer": "跨行步长访存测试",
-    "tlb": "跨页步长访存测试",
-    "ss_ptr_chase": "随机指针链测试",
-    "bus_coherency": "原子锁争用测试",
-    "tim_duty_mixer": "占空比混合访存测试",
-    "asm_micro": "缓存行刷回测试 (ARM64)",
-    "custom_c": "自定义 C 施压程序",
+    "cache": "缓存写原语",
+    "memory": "主存连续流原语",
+    "row_buffer": "跨行步长原语",
+    "tlb": "跨页步长原语",
+    "ss_ptr_chase": "指针链原语",
+    "bus_coherency": "原子锁原语",
+    "tim_duty_mixer": "占空比流原语",
+    "asm_micro": "缓存刷回原语 (ARM64)",
+    "custom_c": "自定义 C 原语",
 }
 
 

@@ -169,7 +169,7 @@ const channelEvidenceTable = computed(() => {
         p95If: 1.0,
         maxHwmIf: 1.0,
         maxNetMs: 0,
-        hwProofLabel: '✗ 尚未执行关联施压测试',
+        hwProofLabel: '✗ 尚未执行关联干扰原语',
         severityClass: 'UNTESTED' as 'LOW' | 'MODERATE' | 'SEVERE' | 'UNTESTED',
         severityLabel: '⚠ 尚未覆盖实测',
       }
@@ -194,7 +194,7 @@ const channelEvidenceTable = computed(() => {
     const hwProofLabel =
       pmuCount > 0
         ? `✓ 含 ${pmuCount} 条 perf 硬件计数佐证`
-        : '⚠ 仅施压测试名耗时观测 (无 perf 硬件通道证据)'
+        : '⚠ 仅干扰原语耗时观测 (无 perf 硬件通道证据)'
     return {
       ...ch,
       covered: true,
@@ -334,7 +334,7 @@ const complianceObjectives = computed(() => {
     {
       id: 'OBJ-04',
       stdRef: 'AC 20-193 MCP_Resource_2',
-      title: '五大共享硬件通道关联施压测试与 PMU 硬件计数器取证核查',
+      title: '五大共享硬件通道关联干扰原语与 PMU 硬件计数器取证核查',
       status:
         coveredChCnt === 5 && pmuCoveredChCnt === 5
           ? 'PASS'
@@ -343,15 +343,15 @@ const complianceObjectives = computed(() => {
             : 'ACTION_REQ',
       statusLabel:
         coveredChCnt === 5 && pmuCoveredChCnt === 5
-          ? '✓ 5/5 施压+PMU 完备'
+          ? '✓ 5/5 原语+PMU 完备'
           : coveredChCnt >= 3
-            ? `⚠ 施压 ${coveredChCnt}/5 · PMU ${pmuCoveredChCnt}/5`
-            : `✗ 仅施压 ${coveredChCnt}/5`,
-      evidenceSummary: `关联施压测试已覆盖 ${coveredChCnt}/5 类，其中具备 Linux perf 硬件计数器直接佐证的通道为 ${pmuCoveredChCnt}/5 类；混合施压记录 ${hetCnt} 条。注意：施压测试名称（如主存带宽、共享缓存）仅代表测试负载配置，不等同于硬件物理通道实际占用率。`,
+            ? `⚠ 原语 ${coveredChCnt}/5 · PMU ${pmuCoveredChCnt}/5`
+            : `✗ 仅原语 ${coveredChCnt}/5`,
+      evidenceSummary: `关联干扰原语已覆盖 ${coveredChCnt}/5 类，其中具备 Linux perf 硬件计数器直接佐证的通道为 ${pmuCoveredChCnt}/5 类；多原语异构记录 ${hetCnt} 条。注意：干扰原语名称（如指针链原语、缓存写原语、主存连续流原语）仅代表后台软件干扰原语配置，不等同于硬件物理通道实际占用率。`,
       closingAction:
         coveredChCnt === 5 && pmuCoveredChCnt === 5
-          ? '施压测试与硬件事件计数器佐证均完备。'
-          : '建议在「多核干扰实验台」勾选「☑ PMU」补充 perf 硬件事件采样，验证各施压测试对应的实际硬件缺失事件增量。',
+          ? '干扰原语测试与硬件事件计数器佐证均完备。'
+          : '建议在「多核干扰实验台」勾选「☑ PMU」补充 perf 硬件事件采样，验证各干扰原语对应的实际硬件缺失事件增量。',
     },
     {
       id: 'OBJ-05',
@@ -482,9 +482,9 @@ function buildMarkdownReport(): string {
       (o) => `| **${o.id}** | ${o.stdRef} | ${o.title} | **${o.statusLabel}** | ${o.evidenceSummary} | ${o.closingAction} |`,
     ),
     ``,
-    `## 2. 候选共享硬件通道、关联施压测试耗时与 PMU 硬件取证状态 (AC 20-193 MCP_Resource_2 & MCP_Interference_1/2)`,
+    `## 2. 候选共享硬件通道、关联干扰原语耗时与 PMU 硬件取证状态 (AC 20-193 MCP_Resource_2 & MCP_Interference_1/2)`,
     ``,
-    `> **取证口径说明**：\`cache\`、\`memory\`、\`row_buffer\`、\`tlb\` 等标签仅代表**施压测试程序名称**，不直接代表物理硬件通道占用率；物理通道核实状态以实板 \`Linux perf\` 硬件性能计数器列为准。`,
+    `> **取证口径说明**：\`cache\`、\`memory\`、\`row_buffer\`、\`tlb\`、\`ss_ptr_chase\` 等标签仅代表**后台干扰原语名称**，不直接代表物理硬件通道占用率；物理通道核实状态以实板 \`Linux perf\` 硬件性能计数器列为准。`,
     ``,
     `| 通道编号 | AC 20-193 候选硬件通道 | DO-254 共享硬件部件 | 关联测试数 (硬件取证状态) | 平均 IF | P95 IF | 最坏 HWM IF | 对应 +ΔT | 评估结论与架构隔离参考 |`,
     `| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |`,
@@ -664,7 +664,7 @@ function openPrintableHtmlReport() {
     </tbody>
   </table>
 
-  <h2>2. 候选共享硬件通道、关联施压测试结果与硬件取证状态 (AC 20-193)</h2>
+  <h2>2. 候选共享硬件通道、关联干扰原语结果与硬件取证状态 (AC 20-193)</h2>
   <table>
     <thead><tr><th>通道ID</th><th>候选硬件通道</th><th>DO-254 硬件单元</th><th>关联测试与硬件取证状态</th><th class="num">平均 IF</th><th class="num">最坏 HWM IF</th><th class="num">对应 +ΔT</th><th>评估结论与架构隔离参考</th></tr></thead>
     <tbody>
@@ -772,7 +772,7 @@ async function copyMarkdownToClipboard() {
           符合性核查 ({{ complianceObjectives.length }})
         </button>
         <button type="button" :class="{ active: activeSecTab === 'channels' }" @click="activeSecTab = 'channels'">
-          候选通道与施压
+          候选通道与原语
         </button>
         <button type="button" :class="{ active: activeSecTab === 'wcet_margins' }" @click="activeSecTab = 'wcet_margins'">
           WCET 与预算
@@ -892,7 +892,7 @@ async function copyMarkdownToClipboard() {
               <th>通道 ID</th>
               <th>AC 20-193 候选硬件通道</th>
               <th>DO-254 硬件结构</th>
-              <th>关联施压测试与硬件取证状态</th>
+              <th>关联干扰原语与硬件取证状态</th>
               <th class="num">平均 IF</th>
               <th class="num">P95 IF</th>
               <th class="num">最坏 HWM IF</th>
