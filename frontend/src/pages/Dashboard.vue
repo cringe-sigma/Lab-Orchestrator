@@ -407,14 +407,23 @@ onMounted(fetchOverview)
 .dbb-rows {
   display: flex;
   flex-direction: column;
+  border-bottom: 1.5px solid #334155;
 }
 .dbb-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  padding: 9px 13px;
-  border-bottom: 1px solid var(--rvs-border, #e4e8ee);
+  padding: 10px 10px;
+  border-bottom: 1px solid #cbd5e1;
+  background: #ffffff;
+}
+.dbb-row:nth-child(even) {
+  background: #f2f5f9;
+}
+.dbb-row:hover {
+  background: #dfeee8;
+  box-shadow: inset 3px 0 0 var(--rvs-accent);
 }
 .dbb-row:last-child {
   border-bottom: none;
@@ -492,25 +501,35 @@ onMounted(fetchOverview)
 .dsr-group {
   display: flex;
   flex-direction: column;
+  border-bottom: 1.5px solid #334155;
 }
 .dsr-group-hd {
   padding: 0 0 8px;
-  border-bottom: 1px solid var(--rvs-border-strong, #cbd5e1);
+  border-bottom: 1.5px solid #334155;
   font-size: 12px;
   font-weight: 800;
-  color: var(--rvs-text-muted);
+  color: var(--rvs-text-main);
 }
 .dsr-item {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  padding: 11px 6px;
-  border-bottom: 1px solid var(--rvs-border, #e4e8ee);
+  padding: 11px 10px;
+  border-bottom: 1px solid #cbd5e1;
+  background: #ffffff;
   text-decoration: none;
 }
+.dsr-item:nth-child(odd) {
+  /* 第1个元素是 dsr-group-hd，第2个数据行为 even，第3个为 odd */
+  background: #f2f5f9;
+}
+.dsr-item:last-child {
+  border-bottom: none;
+}
 .dsr-item:hover {
-  background: var(--rvs-accent-soft, #edf8f5);
+  background: #dfeee8;
+  box-shadow: inset 3px 0 0 var(--rvs-accent);
 }
 .dsri-main {
   display: flex;

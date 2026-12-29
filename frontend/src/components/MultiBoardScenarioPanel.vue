@@ -3054,16 +3054,26 @@ watch(
 
 .mb-clean-table thead th {
   text-align: left;
-  padding: 6px 8px;
+  padding: 8px 9px;
   font-weight: 700;
-  color: #334155;
-  border-bottom: 1px solid #94a3b8;
+  background: #e8eef3;
+  color: #1e293b;
+  border-bottom: 1.5px solid #94a3b8;
   white-space: nowrap;
 }
 
 .mb-clean-table tbody td {
-  padding: 6px 8px;
-  border-bottom: 1px solid #eef2f6;
+  padding: 8px 9px;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.mb-clean-table tbody tr:nth-child(even) {
+  background: #f2f5f9;
+}
+
+.mb-clean-table tbody tr:hover {
+  background: #dfeee8;
+  box-shadow: inset 3px 0 0 var(--rvs-accent);
 }
 
 .mb-clean-table tbody tr {

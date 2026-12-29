@@ -1128,10 +1128,11 @@ function downloadDrilledCsv() {
 .mp-sub { font-size: 11px; color: #64748b; }
 .mca-svg { width: 100%; height: auto; display: block; }
 
-.ch-rank-list { display: flex; flex-direction: column; }
-.chr-row { padding: 8px 4px; border-bottom: 1px solid #e5eaf0; background: transparent; cursor: pointer; }
+.ch-rank-list { display: flex; flex-direction: column; border-bottom: 1.5px solid #334155; }
+.chr-row { padding: 10px 8px; border-bottom: 1px solid #cbd5e1; background: #ffffff; cursor: pointer; }
+.chr-row:nth-child(even) { background: #f2f5f9; }
 .chr-row:last-child { border-bottom: none; }
-.chr-row:hover, .chr-row.active { background: #f2faf6; padding-left: 7px; padding-right: 7px; }
+.chr-row:hover, .chr-row.active { background: #dfeee8 !important; box-shadow: inset 3px 0 0 var(--rvs-accent); }
 .chr-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
 .chr-title { display: inline-flex; align-items: center; gap: 6px; }
 .chr-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
@@ -1143,8 +1144,9 @@ function downloadDrilledCsv() {
 .chr-hw { display: flex; justify-content: space-between; font-size: 10.8px; color: #64748b; }
 .chr-share { font-weight: 700; color: #1e3a5f; }
 
-.cs-cards { display: flex; flex-direction: column; }
-.csc-item { border: none; border-bottom: 1px solid #e7ecf2; padding: 10px 2px; background: transparent; }
+.cs-cards { display: flex; flex-direction: column; border-bottom: 1.5px solid #334155; }
+.csc-item { border: none; border-bottom: 1px solid #cbd5e1; padding: 10px 8px; background: #ffffff; }
+.csc-item:nth-child(even) { background: #f2f5f9; }
 .csc-item:last-child { border-bottom: none; }
 .csc-hd { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; color: #0f172a; }
 .csc-hd span { font-size: 11px; color: #64748b; }
@@ -1156,8 +1158,9 @@ function downloadDrilledCsv() {
 .pcb-btns { display: inline-flex; gap: 5px; }
 .pcb-stack-bar { display: flex; height: 18px; border-radius: 2px; overflow: hidden; font-size: 10.5px; font-weight: 700; color: #fff; font-family: Consolas, monospace; }
 .pcb-seg { display: flex; align-items: center; justify-content: center; white-space: nowrap; overflow: hidden; border-right: 1px solid rgba(255,255,255,0.5); }
-.pcb-core-list { display: flex; flex-direction: column; }
-.pcb-core-item { border-bottom: 1px solid #e5eaf0; padding: 7px 2px; background: transparent; }
+.pcb-core-list { display: flex; flex-direction: column; border-top: 1px solid #94a3b8; border-bottom: 1.5px solid #334155; }
+.pcb-core-item { border-bottom: 1px solid #cbd5e1; padding: 9px 8px; background: #ffffff; }
+.pcb-core-item:nth-child(even) { background: #f2f5f9; }
 .pcb-core-item:last-child { border-bottom: none; }
 .pci-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 11.8px; }
 .pci-cid { background: #1e293b; color: #fff; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 3px; font-family: Consolas, monospace; }
@@ -1166,10 +1169,13 @@ function downloadDrilledCsv() {
 .pci-note { font-size: 11px; color: #526071; margin-top: 3px; }
 .pcb-pmu-proof { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.3px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; padding: 6px 9px; border-radius: 4px; }
 
-.vm-table-wrap { overflow-x: auto; border: none; border-top: 1.5px solid #1e293b; border-bottom: 1.5px solid #1e293b; }
+.vm-table-wrap { overflow-x: auto; border: none; border-top: 1.5px solid #334155; border-bottom: 1.5px solid #334155; }
 .vm-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
-.vm-tbl th, .vm-tbl td { border-bottom: 1px solid #e7ecf2; border-right: none; padding: 7px 9px; }
-.vm-tbl thead th { background: #ffffff; border-bottom: 1px solid #94a3b8; color: #0f172a; font-weight: 700; text-align: left; white-space: nowrap; }
+.vm-tbl th, .vm-tbl td { border-bottom: 1px solid #cbd5e1; border-right: none; padding: 8px 9px; }
+.vm-tbl thead th { background: #e8eef3; border-bottom: 1.5px solid #94a3b8; color: #0f172a; font-weight: 700; text-align: left; white-space: nowrap; }
+.vm-tbl tbody tr:nth-child(even) td:first-child,
+.vm-tbl tbody tr:nth-child(even) td:nth-child(2) { background: #f2f5f9; }
+.vm-tbl tbody tr:hover td:first-child { background: #dfeee8; box-shadow: inset 3px 0 0 var(--rvs-accent); }
 .vm-tbl .num { text-align: right; }
 .vm-cell { cursor: pointer; transition: outline 0.12s; }
 .vm-cell:hover { outline: 2px solid var(--rvs-accent, #1e6f5c); outline-offset: -2px; }

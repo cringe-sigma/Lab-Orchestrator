@@ -2735,24 +2735,27 @@ onUnmounted(() => {
 .btag-res.active { box-shadow: inset 0 0 0 1.5px currentColor; font-weight: 700; }
 
 .prog-checklist {
-  max-height: 315px;
+  max-height: 325px;
   overflow-y: auto;
   border: none;
-  border-bottom: 1px solid #cbd5e1;
+  border-top: 1.5px solid #334155;
+  border-bottom: 1.5px solid #334155;
   border-radius: 0;
 }
 .pchk-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 6px;
-  border-bottom: 1px solid #f1f5f9;
+  padding: 8px 8px;
+  border-bottom: 1px solid #cbd5e1;
+  background: #ffffff;
   cursor: pointer;
   transition: background 0.1s;
 }
+.pchk-row:nth-child(even) { background: #f2f5f9; }
 .pchk-row:last-child { border-bottom: none; }
-.pchk-row:hover { background: #f8fafc; }
-.pchk-row.checked { background: #f4f8fb; }
+.pchk-row:hover { background: #dfeee8 !important; box-shadow: inset 3px 0 0 var(--rvs-accent); }
+.pchk-row.checked { background: #eaf5f1; }
 .pchk-main { flex: 1; min-width: 0; }
 .pchk-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: #0f172a; }
 .pchk-sens { font-size: 11px; color: #64748b; margin-top: 1px; }
@@ -2830,16 +2833,18 @@ onUnmounted(() => {
 .empty-hint { padding: 20px 12px; text-align: center; font-size: 12px; color: #64748b; background: transparent; border: none; border-bottom: 1px solid #e4eaf0; }
 
 .queue-list {
-  max-height: 310px;
+  max-height: 320px;
   overflow-y: auto;
   border: none;
-  border-bottom: 1px solid #cbd5e1;
+  border-top: 1.5px solid #334155;
+  border-bottom: 1.5px solid #334155;
   border-radius: 0;
 }
-.q-item-wrap { border-bottom: 1px solid #f1f5f9; }
+.q-item-wrap { border-bottom: 1px solid #cbd5e1; background: #ffffff; }
+.q-item-wrap:nth-child(even) .q-item { background: #f2f5f9; }
 .q-item-wrap:last-child { border-bottom: none; }
-.q-item { display: flex; align-items: center; gap: 8px; padding: 6px 4px; background: #ffffff; }
-.q-item:hover { background: #f8fafc; }
+.q-item { display: flex; align-items: center; gap: 8px; padding: 7px 8px; background: #ffffff; }
+.q-item:hover { background: #dfeee8 !important; box-shadow: inset 3px 0 0 var(--rvs-accent); }
 .q-idx { font-family: 'Consolas', monospace; font-size: 11.5px; font-weight: 700; color: #64748b; min-width: 24px; }
 .q-tag { font-family: 'Consolas', monospace; font-size: 10.5px; font-weight: 600; background: none; color: #64748b; padding: 0; white-space: nowrap; }
 .q-body { flex: 1; min-width: 0; }
@@ -2997,10 +3002,14 @@ onUnmounted(() => {
   border-radius: 0;
 }
 .matrix-tbl, .flat-tbl { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
-.matrix-tbl th, .matrix-tbl td, .flat-tbl th, .flat-tbl td { border-bottom: 1px solid #eef2f7; border-right: none; padding: 7px 10px; }
-.matrix-tbl thead th, .flat-tbl thead th { background: #ffffff; border-bottom: 1px solid #cbd5e1; color: #334155; font-weight: 700; text-align: left; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; white-space: nowrap; }
+.matrix-tbl th, .matrix-tbl td, .flat-tbl th, .flat-tbl td { border-bottom: 1px solid #cbd5e1; border-right: none; padding: 8px 10px; }
+.matrix-tbl thead th, .flat-tbl thead th { background: #e8eef3; border-bottom: 1.5px solid #94a3b8; color: #1e293b; font-weight: 700; text-align: left; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; white-space: nowrap; }
+.flat-tbl tbody tr:nth-child(even) { background: #f2f5f9; }
+.flat-tbl tbody tr:hover { background: #dfeee8; box-shadow: inset 3px 0 0 var(--rvs-accent); }
+.matrix-tbl tbody tr:nth-child(even) td.sticky-col { background: #f2f5f9; }
+.matrix-tbl tbody tr:hover td.sticky-col { background: #dfeee8 !important; box-shadow: inset 3px 0 0 var(--rvs-accent); }
 .sticky-col { position: sticky; left: 0; background: #ffffff; z-index: 1; min-width: 175px; }
-.matrix-tbl thead .sticky-col { background: #ffffff; z-index: 2; }
+.matrix-tbl thead .sticky-col { background: #e8eef3; z-index: 2; }
 .prog-cell { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
 .prog-cell small { font-family: 'Consolas', monospace; color: #64748b; }
 .th-cfg { font-size: 10.5px; color: var(--rvs-accent); font-family: 'Consolas', monospace; }

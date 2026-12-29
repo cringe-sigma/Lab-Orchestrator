@@ -1104,6 +1104,13 @@ function setTagParamVal(
           class="pt-section"
         >
           <div class="pt-sec-hd">合成访存探针 ({{ filteredSyntheticPrograms.length }})</div>
+          <div class="pt-col-head">
+            <span></span>
+            <span>探针名称</span>
+            <span>工作集 vs 板载 LLC</span>
+            <span>敏感共享资源</span>
+            <span class="act">操作</span>
+          </div>
           <div
             v-for="pb in filteredSyntheticPrograms"
             :key="'syn-' + pb.key"
@@ -1167,6 +1174,13 @@ function setTagParamVal(
           class="pt-section"
         >
           <div class="pt-sec-hd">真实 C 基准与业务程序 ({{ filteredRealPrograms.length }})</div>
+          <div class="pt-col-head">
+            <span></span>
+            <span>程序名称与状态</span>
+            <span>工作集 vs 板载 LLC</span>
+            <span>敏感共享资源</span>
+            <span class="act">操作</span>
+          </div>
           <div
             v-for="lp in filteredRealPrograms"
             :key="'real-' + lp.key"
@@ -2152,16 +2166,17 @@ function setTagParamVal(
 .rcr-schemes-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
 }
 .rsl-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding: 0 0 8px;
+  border-bottom: 1.5px solid #475569;
   font-size: 11.8px;
-  font-weight: 700;
-  color: var(--rvs-text-muted);
+  font-weight: 800;
+  color: var(--rvs-text-main);
 }
 .rsl-link {
   border: none;
@@ -2177,11 +2192,9 @@ function setTagParamVal(
 }
 .rsl-row {
   border: none;
-  border-left: 2px solid transparent;
-  background: transparent;
-  padding: 7px 9px;
-  margin-left: -9px;
-  border-radius: 0 3px 3px 0;
+  border-bottom: 1px solid #cbd5e1;
+  background: #ffffff;
+  padding: 9px 10px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -2191,12 +2204,17 @@ function setTagParamVal(
   font-size: 12.8px;
   color: var(--rvs-text-main);
 }
+.rsl-row:nth-child(odd) {
+  /* 第1个子元素是 rsl-head，故第2、4个模板行为 odd -> 交替底色 */
+  background: #f3f6f9;
+}
 .rsl-row:hover {
-  background: var(--rvs-bg-sub);
+  background: #dfeee8 !important;
+  box-shadow: inset 3px 0 0 var(--rvs-accent);
 }
 .rsl-row.active {
   background: var(--rvs-accent-soft);
-  border-left-color: var(--rvs-accent);
+  box-shadow: inset 3px 0 0 var(--rvs-accent);
   font-weight: 700;
   color: var(--rvs-accent);
 }
@@ -2379,33 +2397,62 @@ function setTagParamVal(
 .pt-section {
   display: flex;
   flex-direction: column;
+  border-bottom: 1.5px solid #334155;
 }
 .pt-sec-hd {
   padding: 0 0 8px;
-  border-bottom: 1.5px solid var(--rvs-text-main);
-  font-size: 12px;
+  border-bottom: 1.5px solid #334155;
+  font-size: 12.5px;
   font-weight: 800;
   color: var(--rvs-text-main);
 }
+.pt-col-head {
+  display: grid;
+  grid-template-columns: 14px 1.35fr 1.1fr 0.9fr auto;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 10px;
+  background: #e8eef3;
+  border-bottom: 1.5px solid #94a3b8;
+  font-size: 11.2px;
+  font-weight: 700;
+  color: #334155;
+}
+.pt-col-head .act {
+  text-align: right;
+  min-width: 96px;
+}
+@media (max-width: 860px) {
+  .pt-col-head { display: none; }
+}
 .pt-row-wrap {
-  border-bottom: 1px solid var(--rvs-border);
+  border-bottom: 1px solid #cbd5e1;
+  background: #ffffff;
+}
+.pt-row-wrap:nth-child(even) {
+  background: #f2f5f9;
+}
+.pt-row-wrap:last-child {
+  border-bottom: none;
 }
 .pt-row-wrap.selected {
-  background: var(--rvs-accent-soft);
+  background: #eaf6f1;
+  box-shadow: inset 3px 0 0 var(--rvs-accent);
 }
 .pt-row {
   display: grid;
   grid-template-columns: 14px 1.35fr 1.1fr 0.9fr auto;
   align-items: center;
   gap: 14px;
-  padding: 10px 8px;
+  padding: 10px 10px;
   cursor: pointer;
 }
 .pt-row:hover {
-  background: var(--rvs-bg-sub);
+  background: #dfeee8 !important;
+  box-shadow: inset 3px 0 0 var(--rvs-accent);
 }
 .pt-row-wrap.selected .pt-row:hover {
-  background: var(--rvs-accent-soft);
+  background: #d8ece4 !important;
 }
 @media (max-width: 860px) {
   .pt-row {

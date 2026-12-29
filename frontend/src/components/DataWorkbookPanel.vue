@@ -2385,10 +2385,12 @@ function downloadExportFile() {
 .bcb-inline { display: inline-flex; gap: 4px; align-items: center; }
 .bcb-inline input { padding: 3px 7px; border: 1px solid #94a3b8; border-radius: 2px; font-size: 11.5px; width: 155px; background: #fff; }
 
-.ledger-table-wrap { overflow-x: auto; max-height: 540px; overflow-y: auto; border: none; border-top: 1.5px solid #1e293b; border-bottom: 1.5px solid #1e293b; }
+.ledger-table-wrap { overflow-x: auto; max-height: 540px; overflow-y: auto; border: none; border-top: 1.5px solid #334155; border-bottom: 1.5px solid #334155; }
 .ledger-tbl { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
-.ledger-tbl th, .ledger-tbl td { border-bottom: 1px solid #e7ecf2; border-right: none; padding: 7px 8px; }
-.ledger-tbl thead th { position: sticky; top: 0; background: #ffffff; border-bottom: 1px solid #94a3b8; color: #0f172a; font-weight: 700; text-align: left; white-space: nowrap; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; z-index: 1; }
+.ledger-tbl th, .ledger-tbl td { border-bottom: 1px solid #cbd5e1; border-right: none; padding: 8px 9px; }
+.ledger-tbl thead th { position: sticky; top: 0; background: #e8eef3; border-bottom: 1.5px solid #94a3b8; color: #0f172a; font-weight: 700; text-align: left; white-space: nowrap; font-family: 'Consolas', 'Microsoft YaHei', sans-serif; z-index: 1; }
+.ledger-tbl tbody tr:nth-child(even) { background: #f2f5f9; }
+.ledger-tbl tbody tr:hover { background: #dfeee8 !important; box-shadow: inset 3px 0 0 var(--rvs-accent); }
 .sortable { cursor: pointer; user-select: none; }
 .sortable:hover { background: #e2e8f0; }
 .num, .mono-num { text-align: right; font-family: 'Consolas', monospace; white-space: nowrap; }

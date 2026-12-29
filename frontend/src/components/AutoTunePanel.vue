@@ -1145,8 +1145,67 @@ function loadAutoTuneShowcaseDemo() {
   setTimeout(() => { if (activeJob.value?.is_demo && activeJob.value.result.evaluated === 8) applyStep(12) }, 1350)
 }
 
+const SUITE_PRIM_CN: Record<string, string> = {
+  cache: '缓存写',
+  memory: '主存流',
+  row_buffer: '跨行步长',
+  tlb: '跨页步长',
+  ss_ptr_chase: '随机指针',
+  bus_coherency: '原子锁',
+  tim_duty_mixer: '占空比流',
+  asm_micro: '缓存刷回',
+  real_prog: '真实程序',
+  custom_c: '自定义C',
+}
+
+function formatSuiteCoreSlots(interferers: CoreInterfererSpec[] | undefined): Array<{ cid: number; text: string; active: boolean }> {
+  const list = interferers || []
+  return list.map((ic) => {
+    if (!ic.enabled) {
+      return { cid: ic.core_id, text: '静默', active: false }
+    }
+    const pName =
+      ic.source_mode === 'real' || ic.primitive === 'real_prog'
+        ? (ic.real_prog_label || '真实程序').slice(0, 6)
+        : SUITE_PRIM_CN[ic.primitive] || ic.primitive
+    const ws = ic.working_set_kb >= 1024 && ic.working_set_kb % 1024 === 0
+      ? `${ic.working_set_kb / 1024}M`
+      : `${ic.working_set_kb}K`
+    const duty = ic.duty_pct && ic.duty_pct < 100 ? `@${ic.duty_pct}%` : ''
+    return {
+      cid: ic.core_id,
+      text: `${pName} ${ws}${duty}`,
+      active: true,
+    }
+  })
+}
+
+function suitePeakInfo(cfg: any): { maxIf: number; progShort: string } {
+  const perProg = Array.isArray(cfg?.per_program) ? cfg.per_program : []
+  if (!perProg.length) {
+    return { maxIf: Number(cfg?.geo_slowdown || 1), progShort: '—' }
+  }
+  let best = perProg[0]
+  for (const p of perProg) {
+    if ((p.slowdown || 0) > (best.slowdown || 0)) best = p
+  }
+  return {
+    maxIf: Number((best.slowdown || cfg.geo_slowdown || 1).toFixed(2)),
+    progShort: String(best.prog_name || best.prog_key || '—').split(' ')[0].slice(0, 10),
+  }
+}
+
+const suiteBarScaleMax = computed(() => {
+  const list = activeJob.value?.result?.top_suite || []
+  let mx = 2.0
+  for (const c of list) {
+    mx = Math.max(mx, Number(c.geo_slowdown || 1), suitePeakInfo(c).maxIf)
+  }
+  return mx * 1.06
+})
+
 function exportSuiteJson() {
-  if (!activeJob.value?.result?.top_suite?.length) return
+  if (!activeJob.value?.result?.top_suite) return
   const payload = {
     job_name: activeJob.value.name,
     mode: activeJob.value.mode,
@@ -1557,13 +1616,13 @@ function exportSuiteJson() {
         </div>
       </div>
 
-      <!-- 搜索结果分层切换栏（默认仅聚焦单视图，避免收敛图、热力矩阵与套件列表一次性堆叠） -->
+      <!-- 搜索结果分层切换栏（无框页签） -->
       <div
         v-if="convergenceSvg || activeJob.result?.top_suite?.length"
         class="card"
-        style="padding: 7px 11px; margin-bottom: 10px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap"
+        style="padding: 8px 22px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap"
       >
-        <span style="font-size: 11.5px; font-weight: 700; color: #475569">结果视图：</span>
+        <span style="font-size: 11.5px; font-weight: 700; color: #64748b">结果视图</span>
         <div
           v-for="tb in [
             { key: 'top_suite' as TuneResultTab, label: `优选干扰配置集 (Top-${activeJob.result?.top_suite?.length || 0})`, show: Boolean(activeJob.result?.top_suite?.length) },
@@ -1571,11 +1630,11 @@ function exportSuiteJson() {
             { key: 'heatmap' as TuneResultTab, label: '程序×配置减速矩阵', show: Boolean(activeJob.result?.top_suite?.length) },
           ].filter((x) => x.show)"
           :key="tb.key"
-          style="display: inline-flex; border: 1px solid #cbd5e1; border-radius: 3px; overflow: hidden; background: #f8fafc"
+          style="display: inline-flex; align-items: center; gap: 2px"
         >
           <button
             type="button"
-            :style="tuneResultTab === tb.key ? 'background: var(--rvs-accent); color: #fff; border: none; padding: 4px 10px; font-size: 12px; font-weight: 700; cursor: pointer' : 'background: transparent; color: #1e293b; border: none; padding: 4px 10px; font-size: 12px; font-weight: 700; cursor: pointer'"
+            :style="tuneResultTab === tb.key ? 'background: var(--rvs-accent-soft, #eaf3f0); color: var(--rvs-accent); border: none; border-radius: 3px; padding: 4px 10px; font-size: 12px; font-weight: 800; cursor: pointer' : 'background: transparent; color: #475569; border: none; border-radius: 3px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer'"
             @click="tuneResultTab = tb.key"
           >
             {{ tb.label }}
@@ -1583,7 +1642,7 @@ function exportSuiteJson() {
           <button
             type="button"
             :title="isTuneTabPinned(tb.key) ? '取消固定对照' : '固定到下方同屏对照'"
-            :style="isTuneTabPinned(tb.key) ? 'background: #eaf3f0; color: var(--rvs-accent); border: none; border-left: 1px solid #dbe3ec; padding: 2px 6px; font-size: 10.5px; font-weight: 700; cursor: pointer' : 'background: #fff; color: #64748b; border: none; border-left: 1px solid #dbe3ec; padding: 2px 6px; font-size: 10.5px; cursor: pointer'"
+            :style="isTuneTabPinned(tb.key) ? 'background: transparent; color: #b45309; border: none; padding: 2px 5px; font-size: 10.5px; font-weight: 700; cursor: pointer' : 'background: transparent; color: #94a3b8; border: none; padding: 2px 5px; font-size: 11px; cursor: pointer'"
             @click.stop="togglePinTuneTab(tb.key)"
           >
             {{ isTuneTabPinned(tb.key) ? '已钉' : '⊕' }}
@@ -1785,37 +1844,87 @@ function exportSuiteJson() {
           </div>
         </div>
         <div class="suite-list">
+          <div class="suite-head-row">
+            <span>排名</span>
+            <span>激活核数与逐核施压拓扑</span>
+            <span>减速幅度包络 (几何均值 ── 峰值)</span>
+            <span class="num">几何减速</span>
+            <span class="num">单程序峰值</span>
+            <span class="act">操作</span>
+          </div>
           <div
             v-for="(cfg, idx) in activeJob.result.top_suite"
             :key="cfg.sig"
             class="suite-item-block"
+            :class="{ champion: idx === 0, open: expandedSuiteSig === cfg.sig }"
             @mouseenter="hoveredTuneTarget = 'suite:' + cfg.sig"
             @mouseleave="hoveredTuneTarget = null"
           >
             <div
               class="suite-item"
-              :data-hover-tip="expandedSuiteSig === cfg.sig ? '' : `参数概况: ${cfg.label}\n合成阶段: ${cfg.stage}\n点击 ▸ 或按 Alt+E 展开各核图解`"
+              :data-hover-tip="expandedSuiteSig === cfg.sig ? '' : `完整配置: ${cfg.label}\n命中阶段: ${cfg.stage} (第 #${cfg.eval_index} 次评估)\n点击整行或右侧按钮展开逐核代码图解`"
+              @click="toggleSuiteDiagram(cfg.sig, cfg.interferers)"
             >
-              <div class="si-rank">#{{ idx + 1 }}</div>
-              <div class="si-main">
-                <div class="si-label">优选方案 #{{ idx + 1 }} · {{ cfg.active_cores }}核干扰 · 减速 <strong>{{ cfg.geo_slowdown }}×</strong></div>
-                <div v-if="expandedSuiteSig === cfg.sig" class="si-sub">{{ cfg.label }}</div>
+              <div class="si-rank">
+                <strong>#{{ idx + 1 }}</strong>
+                <span v-if="idx === 0" class="si-top-mark" title="当前搜索命中的最坏减速配置">★</span>
               </div>
-              <button
-                class="btn-apply"
-                @click="emit('apply-config', { interferers: cfg.interferers, label: `${activeJob.name} · 优选#${idx + 1}` })"
-              >
-                单测 →
-              </button>
-              <button
-                type="button"
-                class="btn-suite-vis"
-                :class="{ open: expandedSuiteSig === cfg.sig }"
-                title="展开或收起各核详情 (快捷键 Alt+E)"
-                @click="toggleSuiteDiagram(cfg.sig, cfg.interferers)"
-              >
-                {{ expandedSuiteSig === cfg.sig ? '▾' : '▸' }}
-              </button>
+
+              <div class="si-topo">
+                <span class="si-cores-cnt">{{ cfg.active_cores }}核</span>
+                <div class="si-core-tokens">
+                  <span
+                    v-for="slot in formatSuiteCoreSlots(cfg.interferers)"
+                    :key="slot.cid"
+                    class="si-core-tok"
+                    :class="{ idle: !slot.active }"
+                  >
+                    <b>C{{ slot.cid }}</b> {{ slot.text }}
+                  </span>
+                </div>
+              </div>
+
+              <div class="si-meter-col">
+                <div class="si-bar-track">
+                  <div
+                    class="si-bar-geo"
+                    :style="{ width: `${Math.min(100, (Number(cfg.geo_slowdown || 1) / suiteBarScaleMax) * 100)}%` }"
+                  ></div>
+                  <i
+                    class="si-bar-peak"
+                    :style="{ left: `${Math.min(99.5, (suitePeakInfo(cfg).maxIf / suiteBarScaleMax) * 100)}%` }"
+                    :title="`单程序峰值 ${suitePeakInfo(cfg).maxIf}× (${suitePeakInfo(cfg).progShort})`"
+                  ></i>
+                </div>
+              </div>
+
+              <div class="si-num-col">
+                <strong class="si-geo">{{ Number(cfg.geo_slowdown).toFixed(3) }}×</strong>
+                <small v-if="cfg.mean_net_pct !== undefined">+{{ Number(cfg.mean_net_pct).toFixed(0) }}%</small>
+              </div>
+
+              <div class="si-peak-col">
+                <strong class="si-peak-val">{{ suitePeakInfo(cfg).maxIf.toFixed(2) }}×</strong>
+                <small :title="suitePeakInfo(cfg).progShort">{{ suitePeakInfo(cfg).progShort }}</small>
+              </div>
+
+              <div class="si-acts" @click.stop>
+                <button
+                  class="btn-apply"
+                  @click="emit('apply-config', { interferers: cfg.interferers, label: `${activeJob.name} · 优选#${idx + 1}` })"
+                >
+                  单测 →
+                </button>
+                <button
+                  type="button"
+                  class="btn-suite-vis"
+                  :class="{ open: expandedSuiteSig === cfg.sig }"
+                  title="展开或收起各核代码详情 (Alt+E)"
+                  @click="toggleSuiteDiagram(cfg.sig, cfg.interferers)"
+                >
+                  {{ expandedSuiteSig === cfg.sig ? '收起 ▾' : '图解 ▸' }}
+                </button>
+              </div>
             </div>
 
             <!-- 展开该优选配置下各活跃后台核的干扰代码直观图示 -->
@@ -2217,21 +2326,22 @@ function exportSuiteJson() {
 .at-lib-table th {
   text-align: left;
   padding: 8px 10px;
-  background: #ffffff;
-  border-bottom: 1px solid #cbd5e1;
-  font-size: 11.2px;
-  color: #475569;
+  background: #e8eef3;
+  border-bottom: 1.5px solid #94a3b8;
+  font-size: 11.4px;
+  color: #1e293b;
   font-weight: 700;
 }
 .at-lib-table td {
-  padding: 7px 10px;
-  border-bottom: 1px solid #f1f5f9;
+  padding: 8px 10px;
+  border-bottom: 1px solid #cbd5e1;
   vertical-align: middle;
   cursor: pointer;
 }
+.at-lib-table tbody tr:nth-child(even) { background: #f2f5f9; }
 .at-lib-table tbody tr:last-child td { border-bottom: none; }
-.at-lib-table tr.checked { background: #f4f8fb; }
-.at-lib-table tr:hover { background: #f8fafc; }
+.at-lib-table tbody tr.checked { background: #e8f2ef; }
+.at-lib-table tbody tr:hover { background: #dfeee8; box-shadow: inset 3px 0 0 var(--rvs-accent); }
 .mono-td { font-family: 'Consolas', monospace; font-size: 11.8px; color: #334155; }
 .compat-toast-line {
   margin: 0 0 8px 0;
@@ -2745,8 +2855,10 @@ function exportSuiteJson() {
   border-bottom: 1.5px solid #334155;
 }
 .hm-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.hm-table th, .hm-table td { border-bottom: 1px solid #eef2f7; padding: 7px 8px; text-align: center; }
-.hm-table th { background: #ffffff; border-bottom: 1px solid #cbd5e1; color: #334155; font-weight: 700; }
+.hm-table th, .hm-table td { border-bottom: 1px solid #cbd5e1; padding: 8px 9px; text-align: center; }
+.hm-table th { background: #e8eef3; border-bottom: 1.5px solid #94a3b8; color: #1e293b; font-weight: 700; }
+.hm-table tbody tr:nth-child(even) td.prog-cell { background: #f2f5f9; }
+.hm-table tbody tr:hover td.prog-cell { background: #dfeee8; box-shadow: inset 3px 0 0 var(--rvs-accent); }
 .prog-cell { text-align: left !important; white-space: nowrap; }
 .prog-cell small { display: block; color: #64748b; font-size: 10.5px; font-family: 'Consolas', monospace; }
 .hm-val { font-family: 'Consolas', monospace; cursor: help; }
@@ -2759,18 +2871,172 @@ function exportSuiteJson() {
   border-top: 1.5px solid #334155;
   border-bottom: 1.5px solid #334155;
 }
-.suite-item-block { border: none; border-bottom: 1px solid #eef2f7; border-radius: 0; background: #ffffff; overflow: hidden; }
+.suite-head-row {
+  display: grid;
+  grid-template-columns: 54px minmax(230px, 1.55fr) minmax(140px, 1fr) 96px 106px 132px;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 12px;
+  background: #e8eef3;
+  border-bottom: 1.5px solid #94a3b8;
+  font-size: 11.3px;
+  font-weight: 700;
+  color: #334155;
+}
+.suite-head-row .num { text-align: right; }
+.suite-head-row .act { text-align: right; padding-right: 4px; }
+
+.suite-item-block {
+  border: none;
+  border-bottom: 1px solid #cbd5e1;
+  background: #ffffff;
+}
+.suite-item-block:nth-child(odd) {
+  /* 注意第1个子元素是 suite-head-row，故第2、4、6个数据行为 odd -> 斑马条纹交替 */
+  background: #f2f5f9;
+}
+.suite-item-block.champion {
+  box-shadow: inset 3px 0 0 var(--rvs-accent);
+}
 .suite-item-block:last-child { border-bottom: none; }
-.suite-item { display: flex; align-items: center; gap: 12px; padding: 8px 6px; flex-wrap: wrap; }
-.suite-item:hover { background: #f8fafc; }
-.si-rank { color: var(--rvs-accent); font-weight: 800; font-size: 12.5px; min-width: 28px; font-family: 'Consolas', monospace; }
-.si-main { flex: 1; min-width: 240px; }
-.si-label { font-family: 'Consolas', 'Microsoft YaHei', sans-serif; font-size: 12.2px; color: #0f172a; font-weight: 600; }
-.si-sub { font-size: 11.3px; color: #64748b; margin-top: 1px; font-family: 'Consolas', monospace; }
-.btn-suite-vis { background: transparent; color: #526273; border: none; padding: 4px 8px; border-radius: 4px; font-size: 11.8px; font-weight: 600; cursor: pointer; }
-.btn-suite-vis:hover { background: #edf2f7; color: #0f172a; }
-.btn-suite-vis.open { background: #eaf1f6; color: var(--rvs-accent); font-weight: 700; }
-.suite-vis-drawer { padding: 10px 10px 12px; border-top: 1px solid #edf2f7; background: #fafcfe; }
+
+.suite-item {
+  display: grid;
+  grid-template-columns: 54px minmax(230px, 1.55fr) minmax(140px, 1fr) 96px 106px 132px;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+.suite-item:hover {
+  background: #dfeee8 !important;
+  box-shadow: inset 3px 0 0 var(--rvs-accent);
+}
+@media (max-width: 980px) {
+  .suite-head-row { display: none; }
+  .suite-item {
+    grid-template-columns: 48px 1fr auto;
+    row-gap: 6px;
+  }
+  .si-meter-col { display: none; }
+}
+
+.si-rank {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--rvs-accent);
+  font-weight: 800;
+  font-size: 13px;
+  font-family: 'Consolas', monospace;
+}
+.si-top-mark {
+  color: #b45309;
+  font-size: 11px;
+}
+
+.si-topo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.si-cores-cnt {
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #1e293b;
+  white-space: nowrap;
+}
+.si-core-tokens {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.si-core-tok {
+  font-family: 'Consolas', 'Microsoft YaHei', sans-serif;
+  font-size: 12px;
+  color: #0f172a;
+  white-space: nowrap;
+}
+.si-core-tok b {
+  color: #2b547e;
+  font-weight: 800;
+}
+.si-core-tok.idle {
+  color: #94a3b8;
+}
+.si-core-tok.idle b {
+  color: #94a3b8;
+}
+
+.si-meter-col {
+  display: flex;
+  align-items: center;
+}
+.si-bar-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  background: #dfe6ee;
+  border-radius: 1.5px;
+  overflow: visible;
+}
+.si-bar-geo {
+  height: 100%;
+  background: var(--rvs-accent);
+  border-radius: 1.5px;
+}
+.si-bar-peak {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2.5px;
+  background: #991b1b;
+  border-radius: 1px;
+}
+
+.si-num-col,
+.si-peak-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace;
+  font-variant-numeric: tabular-nums;
+}
+.si-geo {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #0f172a;
+}
+.si-peak-val {
+  font-size: 12.8px;
+  font-weight: 800;
+  color: #991b1b;
+}
+.si-num-col small,
+.si-peak-col small {
+  font-size: 10.4px;
+  color: #64748b;
+  max-width: 102px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.si-acts {
+  display: inline-flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+.btn-suite-vis { background: transparent; color: #475569; border: none; padding: 4px 7px; border-radius: 3px; font-size: 11.6px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.btn-suite-vis:hover { background: rgba(255, 255, 255, 0.75); color: #0f172a; }
+.btn-suite-vis.open { background: #ffffff; color: var(--rvs-accent); font-weight: 700; }
+.suite-vis-drawer { padding: 12px 14px 14px; border-top: 1px solid #cbd5e1; background: #f8fafc; }
 .svd-tabs { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: #475569; font-weight: 600; border-bottom: 1px solid #e4eaf0; margin-bottom: 8px; }
 .svd-tab { background: none; border: none; border-bottom: 2px solid transparent; color: #64748b; padding: 4px 0 6px; font-size: 11.5px; font-weight: 600; cursor: pointer; font-family: 'Consolas', monospace; }
 .svd-tab.active { color: #0f172a; border-bottom-color: var(--rvs-accent); font-weight: 700; }
@@ -2837,23 +3103,43 @@ function exportSuiteJson() {
 }
 .at-clean-prog-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 4px 12px;
-  padding: 6px 0 4px;
-  max-height: 300px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 18px;
+  padding: 0;
+  border-top: 1.5px solid #334155;
+  border-bottom: 1.5px solid #334155;
+  max-height: 310px;
   overflow-y: auto;
 }
+@media (max-width: 960px) {
+  .at-clean-prog-list {
+    grid-template-columns: 1fr;
+  }
+}
 .acpl-item {
-  border-bottom: 1px solid #eef2f0;
-  padding: 5px 6px;
-  border-radius: 3px;
+  border-bottom: 1px solid #cbd5e1;
+  padding: 7px 8px;
   cursor: pointer;
 }
+@media (min-width: 961px) {
+  .acpl-item:nth-child(6n + 4),
+  .acpl-item:nth-child(6n + 5),
+  .acpl-item:nth-child(6n + 6) {
+    background: #f2f5f9;
+  }
+}
+@media (max-width: 960px) {
+  .acpl-item:nth-child(even) {
+    background: #f2f5f9;
+  }
+}
 .acpl-item:hover {
-  background: var(--rvs-accent-soft, #eaf7f4);
+  background: #dfeee8 !important;
+  box-shadow: inset 3px 0 0 var(--rvs-accent);
 }
 .acpl-item.checked {
-  background: #f2f8f6;
+  background: #e9f5f0;
+  box-shadow: inset 3px 0 0 var(--rvs-accent);
 }
 .acpl-item.expanded {
   grid-column: 1 / -1;

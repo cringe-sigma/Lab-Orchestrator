@@ -1063,10 +1063,12 @@ async function copyMarkdownToClipboard() {
 .txt-err { color: #991b1b; }
 
 .avn-panel { background: #fff; border: none; padding: 0; }
-.avn-tbl-wrap { overflow-x: auto; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 3px; }
-.avn-tbl { width: 100%; border-collapse: collapse; font-size: 11.8px; line-height: 1.45; }
-.avn-tbl th, .avn-tbl td { border-bottom: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0; padding: 6px 8px; vertical-align: top; }
-.avn-tbl thead th { position: sticky; top: 0; background: #f1f5f9; color: #0f172a; font-weight: 700; text-align: left; white-space: nowrap; z-index: 1; }
+.avn-tbl-wrap { overflow-x: auto; overflow-y: auto; border: none; border-top: 1.5px solid #334155; border-bottom: 1.5px solid #334155; }
+.avn-tbl { width: 100%; border-collapse: collapse; font-size: 12px; line-height: 1.48; }
+.avn-tbl th, .avn-tbl td { border-bottom: 1px solid #cbd5e1; border-right: none; padding: 8px 9px; vertical-align: top; }
+.avn-tbl thead th { position: sticky; top: 0; background: #e8eef3; border-bottom: 1.5px solid #94a3b8; color: #0f172a; font-weight: 700; text-align: left; white-space: nowrap; z-index: 1; }
+.avn-tbl tbody tr:nth-child(even) { background: #f2f5f9; }
+.avn-tbl tbody tr:hover { background: #dfeee8; box-shadow: inset 3px 0 0 var(--rvs-accent); }
 .avn-tbl .num { text-align: right; white-space: nowrap; }
 .action-td { color: #1e3a5f; font-size: 11.4px; }
 
